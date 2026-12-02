@@ -14,11 +14,18 @@ def build_package(source: Path, key: str, info: dict, output: Path) -> dict:
     asset = f"{key}-{info['version']}.zip"
     path = output / asset
     with ZipFile(path, "w") as archive:
-        for file in sorted(package.rglob("*")):
-            if file.is_file() and file.suffix in {".py", ".json"} and "__pycache__" not in file.parts:
-                member = ZipInfo(file.relative_to(package).as_posix())
-                member.compress_type = ZIP_DEFLATED
-                archive.writestr(member, file.read_bytes())
+        members = [(file.relative_to(root).as_posix(), file)
+                   for root in (package, source / "_shared")
+                   for file in sorted(root.rglob("*")) if file.suffix in {".py", ".json"} and file.is_file()]
+        # Each zip can run on older hosts. Bundle the same keyboard code that ships in the viewer.
+        keyboard = Path(__file__).resolve().parents[1] / "python/rfmapping_viewer/keyboard.py"
+        members.append((keyboard.name, keyboard))
+        for name, file in members:
+            if name in archive.namelist():
+                raise ValueError(f"Duplicate file in {key}: {name}")
+            member = ZipInfo(name)
+            member.compress_type = ZIP_DEFLATED
+            archive.writestr(member, file.read_bytes())
     return dict(id=key, **info, asset=asset, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
 
 

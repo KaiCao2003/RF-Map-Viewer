@@ -67,7 +67,7 @@ class MacOSAddonsTests(unittest.TestCase):
         self.assertEqual(get.accessibilityIdentifier(), "addon-roi-get")
         self.assertEqual(get.accessibilityLabel(), "Get Annotate ROI")
         self.assertEqual(get.window(), view.window)
-        self.assertGreater(get.frame().origin.x, 300)
+        self.assertGreater(get.convertRect_toView_(get.bounds(), view.rows["roi"]).origin.x, 300)
         get.performClick_(None)
         self.install.assert_called_once_with("roi")
         view.refresh_button.performClick_(None)

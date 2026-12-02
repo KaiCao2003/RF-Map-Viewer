@@ -60,6 +60,7 @@ from rfmapping_viewer.figure_workspace import FigurePageCanvas
 from rfmapping_viewer.figure_recipe import make_figure_layout, parse_figure_layout
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.settings import normalize_hd_bin_count
+from rfmapping_viewer.keyboard import bind_action
 from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
 from rfmapping_viewer.tk_support import filedialog, messagebox, tk, ttk
 
@@ -1184,16 +1185,11 @@ class FigureExportWindow(tk.Toplevel):
         self.export_button = ttk.Button(footer, text="Export", command=self._start_export,
                                         **({"default": "active"} if aqua else {}),
                                         **symbol_options(self, "square.and.arrow.up"))
-        if aqua:
-            self.bind("<Command-Return>", self._export_shortcut)
-            self.bind("<Command-w>", lambda _event: self._close())
+        bind_action(self, "Return", self.export_button.invoke)
+        bind_action(self, "w", self._close)
         self.export_button.grid(row=0, column=2, padx=(12, 0))
         self.export_status = ttk.Label(footer, text="", style="StudioMuted.TLabel")
         self.export_status.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
-
-    def _export_shortcut(self, _event) -> str:
-        self.export_button.invoke()
-        return "break"
 
     def _populate_units(self) -> None:
         self._select_current_unit()

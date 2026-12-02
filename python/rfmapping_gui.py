@@ -143,7 +143,8 @@ from rfmapping_viewer.settings import (
     viewer_settings_path,
 )
 from rfmapping_viewer.settings_window import SettingsWindow
-from rfmapping_viewer.macos_symbols import system_symbol
+from rfmapping_viewer.document_style import configure_document_style, document_icons
+from rfmapping_viewer.keyboard import bind_action
 from rfmapping_viewer.updates import DesktopUpdates
 from rfmapping_viewer.tk_support import (
     TK_AVAILABLE,
@@ -167,6 +168,7 @@ class ViewerApplication:
         self.closing_all = False
         self.addons = AddonStore(root._rfm_settings_path.parent / "addons")
         self.addons_window = None
+        self._watched_utilities = set()
         self.utility_source = None
         self.updates = DesktopUpdates(root, lambda: self.quit(relaunch_update=True), self.quit_if_no_windows)
         for keysym in ("o", "O"):
@@ -176,8 +178,6 @@ class ViewerApplication:
             for keysym in ("o", "O"):
                 root.bind_all(f"<Command-{keysym}>", self.open_json)
             root.bind_all("<Command-comma>", self.show_settings)
-            root.bind_all("<Command-Option-w>", self.close_all_windows)
-            root.bind_all("<Command-Option-KeyPress>", self.close_all_option_key)
             for name, callback in (
                 ("OpenApplication", self.reopen),
                 ("ReopenApplication", self.reopen),
@@ -192,8 +192,14 @@ class ViewerApplication:
             self.add_utilities_menu(self.menu)
             self.add_file_menu(self.menu, self.close_active_window)
             root.configure(menu=self.menu)
+        self.bind_close_all(root.bind_all)
+
+    def bind_close_all(self, bind):
+        if sys.platform == "darwin":
+            bind("<Command-Option-w>", self.close_all_windows)
+            bind("<Command-Option-KeyPress>", self.close_all_option_key)
         else:
-            root.bind_all("<Control-Shift-W>", self.close_all_windows)
+            bind("<Control-Shift-W>", self.close_all_windows)
 
     def current_viewer(self) -> RFMViewer | None:
         windows = self.root._rfm_viewer_windows
@@ -353,22 +359,27 @@ class ViewerApplication:
         self.add_file_menu(menu, window.destroy)
         window.configure(menu=menu)
         self.root._rfm_crosscorrelogram_window = window
-        primary = "Command" if sys.platform == "darwin" else "Control"
-        for keysym in ("w", "W"):
-            window.bind(f"<{primary}-{keysym}>", lambda _event: window.destroy())
-        if sys.platform == "darwin":
-            window.bind("<Command-Option-w>", self.close_all_windows)
-            window.bind("<Command-Option-KeyPress>", self.close_all_option_key)
-        else:
-            window.bind("<Control-Shift-W>", self.close_all_windows)
         window.lift()
         window.focus_set()
         return window
 
     def watch_utility(self, window):
+        # Invoke the same close protocol as the title bar so unsaved edits and exports get a veto.
+        if window in self._watched_utilities:
+            return
+        self._watched_utilities.add(window)
+        def close():
+            protocol = window.protocol("WM_DELETE_WINDOW")
+            if protocol:
+                window.tk.call(protocol)
+            else:
+                window.destroy()
+        bind_action(window, "w", close)
+        self.bind_close_all(window.bind)
         def destroyed(event):
             if event.widget is not window:
                 return
+            self._watched_utilities.discard(window)
             if window is self.root._rfm_crosscorrelogram_window:
                 self.root._rfm_crosscorrelogram_window = None
             if not self.root._rfm_quitting and self.root._rfm_utility_close_after is None:
@@ -700,7 +711,8 @@ class RFMViewer(tk.Toplevel):
         self._sidebar_companion_state: tuple[bool, bool, bool] | None = None
         self.display_expanded_var = tk.BooleanVar(value=False)
 
-        self._build_style()
+        self._mac_workspace = configure_document_style(self)
+        self._pane_icons = document_icons(self)
         self._build_layout()
         self._build_menu()
         self._wire_events()
@@ -942,11 +954,11 @@ class RFMViewer(tk.Toplevel):
     def _show_startup_chooser_shell(self) -> None:
         """Keep document opening optional so Utilities remain available."""
 
-        from rfmapping_viewer.welcome import WelcomeFrame, welcome_size
+        from rfmapping_viewer.welcome import WELCOME_SIZE, WelcomeFrame
 
         if self._startup_chooser_frame is not None:
             return
-        width, height = welcome_size(self)
+        width, height = WELCOME_SIZE
         self.geometry(f"{width}x{height}")
         self.minsize(width, height)
         self.resizable(False, False)
@@ -1123,110 +1135,6 @@ class RFMViewer(tk.Toplevel):
 
     def _quit_if_no_windows(self) -> None:
         self._app_root._rfm_application.quit_if_no_windows()
-
-    def _build_style(self) -> None:
-        style = ttk.Style(self)
-        if sys.platform == "darwin" and "aqua" in style.theme_names():
-            style.theme_use("aqua")
-        elif "clam" in style.theme_names():
-            style.theme_use("clam")
-        style.configure("TFrame", background="#f5f5f7")
-        style.configure("Panel.TFrame", background="#ffffff")
-        style.configure("Sidebar.TFrame", background="#f0f1f4")
-        style.configure("Toolbar.TFrame", background="#f5f5f7")
-        style.configure("TLabel", background="#f5f5f7", foreground="#1d1d1f")
-        style.configure("Panel.TLabel", background="#ffffff", foreground="#1d1d1f")
-        style.configure("Sidebar.TLabel", background="#f0f1f4", foreground="#1d1d1f")
-        style.configure("Muted.TLabel", background="#ffffff", foreground="#6e6e73")
-        style.configure("SidebarMuted.TLabel", background="#f0f1f4", foreground="#616168")
-        style.configure("Sidebar.TCheckbutton", background="#f0f1f4", foreground="#1d1d1f")
-        style.configure(
-            "Section.TLabel",
-            background="#f0f1f4",
-            foreground="#616168",
-            font=("TkDefaultFont", 11, "bold"),
-        )
-        style.configure(
-            "Title.TLabel",
-            background="#ffffff",
-            foreground="#1d1d1f",
-            font=("TkDefaultFont", 13, "bold"),
-        )
-        style.configure(
-            "SidebarTitle.TLabel",
-            background="#f0f1f4",
-            foreground="#1d1d1f",
-            font=("TkDefaultFont", 12, "bold"),
-        )
-        style.configure(
-            "Value.TLabel",
-            background="#ffffff",
-            foreground="#1d1d1f",
-            font=("TkDefaultFont", 11, "bold"),
-        )
-        style.configure(
-            "Status.TLabel",
-            background="#f5f5f7",
-            foreground="#6e6e73",
-            font=("TkDefaultFont", 10),
-        )
-        style.configure(
-            "HDClass1.TLabel",
-            background="#fff3c4",
-            foreground="#805b00",
-            font=("TkDefaultFont", 10, "bold"),
-            padding=(6, 2),
-        )
-        style.configure(
-            "HDClass2.TLabel",
-            background="#dff5e8",
-            foreground="#08783f",
-            font=("TkDefaultFont", 10, "bold"),
-            padding=(6, 2),
-        )
-        style.configure(
-            "HDClass3.TLabel",
-            background="#dcecff",
-            foreground="#185da8",
-            font=("TkDefaultFont", 10, "bold"),
-            padding=(6, 2),
-        )
-        style.configure("TButton", padding=(7, 5))
-        style.configure("TNotebook", background="#ffffff", borderwidth=0)
-        style.configure("TNotebook.Tab", padding=(14, 7))
-        self._mac_workspace = style.theme_use() == "aqua"
-        if self._mac_workspace:
-            family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
-            sidebar = "#edf0f4"
-            toolbar = "#f5f6f8"
-            style.configure("Sidebar.TFrame", background=sidebar)
-            style.configure("Sidebar.TLabel", background=sidebar, foreground="#232932")
-            style.configure("SidebarMuted.TLabel", background=sidebar, foreground="#515a67")
-            style.configure("SidebarTitle.TLabel", background=sidebar, foreground="#343c48",
-                            font=(family, 11, "bold"))
-            style.configure("Toolbar.TFrame", background=toolbar)
-            style.configure("Workspace.Toolbar.TLabel", background=toolbar, foreground="#505966",
-                            font=(family, 11, "bold"))
-            style.configure("Workspace.TCheckbutton", background=toolbar, foreground="#343c48")
-            style.configure("Workspace.TButton", padding=(7, 2))
-            style.configure("Workspace.Toolbutton", padding=(4, 2))
-            style.configure("Measure.TLabel", background="white", foreground="#505966",
-                            font=(family, 11))
-            style.configure("PlotTitle.TLabel", background="white", foreground="#222830",
-                            font=(family, 12, "bold"))
-            style.configure("Workspace.TNotebook", background="white", borderwidth=0)
-            style.configure("Workspace.TNotebook.Tab", padding=(11, 3))
-        symbols = {
-            "leading": ("sidebar.leading", 15),
-            "trailing": ("sidebar.trailing", 15),
-            "bottom": ("rectangle.split.1x2", 15),
-            "previous": ("chevron.left", 13),
-            "next": ("chevron.right", 13),
-        }
-        self._pane_icons = {
-            key: system_symbol(self, name, height) if self._mac_workspace else ""
-            for key, (name, height) in symbols.items()
-        }
 
     def _build_menu(self) -> None:
         menu = tk.Menu(self, tearoff=False)
@@ -2747,11 +2655,7 @@ class RFMViewer(tk.Toplevel):
         primary = "Command" if sys.platform == "darwin" else "Control"
         for keysym in ("w", "W"):
             self.bind(f"<{primary}-{keysym}>", self._close_window)
-        if sys.platform == "darwin":
-            self.bind("<Command-Option-w>", self._app_root._rfm_application.close_all_windows)
-            self.bind("<Command-Option-KeyPress>", self._app_root._rfm_application.close_all_option_key)
-        else:
-            self.bind("<Control-Shift-W>", self._app_root._rfm_application.close_all_windows)
+        self._app_root._rfm_application.bind_close_all(self.bind)
         self._app_root._rfm_active_viewer = self
 
     def _active_viewer(self) -> RFMViewer:

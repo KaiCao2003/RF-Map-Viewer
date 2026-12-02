@@ -60,6 +60,20 @@ def test_latest_catalog_uses_highest_stable_addon_tag():
     assert fetch.call_args.args[0].endswith("/addons-v1.10.0/addons.json")
 
 
+def test_legacy_receipts_and_new_catalog_presentation():
+    item, _ = release_package("roi")
+    legacy = vars(item).copy()
+    legacy.pop("symbol")
+    legacy.pop("tint")
+    assert addons.Addon.parse(legacy).symbol == "puzzlepiece.extension"
+    assert item.symbol == "scope"
+    assert item.tint == "purple"
+    older = replace(item, version="1.0.0")
+    assert item.update_available(older)
+    assert older.version in item.version_label(older)
+    assert item.version in item.version_label(older)
+
+
 def test_untrusted_metadata_cannot_supply_download_or_install_paths():
     item, _ = release_package("ccg")
     for changes in ({"asset": "../ccg.zip"}, {"id": "../ccg"}, {"sha256": "invalid"}):

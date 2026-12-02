@@ -7,15 +7,15 @@ import objc
 from Foundation import NSObject
 from objc import super
 
-from rfmapping_viewer.tk_support import macos_window_pointer
+from rfmapping_viewer.tk_support import macos_window
 
 
 _ROW_HEIGHT = 70
 _INSET = 14
-_SYMBOLS = {
-    "roi": ("scope", A.NSColor.systemPurpleColor),
-    "ccg": ("chart.bar.fill", A.NSColor.systemBlueColor),
-    "companions": ("waveform", A.NSColor.systemTealColor),
+_TINTS = {
+    "purple": A.NSColor.systemPurpleColor,
+    "blue": A.NSColor.systemBlueColor,
+    "teal": A.NSColor.systemTealColor,
 }
 _RESIZE = A.NSViewWidthSizable | A.NSViewHeightSizable
 
@@ -77,6 +77,8 @@ class RFAddonActions(NSObject, protocols=[objc.protocolNamed("NSToolbarDelegate"
 
 def _symbol(name, size, weight=A.NSFontWeightMedium):
     image = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None)
+    if image is None:
+        image = A.NSImage.imageWithSystemSymbolName_accessibilityDescription_("puzzlepiece.extension", None)
     configuration = A.NSImageSymbolConfiguration.configurationWithPointSize_weight_(size, weight)
     return image.imageWithSymbolConfiguration_(configuration)
 
@@ -115,10 +117,7 @@ class NativeAddonsView:
         self.rows = {}
         self.buttons = {}
         self.alert = None
-        pointer = macos_window_pointer(owner)
-        if not pointer:
-            raise RuntimeError("The Add-ons window has no native macOS window.")
-        self.window = objc.objc_object(c_void_p=pointer)
+        self.window = macos_window(owner)
         self.actions = RFAddonActions.alloc().init()
         self.actions.presenter = weakref.ref(self)
         self._setup_toolbar()
@@ -238,62 +237,80 @@ class NativeAddonsView:
                 button.scrollRectToVisible_(button.bounds())
 
     def _fill_row(self, row, item, current, separator):
-        width = row.bounds().size.width
-        if separator:
-            rule = A.NSBox.alloc().initWithFrame_(((62, _ROW_HEIGHT - 1), (max(1, width - 77), 1)))
-            rule.setBoxType_(A.NSBoxSeparator)
-            rule.setAutoresizingMask_(A.NSViewWidthSizable)
-            row.addSubview_(rule)
-        symbol, color_method = _SYMBOLS.get(item.id, ("puzzlepiece.extension", A.NSColor.systemIndigoColor))
-        color = color_method()
-        tile = _box(((14, 18), (34, 34)), color.colorWithAlphaComponent_(0.14), 8)
-        image = A.NSImageView.imageViewWithImage_(_symbol(symbol, 18))
-        image.setFrame_(tile.contentView().bounds())
-        image.setAutoresizingMask_(_RESIZE)
+        color = _TINTS.get(item.tint, A.NSColor.systemIndigoColor)()
+        tile = _box(A.NSZeroRect, color.colorWithAlphaComponent_(0.14), 8)
+        image = A.NSImageView.imageViewWithImage_(_symbol(item.symbol, 18))
         image.setContentTintColor_(color)
         image.setAccessibilityElement_(False)
+        image.setTranslatesAutoresizingMaskIntoConstraints_(False)
         tile.contentView().addSubview_(image)
-        row.addSubview_(tile)
 
-        has_update = current and item.version_parts > current.version_parts
-        version = f"Version {item.version}"
-        if current:
-            version = f"Installed {current.version}"
-            if has_update:
-                version += f"  ·  {item.version} available"
-        right = width - 13
+        labels = (
+            _label(item.name, 13, semibold=True),
+            _label(item.description, 12, secondary=True),
+            _label(item.version_label(current), 11, secondary=True),
+        )
+        details = A.NSStackView.stackViewWithViews_(labels)
+        details.setOrientation_(A.NSUserInterfaceLayoutOrientationVertical)
+        details.setAlignment_(A.NSLayoutAttributeLeading)
+        details.setSpacing_(2)
+        horizontal = A.NSLayoutConstraintOrientationHorizontal
+        for label in labels:
+            label.setToolTip_(label.stringValue())
+            label.setContentCompressionResistancePriority_forOrientation_(249, horizontal)
+            label.widthAnchor().constraintLessThanOrEqualToAnchor_(details.widthAnchor()).setActive_(True)
+
+        controls = []
+        if current is None or item.update_available(current):
+            title = "Get" if current is None else "Update"
+            button = A.NSButton.buttonWithTitle_target_action_(title, self.actions, "install:")
+            button.setBezelStyle_(A.NSBezelStyleRounded)
+            button.setControlSize_(A.NSControlSizeSmall)
+            button.widthAnchor().constraintGreaterThanOrEqualToConstant_(60).setActive_(True)
+            controls.append(self._register_button(button, item, title.lower(), f"{title} {item.name}"))
         if current:
             button = A.NSButton.buttonWithImage_target_action_(_symbol("ellipsis.circle", 16), self.actions, "options:")
             button.setBordered_(False)
             button.setContentTintColor_(A.NSColor.secondaryLabelColor())
-            right -= 28
-            self._add_button(row, button, item, "info", f"More options for {item.name}", right, 28)
-            right -= 4
-        if not current or has_update:
-            title = "Update" if has_update else "Get"
-            button = A.NSButton.buttonWithTitle_target_action_(title, self.actions, "install:")
-            button.setBezelStyle_(A.NSBezelStyleRounded)
-            button.setControlSize_(A.NSControlSizeSmall)
-            button.setFont_(A.NSFont.systemFontOfSize_weight_(12, A.NSFontWeightSemibold))
-            right -= 64
-            self._add_button(row, button, item, title.lower(), f"{title} {item.name}", right, 64)
-        for text, y, size, secondary in ((item.name, 44, 13, False), (item.description, 27, 12, True),
-                                         (version, 11, 11, True)):
-            label = _label(text, size, secondary=secondary, semibold=not secondary)
-            label.setFrame_(((61, y), (max(1, right - 69), 16)))
-            label.setAutoresizingMask_(A.NSViewWidthSizable)
-            label.setToolTip_(text)
-            row.addSubview_(label)
+            controls.append(self._register_button(button, item, "info", f"More options for {item.name}"))
 
-    def _add_button(self, row, button, item, action, label, x, width):
-        button.setFrame_(((x, 21), (width, 28)))
-        button.setAutoresizingMask_(A.NSViewMinXMargin)
+        actions = A.NSStackView.stackViewWithViews_(controls)
+        actions.setSpacing_(4)
+        # Give extra width to the description and keep the actions at their native size.
+        for view in (tile, details, actions):
+            view.setTranslatesAutoresizingMaskIntoConstraints_(False)
+            row.addSubview_(view)
+        A.NSLayoutConstraint.activateConstraints_([
+            tile.leadingAnchor().constraintEqualToAnchor_constant_(row.leadingAnchor(), _INSET),
+            tile.centerYAnchor().constraintEqualToAnchor_(row.centerYAnchor()),
+            tile.widthAnchor().constraintEqualToConstant_(34),
+            tile.heightAnchor().constraintEqualToAnchor_(tile.widthAnchor()),
+            image.centerXAnchor().constraintEqualToAnchor_(tile.contentView().centerXAnchor()),
+            image.centerYAnchor().constraintEqualToAnchor_(tile.contentView().centerYAnchor()),
+            details.leadingAnchor().constraintEqualToAnchor_constant_(tile.trailingAnchor(), _INSET),
+            details.centerYAnchor().constraintEqualToAnchor_(row.centerYAnchor()),
+            details.trailingAnchor().constraintEqualToAnchor_constant_(actions.leadingAnchor(), -_INSET),
+            actions.centerYAnchor().constraintEqualToAnchor_(row.centerYAnchor()),
+            actions.trailingAnchor().constraintEqualToAnchor_constant_(row.trailingAnchor(), -_INSET),
+        ])
+        if separator:
+            rule = A.NSBox.alloc().init()
+            rule.setBoxType_(A.NSBoxSeparator)
+            rule.setTranslatesAutoresizingMaskIntoConstraints_(False)
+            row.addSubview_(rule)
+            A.NSLayoutConstraint.activateConstraints_([
+                rule.topAnchor().constraintEqualToAnchor_(row.topAnchor()),
+                rule.leadingAnchor().constraintEqualToAnchor_(details.leadingAnchor()),
+                rule.trailingAnchor().constraintEqualToAnchor_(actions.trailingAnchor()),
+            ])
+
+    def _register_button(self, button, item, action, label):
         button.setIdentifier_(item.id)
         button.setAccessibilityIdentifier_(f"addon-{item.id}-{action}")
         button.setAccessibilityLabel_(label)
         button.setToolTip_(label)
-        row.addSubview_(button)
         self.buttons[item.id, action] = button
+        return button
 
     def show_options(self, sender):
         menu = A.NSMenu.alloc().initWithTitle_("")

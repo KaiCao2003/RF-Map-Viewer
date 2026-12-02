@@ -16,8 +16,8 @@ from rfmapping_viewer.macos_symbols import system_symbol
 from rfmapping_viewer.tk_support import scroll_canvas_precise, tk, ttk
 
 
-def welcome_size(window: tk.Misc) -> tuple[int, int]:
-    return (680, 392) if window.tk.call("tk", "windowingsystem") == "aqua" else (480, 632)
+WELCOME_SIZE = (480, 632)
+_RECENT_SURFACE = "#f7f7f7"
 
 
 def _recording_location(path: Path, *, summarize_session: bool) -> str:
@@ -86,7 +86,7 @@ class RecentDocumentList(tk.Canvas):
 
     def __init__(self, master, *, open_recent):
         self._aqua = master.tk.call("tk", "windowingsystem") == "aqua"
-        super().__init__(master, background="systemWindowBackgroundColor" if self._aqua else "#f7f7f7",
+        super().__init__(master, background=_RECENT_SURFACE,
                          highlightthickness=0, takefocus=True)
         self.paths: tuple[Path, ...] = ()
         self._icons = {}
@@ -94,7 +94,7 @@ class RecentDocumentList(tk.Canvas):
         self.selected: int | None = None
         self._open_recent = open_recent
         family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
-        self._name_font = tkfont.Font(self, family=family, size=-13, weight="bold" if self._aqua else "normal")
+        self._name_font = tkfont.Font(self, family=family, size=-13, weight="normal")
         self._path_font = tkfont.Font(self, family=family, size=-11)
         self.bind("<Configure>", self._draw)
         self.bind("<FocusIn>", self._draw)
@@ -204,22 +204,12 @@ class RecentDocumentList(tk.Canvas):
         width = self.winfo_width()
         for index, path in enumerate(self.paths):
             y = index * self._row_height
-            name_color = "systemLabelColor" if self._aqua else "#252528"
-            path_color = "systemSecondaryLabelColor" if self._aqua else "#74747a"
+            name_color = "#252528"
+            path_color = "#74747a"
             if index == self.selected:
                 focused = self.focus_get() == self
-                if self._aqua:
-                    fill = ("systemSelectedTextBackgroundColor" if focused
-                            else "systemUnemphasizedSelectedTextBackgroundColor")
-                    if focused:
-                        name_color = path_color = "systemSelectedTextColor"
-                    self.create_polygon(8, y + 1, width - 8, y + 1, width, y + 1, width, y + 9,
-                                        width, y + 39, width, y + 47, width - 8, y + 47,
-                                        8, y + 47, 0, y + 47, 0, y + 39, 0, y + 9, 0, y + 1,
-                                        smooth=True, fill=fill)
-                else:
-                    _rounded_rectangle(self, 0, y, width, y + 47, 10,
-                                       fill="#dce8f8" if focused else "#dedede")
+                _rounded_rectangle(self, 0, y, width, y + 47, 10,
+                                   fill="#dce8f8" if focused else "#dedede")
             icon = self._icons.get(path.suffix) or self._document_icon
             text_x = 48 if icon is not None else 12
             if icon is not None:
@@ -241,15 +231,33 @@ class WelcomeFrame(tk.Frame):
     ) -> None:
         super().__init__(master, background="white")
         family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
-        self._aqua = self.tk.call("tk", "windowingsystem") == "aqua"
-        self._icon = self._app_icon(94 if self._aqua else 128)
-        if self._aqua:
-            self._build_macos(family, open_document, open_recent)
-            self.bind("<Map>", self._focus_action)
-        else:
-            self._build_classic(family, open_document, open_recent)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(4, weight=1)
+        self._icon = self._app_icon(128)
+        tk.Label(self, image=self._icon, background="white", borderwidth=0).grid(row=0, pady=(62, 0))
+        tk.Label(self, text="RF Map Viewer", background="white", foreground="#202023",
+                 font=(family, -18, "bold"), borderwidth=0, padx=0, pady=0).grid(row=1)
+        tk.Label(self, text=f"Version {APP_DISPLAY_VERSION}", background="white", foreground="#74747a",
+                 font=(family, -13), borderwidth=0, padx=0, pady=0).grid(row=2)
+        self.open_button = WelcomeButton(self, command=open_document)
+        self.open_button.grid(row=3, sticky="ew", padx=60, pady=(15, 16))
+
+        self.recent_panel = tk.Canvas(self, background="white", highlightthickness=0)
+        self.recent_panel.grid(row=4, sticky="nsew", padx=60, pady=(0, 60))
+        self.recent_panel.bind("<Configure>", self._draw_panel)
+        self.recent_panel.columnconfigure(0, weight=1)
+        self.recent_panel.rowconfigure(0, weight=1)
+        self.recent_list = RecentDocumentList(self.recent_panel, open_recent=open_recent)
+        self._empty = tk.Label(self.recent_panel, text="No Recent Recordings", background=_RECENT_SURFACE,
+                               foreground="#74747a", font=(family, -13))
+        self._scrollbar = ttk.Scrollbar(self.recent_panel, orient="vertical", command=self.recent_list.yview)
         self.recent_list.configure(yscrollcommand=self._update_scrollbar)
         self.refresh_recent_documents(())
+        self.bind("<Map>", self._focus_action)
+
+    def _draw_panel(self, event):
+        self.recent_panel.delete("all")
+        _rounded_rectangle(self.recent_panel, 0, 0, event.width, event.height, 16, fill=_RECENT_SURFACE)
 
     def _app_icon(self, size):
         icon_path = app_icon_path()
@@ -263,102 +271,25 @@ class WelcomeFrame(tk.Frame):
             image = icon.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
             return ImageTk.PhotoImage(image, master=self)
 
-    def _build_macos(self, family, open_document, open_recent):
-        body = "systemTextBackgroundColor"
-        sidebar = "systemWindowBackgroundColor"
-        label = "systemLabelColor"
-        secondary = "systemSecondaryLabelColor"
-        self.columnconfigure(2, weight=1)
-        self.rowconfigure(0, weight=1)
-        identity = tk.Frame(self, background=body, width=290)
-        identity.grid(row=0, column=0, sticky="nsew")
-        identity.grid_propagate(False)
-        identity.columnconfigure(0, weight=1)
-        identity.rowconfigure((0, 5), weight=1)
-        if self._icon is not None:
-            tk.Label(identity, image=self._icon, background=body, borderwidth=0).grid(row=1, column=0)
-        tk.Label(identity, text="RF Map Viewer", background=body, foreground=label,
-                 font=(family, -26, "bold"), borderwidth=0, padx=0, pady=0).grid(row=2, column=0, pady=(8, 2))
-        tk.Label(identity, text=f"Version {APP_DISPLAY_VERSION}", background=body, foreground=secondary,
-                 font=(family, -12), borderwidth=0, padx=0, pady=0).grid(row=3, column=0)
-        self.open_button = ttk.Button(identity, text="Open RF Map…", command=open_document,
-                                      default="active", takefocus=True)
-        self.open_button.grid(row=4, column=0, pady=(26, 0), ipadx=12)
-        self.open_button.bind("<Return>", self._open_with_return)
-
-        tk.Frame(self, background="systemSeparatorColor", width=1).grid(row=0, column=1, sticky="ns")
-        recent = tk.Frame(self, background=sidebar)
-        recent.grid(row=0, column=2, sticky="nsew")
-        recent.columnconfigure(0, weight=1)
-        recent.rowconfigure(1, weight=1)
-        tk.Label(recent, text="Recent Recordings", background=sidebar, foreground=label,
-                 font=(family, -17, "bold"), borderwidth=0, padx=0, pady=0).grid(
-                     row=0, column=0, sticky="w", padx=22, pady=(30, 13))
-        self._list_body = tk.Frame(recent, background=sidebar)
-        self._list_body.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
-        self._list_body.columnconfigure(0, weight=1)
-        self._list_body.rowconfigure(0, weight=1)
-        self.recent_list = RecentDocumentList(self._list_body, open_recent=open_recent)
-        self._scrollbar = ttk.Scrollbar(self._list_body, orient="vertical", command=self.recent_list.yview)
-
-        self._empty = tk.Frame(self._list_body, background=sidebar)
-        self._history_image = system_symbol(self, "clock", 25)
-        tk.Label(self._empty, image=self._history_image, background=sidebar,
-                 borderwidth=0).pack(pady=(0, 8))
-        tk.Label(self._empty, text="No recordings yet", background=sidebar, foreground=label,
-                 font=(family, -14, "bold"), borderwidth=0, padx=0, pady=0).pack()
-        tk.Label(self._empty, text="Open an .rfmap or .json file to get started.", background=sidebar,
-                 foreground=secondary, font=(family, -12), borderwidth=0, padx=0, pady=0).pack(pady=(4, 0))
-
     def _focus_action(self, _event):
         target = self.recent_list if self.recent_list.paths else self.open_button
         target.focus_set()
 
-    def _open_with_return(self, _event):
-        self.open_button.invoke()
-        return "break"
-
-    def _build_classic(self, family, open_document, open_recent):
-        if self._icon is not None:
-            tk.Label(self, image=self._icon, background="white", borderwidth=0).place(relx=0.5, y=62, anchor="n")
-        # Pixel sizes avoid Tk's 96-dpi point conversion enlarging the macOS type.
-        tk.Label(self, text="RF Map Viewer", background="white", foreground="#202023",
-                 font=(family, -18, "bold"), borderwidth=0, padx=0, pady=0).place(
-                     relx=0.5, y=190, anchor="n", height=22)
-        self.open_button = WelcomeButton(self, command=open_document)
-        self.open_button.place(relx=0.5, y=242, anchor="n", width=360, height=36)
-
-        recent = tk.Canvas(self, background="white", highlightthickness=0)
-        recent.place(relx=0.5, y=294, anchor="n", width=360, height=278)
-        _rounded_rectangle(recent, 0, 0, 360, 278, 16, fill="#f7f7f7")
-        self.recent_list = RecentDocumentList(recent, open_recent=open_recent)
-        self.recent_list.place(x=8, y=8, width=344, height=262)
-        self._scrollbar = ttk.Scrollbar(recent, orient="vertical", command=self.recent_list.yview)
-
     def refresh_recent_documents(self, paths: Sequence[Path]) -> None:
-        if self._aqua:
-            if paths:
-                self._empty.grid_remove()
-                self.recent_list.grid(row=0, column=0, sticky="nsew")
-            else:
-                if self.focus_get() is self.recent_list:
-                    self.open_button.focus_set()
-                self.recent_list.grid_remove()
-                self._scrollbar.grid_remove()
-                self._empty.grid(row=0, column=0, pady=(0, 32))
         self.recent_list.refresh(paths)
+        if paths:
+            self._empty.grid_remove()
+            self.recent_list.grid(row=0, column=0, sticky="nsew", padx=8, pady=8)
+        else:
+            if self.focus_get() is self.recent_list:
+                self.open_button.focus_set()
+            self.recent_list.grid_remove()
+            self._scrollbar.grid_remove()
+            self._empty.grid(row=0, column=0)
 
     def _update_scrollbar(self, first, last) -> None:
         self._scrollbar.set(first, last)
-        fits = float(first) <= 0 and float(last) >= 1
-        if self._aqua:
-            if fits or not self.recent_list.paths:
-                self._scrollbar.grid_remove()
-            else:
-                self._scrollbar.grid(row=0, column=1, sticky="ns")
-        elif fits:
-            self._scrollbar.place_forget()
-            self.recent_list.place_configure(width=344)
-        else:
-            self._scrollbar.place(x=338, y=12, height=254)
-            self.recent_list.place_configure(width=326)
+        if float(first) <= 0 and float(last) >= 1:
+            self._scrollbar.grid_remove()
+        elif self.recent_list.paths:
+            self._scrollbar.grid(row=0, column=1, sticky="ns", pady=10)

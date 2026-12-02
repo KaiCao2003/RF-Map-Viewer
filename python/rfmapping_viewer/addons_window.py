@@ -5,6 +5,7 @@ import sys
 import threading
 
 from rfmapping_viewer import addons
+from rfmapping_viewer.keyboard import bind_action
 from rfmapping_viewer.tk_support import messagebox, tk, ttk
 
 
@@ -27,6 +28,7 @@ class AddonsWindow(tk.Toplevel):
         self.native_view = None
         self.protocol("WM_DELETE_WINDOW", self.request_close)
         self.bind("<Escape>", lambda _event: self.request_close())
+        bind_action(self, "w", self.request_close)
         self.results = queue.SimpleQueue()
         self.status = tk.StringVar(self)
 
@@ -93,12 +95,7 @@ class AddonsWindow(tk.Toplevel):
         self.list.delete(*self.list.get_children())
         for key, item in sorted(self.items.items(), key=lambda pair: pair[1].name):
             current = self.installed.get(key)
-            status = f"Available {item.version}"
-            if current:
-                status = f"Installed {current.version}"
-                if item.version_parts > current.version_parts:
-                    status += f" → {item.version}"
-            self.list.insert("", "end", iid=key, text=item.name, values=(status,))
+            self.list.insert("", "end", iid=key, text=item.name, values=(item.version_label(current),))
         if self.items:
             self.list.selection_set(selected[0] if selected and selected[0] in self.items else self.list.get_children()[0])
         self._update_controls()
@@ -112,7 +109,7 @@ class AddonsWindow(tk.Toplevel):
         current, item = self.installed.get(key), self.catalog.get(key)
         self.details.set(self.items[key].description if key else "")
         self.install.configure(text="Update" if current else "Install",
-            state="normal" if not self.busy and item and (not current or item.version_parts > current.version_parts) else "disabled")
+            state="normal" if not self.busy and item and (not current or item.update_available(current)) else "disabled")
         self.remove.configure(state="normal" if current and not self.busy else "disabled")
         self.refresh.configure(state="disabled" if self.busy else "normal")
 

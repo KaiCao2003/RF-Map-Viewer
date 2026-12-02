@@ -19,6 +19,7 @@ from rfmapping_viewer.constants import (
     WAVEFORM_CHANNEL_MODE_LABELS,
 )
 from rfmapping_viewer.display import format_ms
+from rfmapping_viewer.keyboard import bind_action
 from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
 from rfmapping_viewer.rf_results import (
     DEFAULT_RF_RESULT_LAYOUT_PATTERN,
@@ -213,10 +214,9 @@ class SettingsWindow(tk.Toplevel):
             row=0, column=1, padx=(12, 8)
         )
         ttk.Button(footer, text="Save", command=self._save, default="active").grid(row=0, column=2)
-        if self._aqua:
-            self.bind("<Command-s>", self._save)
-            self.bind("<Command-w>", self._close)
-            self.bind("<Escape>", self._close)
+        bind_action(self, "s", self._save)
+        bind_action(self, "w", self._close)
+        self.bind("<Escape>", self._close)
 
         for variable in (
             self.show_tuning_curve_var,

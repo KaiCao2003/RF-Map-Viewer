@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from gui_test_support import tk_test_root
 from rfmapping_viewer.tk_support import macos_window_pointer, set_macos_welcome_chrome, tk
-from rfmapping_viewer.welcome import WelcomeFrame, welcome_size
+from rfmapping_viewer.welcome import WELCOME_SIZE, WelcomeFrame
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires native macOS Tk")
@@ -22,7 +22,7 @@ class MacOSWelcomeChromeTests(unittest.TestCase):
         window = tk.Toplevel(root)
         window.withdraw()
         self.addCleanup(window.destroy)
-        width, height = welcome_size(window)
+        width, height = WELCOME_SIZE
         window.geometry(f"{width}x{height}")
         window.minsize(width, height)
         window.resizable(False, False)
@@ -58,12 +58,12 @@ class MacOSWelcomeChromeTests(unittest.TestCase):
         self.assertEqual(get_integer(native, selector(b"titleVisibility")), 1)
         self.assertEqual(buttons_hidden(), (False, False, False))
         self.assertTrue(frame._empty.winfo_ismapped())
-        self.assertEqual(window.tk.call(str(frame._history_image), "cget", "-source"), "RFMapViewer.symbol.clock")
-        self.assertTrue(window.tk.getboolean(window.tk.call(str(frame._history_image), "cget", "-template")))
-        self.assertEqual(frame._history_image.height(), 25)
+        self.assertEqual(frame._empty.cget("text"), "No Recent Recordings")
         self.assertFalse(frame.recent_list.winfo_ismapped())
-        self.assertLess(frame.open_button.winfo_rootx() + frame.open_button.winfo_width(),
-                        frame._empty.winfo_rootx())
+        self.assertEqual((window.winfo_width(), window.winfo_height()), (480, 632))
+        self.assertLess(frame.open_button.winfo_rooty() + frame.open_button.winfo_height(),
+                        frame.recent_panel.winfo_rooty())
+        self.assertEqual(frame.recent_panel.winfo_width(), frame.open_button.winfo_width())
         frame.open_button.invoke()
         opener.assert_called_once_with()
 

@@ -31,10 +31,16 @@ class Addon:
     version: str
     asset: str
     sha256: str
+    symbol: str = "puzzlepiece.extension"
+    tint: str = "indigo"
 
     @classmethod
     def parse(cls, value: dict) -> Addon:
-        item = cls(**{key: value[key] for key in cls.__dataclass_fields__})
+        item = cls(
+            id=value["id"], name=value["name"], description=value["description"],
+            version=value["version"], asset=value["asset"], sha256=value["sha256"],
+            symbol=value.get("symbol", cls.symbol), tint=value.get("tint", cls.tint),
+        )
         if not (all(isinstance(v, str) for v in asdict(item).values())
                 and re.fullmatch(r"[a-z][a-z0-9_]*", item.id)
                 and re.fullmatch(VERSION, item.version)
@@ -46,6 +52,17 @@ class Addon:
     @property
     def version_parts(self):
         return tuple(map(int, self.version.split(".")))
+
+    def update_available(self, installed: Addon | None) -> bool:
+        return installed is not None and self.version_parts > installed.version_parts
+
+    def version_label(self, installed: Addon | None) -> str:
+        if installed is None:
+            return f"Available {self.version}"
+        label = f"Installed {installed.version}"
+        if self.update_available(installed):
+            label += f"  ·  {self.version} available"
+        return label
 
 
 def github_tls_context():

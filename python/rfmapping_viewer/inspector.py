@@ -2,6 +2,7 @@
 
 import sys
 
+from rfmapping_viewer.keyboard import bind_action
 from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
 from rfmapping_viewer.rf_results_view import group_result_summaries
 from rfmapping_viewer.tk_support import scroll_canvas_precise, tk, ttk
@@ -17,7 +18,8 @@ class RFInspector(tk.Toplevel):
         self.geometry("500x740")
         self.minsize(440, 400)
         self.protocol("WM_DELETE_WINDOW", self.withdraw)
-        self.bind("<Command-w>" if sys.platform == "darwin" else "<Control-w>", self._close)
+        bind_action(self, "w", self._close)
+        self.bind("<Escape>", self._close)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         self._aqua = apply_macos_window_style(self)
@@ -31,7 +33,6 @@ class RFInspector(tk.Toplevel):
                             foreground="systemLabelColor", font="TkHeadingFont", padding=(9, 5))
             style.configure("InspectorDetection.TLabel", background="systemTextBackgroundColor",
                             foreground="systemGreenColor", font="TkDefaultFont")
-            self.bind("<Escape>", self._close)
         else:
             style.configure("InspectorGroup.TLabel", background="#eef0f3", foreground="#36383d",
                             font="TkHeadingFont", padding=(8, 3))
