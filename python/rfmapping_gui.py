@@ -9562,13 +9562,30 @@ def run_macos_addons_view_self_test(items: dict) -> None:
     from rfmapping_viewer.macos_updates import MacUpdatePanel
 
     root = tk.Tk()
+    observed = []
+
+    def record(action):
+        observed.append(action)
+        root.after_idle(root.quit)
+
+    def press(button, expected):
+        observed.clear()
+        timeout = root.after(3000, root.quit)
+        # Cocoa delivers a real button press while Tcl owns the main thread.
+        button.performSelector_withObject_afterDelay_("performClick:", None, 0.05)
+        try:
+            root.mainloop()
+        finally:
+            root.after_cancel(timeout)
+        if observed != [expected]:
+            raise RuntimeError(f"The packaged button did not dispatch {expected!r} on Tk's event loop.")
+
     try:
         root.withdraw()
         host = tk.Toplevel(root)
         host.geometry("610x305")
         host.update_idletasks()
-        selected = []
-        view = NativeAddonsView(host, lambda: None, selected.append, lambda item: None)
+        view = NativeAddonsView(host, lambda: None, record, lambda item: None)
         try:
             view.update(items, {}, False, "")
             root.update_idletasks()
@@ -9576,25 +9593,18 @@ def run_macos_addons_view_self_test(items: dict) -> None:
                     or set(view.rows) != set(items)):
                 raise RuntimeError("The packaged native Add-ons window is missing its toolbar or rows.")
             item = next(iter(items.values()))
-            view.buttons[item.id, "get"].performClick_(None)
-            root.update()
-            if selected != [item.id]:
-                raise RuntimeError("The packaged native Get button did not dispatch its add-on.")
+            press(view.buttons[item.id, "get"], item.id)
         finally:
             view.detach()
         host.destroy()
-        activated = []
-        prompt = MacUpdatePanel(root, "1.2.3", False, lambda: activated.append("now"),
+        prompt = MacUpdatePanel(root, "1.2.3", False, lambda: record("now"),
                                 lambda: None, lambda: None, lambda: None)
         try:
             root.update()
             primary = prompt.buttons["now"]
             if prompt.icon.image() is None or primary.cell() != prompt.native_window.defaultButtonCell():
                 raise RuntimeError("The frozen software update prompt is missing its icon or default action.")
-            primary.accessibilityPerformPress()
-            root.update()
-            if activated != ["now"]:
-                raise RuntimeError("The frozen software update button did not dispatch its action.")
+            press(primary, "now")
         finally:
             prompt.destroy()
     finally:

@@ -12,12 +12,14 @@ from addon_test_support import release_package
 from rfmapping_viewer import addons
 
 
-def wait_for_job(window):
+def wait_for_job(window, *, installed=None):
     deadline = time.monotonic() + 4
-    while window.busy and time.monotonic() < deadline:
+    def done():
+        return not window.busy and (installed is None or installed in window.installed)
+    while not done() and time.monotonic() < deadline:
         window.update()
         time.sleep(.01)
-    assert not window.busy
+    assert done()
 
 
 def test_install_restart_update_and_uninstall(tmp_path):
@@ -124,7 +126,7 @@ def test_manager_lists_available_tools_and_only_adds_an_installed_command(tmp_pa
             remove = window.remove.invoke
         with mock.patch.object(addons, "fetch", return_value=payload):
             install()
-            wait_for_job(window)
+            wait_for_job(window, installed=item.id)
         assert "Cross-correlogram…" in labels()
         with mock.patch.object(application, "open_crosscorrelogram") as open_tool:
             menu.invoke("Cross-correlogram…")
