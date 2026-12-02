@@ -66,6 +66,14 @@ class ComponentVersionTests(unittest.TestCase):
             )
         verify_manifest(candidate)
 
+    def test_windows_download_links_identify_the_numbered_build(self) -> None:
+        stable = MANIFEST["components"]["python_stable"]
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        base = f"releases/download/python-v{stable['windows_release_version']}"
+        for field in ("windows_installer_artifact", "windows_portable_artifact"):
+            with self.subTest(field=field):
+                self.assertIn(f"{base}/{stable[field]})", readme)
+
     def test_github_outputs_include_python_stable_windows_assets(self) -> None:
         verifier = ROOT / "release/verify_versions.py"
         with tempfile.TemporaryDirectory() as temporary_directory:

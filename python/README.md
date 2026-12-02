@@ -783,8 +783,8 @@ immediately with **Update Now**. **Skip This Version** suppresses that release.
 Windows Setup uses the normal Windows elevation prompt. Portable updates
 preserve the extraction location and personal files. Both builders require Go 1.25 or later.
 
-Version 1.11.19 targets Windows x64 as a portable ZIP and an Inno Setup installer
-(Windows build 11120). On a Windows build host with Python 3.14, PyInstaller,
+Version 1.11.20 targets Windows x64 as a portable ZIP and an Inno Setup installer
+(Windows build 11121). On a Windows build host with Python 3.14, PyInstaller,
 and Inno Setup 6 installed, build and smoke-test both artifacts with:
 
 ```powershell
@@ -793,9 +793,9 @@ script/build_python_stable_windows_app.ps1
 
 The Windows artifacts are:
 
-- `RF_Map_Viewer-python-1.11.19-full-windows-x64-build11120-portable.zip`
-- `RF_Map_Viewer-python-1.11.19-full-windows-x64-build11120-setup.exe`
-- `SHA256SUMS-python-1.11.19-full-windows-x64-build11120.txt`
+- `RF_Map_Viewer-python-1.11.20-full-windows-x64-build11121-portable.zip`
+- `RF_Map_Viewer-python-1.11.20-full-windows-x64-build11121-setup.exe`
+- `SHA256SUMS-python-1.11.20-full-windows-x64-build11121.txt`
 
 Setup registers RF Map Viewer in File Explorer’s **Open with** menu for RF
 `.rfmap` and `.json` files. Use **Ctrl+Shift+W** to close all viewer windows.
