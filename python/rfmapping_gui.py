@@ -9603,7 +9603,6 @@ def run_addon_self_test(catalog_dir: Path, fixture: Path | None = None) -> None:
                     raise RuntimeError(f"Missing {hook} in {item.name}")
         if sys.platform == "darwin":
             run_macos_addons_view_self_test(store.installed())
-        run_workspace_addons_self_test(store, fixture)
 
         # Pynapple loads parts of its runtime lazily. Exercise a real pair on the frozen build.
         session = root / "synthetic_1"
@@ -9624,6 +9623,7 @@ def run_addon_self_test(catalog_dir: Path, fixture: Path | None = None) -> None:
         with Image.open(image_path) as rendered:
             if rendered.convert("RGB").getextrema()[0][0] >= 128:
                 raise RuntimeError("The packaged CCG image contains no dark marks.")
+        run_workspace_addons_self_test(store, fixture)
 
 
 def run_figure_export_self_test(output_root: Path) -> None:

@@ -48,13 +48,13 @@ class MacOSAddonsTests(unittest.TestCase):
             self.owner.after_cancel(timeout)
         self.assertEqual(complete, [True])
 
-    def test_all_three_get_buttons_are_visible_and_receive_pointer_hits(self):
+    def test_each_catalog_get_button_can_be_scrolled_into_view_and_clicked(self):
         import AppKit as A
+        import json
+        from addon_test_support import ROOT, release_package
 
-        generator = Addon("companions", "Generate probe and waveforms",
-                          "Create probe geometry and waveform companions from sorting outputs.",
-                          "1.0.0", "companions-1.0.0.zip", "0" * 64)
-        items = self.items | {generator.id: generator}
+        catalog = json.loads((ROOT / "addons/catalog.json").read_text())
+        items = {key: release_package(key)[0] for key in catalog}
         view = self.view
         view.update(items, {}, False, "")
         self.owner.update()
@@ -63,6 +63,8 @@ class MacOSAddonsTests(unittest.TestCase):
         for key in items:
             with self.subTest(key=key):
                 row = view.rows[key]
+                row.scrollRectToVisible_(row.bounds())
+                self.owner.update_idletasks()
                 row_rect = row.convertRect_toView_(row.bounds(), clip)
                 self.assertGreaterEqual(row_rect.origin.y, clip.bounds().origin.y - 1)
                 self.assertLessEqual(A.NSMaxY(row_rect), A.NSMaxY(clip.bounds()) + 1)
@@ -71,6 +73,8 @@ class MacOSAddonsTests(unittest.TestCase):
                 hit = host.hitTest_(button.convertPoint_toView_(point, host.superview()))
                 self.assertTrue(hit == button or (hit is not None and hit.isDescendantOf_(button)),
                                 f"{key} button center hit {hit}")
+                button.performClick_(None)
+                self.wait_for(lambda: self.install.call_args is not None and self.install.call_args.args == (key,))
 
     def test_native_controls_dispatch_preserve_identity_and_adapt_to_receipts(self):
         view = self.view

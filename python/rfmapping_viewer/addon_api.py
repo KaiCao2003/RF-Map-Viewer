@@ -194,10 +194,13 @@ class AddonRuntime:
         item = self.store.installed().get(key)
         if item is None:
             raise ValueError("Install this add-on in Utilities → Add-ons first.")
+        if not item.compatible:
+            raise ValueError(f"{item.name} requires a newer viewer.")
         if "command" not in item.contributes:
             raise ValueError(f"{item.name} has no menu command.")
         if "workspace" in item.contributes:
-            if self._providers is None:
+            session = self._sessions.get(key)
+            if session is None or session[0] != item:
                 self.refresh_providers()
             if key not in self._sessions:
                 raise ValueError(f"Could not activate {item.name}.")

@@ -9,7 +9,7 @@ import rfmapping_viewer.constants as constants_module
 import rfmapping_viewer.display as display_module
 import rfmapping_viewer.viewer_state as viewer_state_module
 from addon_test_support import install_test_tools
-from gui_test_support import Variable, unit_data, viewer_stub
+from gui_test_support import Variable, tk_test_root, unit_data, viewer_stub
 
 
 class WindowPairingTests(unittest.TestCase):
@@ -201,6 +201,32 @@ class WindowPairingTests(unittest.TestCase):
         self.sync.set_partners(source, [target, outsider])
         outsider.apply.assert_called_once_with(state)
         self.assertIs(self.sync.group_for(outsider), group)
+
+    def test_picker_drops_closed_documents_and_preserves_surviving_selection(self):
+        owner, first, second, third = [self.document([7]) for _ in range(4)]
+        parent = gui.tk.Toplevel(tk_test_root())
+        self.addCleanup(parent.destroy)
+        self.host.root = parent
+        self.host.active_workspace_document = lambda: owner
+        for index, doc in enumerate(self.documents):
+            doc.parent = parent
+            doc.path = Path(f"/fixture/{index}.json")
+            doc.labels = ()
+        picker = self.sync.open_tool()
+        picker.tree.selection_set([item for item, doc in picker.documents.items() if doc in (first, second)])
+        self.documents.remove(first)
+        self.sync.event("closed", first)
+        self.assertEqual([picker.documents[item] for item in picker.tree.selection()], [second])
+        self.assertNotIn(first, picker.documents.values())
+        self.assertFalse(picker.apply_button.instate(["disabled"]))
+        self.documents.remove(second)
+        self.sync.event("closed", second)
+        self.assertEqual(tuple(picker.documents.values()), (third,))
+        self.assertTrue(picker.apply_button.instate(["disabled"]))
+        self.documents.remove(third)
+        self.sync.event("closed", third)
+        self.assertIsNone(self.sync.picker)
+        self.assertFalse(picker.winfo_exists())
 
     def test_group_survives_three_to_two_closure_but_not_two_to_one(self):
         first, second, third = (self.document([10, 20]) for _ in range(3))
