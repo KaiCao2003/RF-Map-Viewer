@@ -19,6 +19,7 @@ $ReleaseFlavor = "full"
 $Architecture = "x64"
 
 $PyInstallerVersion = "6.21.0"
+$CertifiVersion = "2026.11.20"
 $NumpyVersion = "2.4.6"
 $PillowVersion = "12.3.0"
 $TkinterDnD2Version = "0.6.2"
@@ -326,6 +327,7 @@ Assert-File $BuildPython "build Python"
 
 & $BuildPython -m pip install --disable-pip-version-check `
     "pyinstaller==$PyInstallerVersion" `
+    "certifi==$CertifiVersion" `
     "numpy==$NumpyVersion" `
     "pillow==$PillowVersion" `
     "tkinterdnd2==$TkinterDnD2Version" `
@@ -347,6 +349,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 expected = {
     "PyInstaller": "$PyInstallerVersion",
+    "certifi": "$CertifiVersion",
     "numpy": "$NumpyVersion",
     "Pillow": "$PillowVersion",
     "tkinterdnd2": "$TkinterDnD2Version",

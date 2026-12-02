@@ -17,6 +17,7 @@ APP_ARCHITECTURE="$RF_MAPPING_APP_ARCHITECTURE"
 MINIMUM_MACOS_VERSION="$RF_MAPPING_MINIMUM_MACOS_VERSION"
 
 PYINSTALLER_VERSION="6.21.0"
+CERTIFI_VERSION="2026.11.20"
 NUMPY_VERSION="2.4.6"
 PILLOW_VERSION="12.3.0"
 TKINTERDND2_VERSION="0.6.2"
@@ -275,6 +276,7 @@ if ! "$BUILD_VENV/bin/python" -c \
   "import importlib.metadata as m
 expected = {
     'pyinstaller': '$PYINSTALLER_VERSION',
+    'certifi': '$CERTIFI_VERSION',
     'numpy': '$NUMPY_VERSION',
     'pillow': '$PILLOW_VERSION',
     'tkinterdnd2': '$TKINTERDND2_VERSION',
@@ -286,6 +288,7 @@ expected = {
 raise SystemExit(any(m.version(name) != version for name, version in expected.items()))"; then
   "$BUILD_VENV/bin/python" -m pip install --disable-pip-version-check \
     "pyinstaller==$PYINSTALLER_VERSION" \
+    "certifi==$CERTIFI_VERSION" \
     "numpy==$NUMPY_VERSION" \
     "pillow==$PILLOW_VERSION" \
     "tkinterdnd2==$TKINTERDND2_VERSION" \
