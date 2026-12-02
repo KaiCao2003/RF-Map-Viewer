@@ -58,6 +58,9 @@ class MacOSWelcomeChromeTests(unittest.TestCase):
         self.assertEqual(get_integer(native, selector(b"titleVisibility")), 1)
         self.assertEqual(buttons_hidden(), (False, False, False))
         self.assertTrue(frame._empty.winfo_ismapped())
+        self.assertEqual(window.tk.call(str(frame._history_image), "cget", "-source"), "RFMapViewer.symbol.clock")
+        self.assertTrue(window.tk.getboolean(window.tk.call(str(frame._history_image), "cget", "-template")))
+        self.assertEqual(frame._history_image.height(), 25)
         self.assertFalse(frame.recent_list.winfo_ismapped())
         self.assertLess(frame.open_button.winfo_rootx() + frame.open_button.winfo_width(),
                         frame._empty.winfo_rootx())
@@ -76,14 +79,18 @@ class MacOSWelcomeChromeTests(unittest.TestCase):
         frame.recent_list.open_selected()
         recent_opener.assert_called_once_with(path)
         # A machine may have registered .rfmap already. Exercise a missing
-        # Launch Services type explicitly and verify the generic outline draws.
+        # Launch Services type explicitly and verify the native SF document symbol.
         unknown = path.with_suffix(".unregisteredtype")
         with patch.object(tk, "Image", side_effect=tk.TclError("Unrecognized file type.")) as image:
             frame.refresh_recent_documents((unknown,))
             frame.refresh_recent_documents((unknown,))
             image.assert_called_once()
         self.assertEqual(frame.recent_list.selected_path, unknown)
-        self.assertIn("line", [frame.recent_list.type(item) for item in frame.recent_list.find_all()])
+        document = str(frame.recent_list._document_icon)
+        self.assertEqual(window.tk.call(document, "cget", "-source"), "RFMapViewer.symbol.doc")
+        drawn_icons = [frame.recent_list.itemcget(i, "image") for i in frame.recent_list.find_all()
+                       if frame.recent_list.type(i) == "image"]
+        self.assertEqual(drawn_icons, [document])
         frame.refresh_recent_documents(())
         window.update()
         self.assertTrue(frame._empty.winfo_ismapped())

@@ -143,6 +143,7 @@ from rfmapping_viewer.settings import (
     viewer_settings_path,
 )
 from rfmapping_viewer.settings_window import SettingsWindow
+from rfmapping_viewer.macos_symbols import system_symbol
 from rfmapping_viewer.updates import DesktopUpdates
 from rfmapping_viewer.tk_support import (
     TK_AVAILABLE,
@@ -1215,32 +1216,17 @@ class RFMViewer(tk.Toplevel):
                             font=(family, 12, "bold"))
             style.configure("Workspace.TNotebook", background="white", borderwidth=0)
             style.configure("Workspace.TNotebook.Tab", padding=(11, 3))
-        self._pane_icons = {
-            placement: self._make_pane_icon(placement)
-            for placement in ("leading", "trailing", "bottom")
+        symbols = {
+            "leading": ("sidebar.leading", 15),
+            "trailing": ("sidebar.trailing", 15),
+            "bottom": ("rectangle.split.1x2", 15),
+            "previous": ("chevron.left", 13),
+            "next": ("chevron.right", 13),
         }
-
-    def _make_pane_icon(self, placement: str) -> tk.PhotoImage:
-        """Draw a compact sidebar/split-pane icon without font glyph arrows."""
-
-        image = tk.PhotoImage(master=self, width=18, height=18)
-        outline = "#667085"
-        panel = "#98a2b3"
-        interior = "#f8fafc"
-        image.put(outline, to=(2, 3, 16, 15))
-        image.put(interior, to=(3, 4, 15, 14))
-        if placement == "leading":
-            image.put(panel, to=(3, 4, 7, 14))
-            image.put(outline, to=(7, 4, 8, 14))
-        elif placement == "trailing":
-            image.put(panel, to=(11, 4, 15, 14))
-            image.put(outline, to=(10, 4, 11, 14))
-        elif placement == "bottom":
-            image.put(panel, to=(3, 11, 15, 14))
-            image.put(outline, to=(3, 10, 15, 11))
-        else:
-            raise ValueError(f"Unsupported pane icon placement: {placement}")
-        return image
+        self._pane_icons = {
+            key: system_symbol(self, name, height) if self._mac_workspace else ""
+            for key, (name, height) in symbols.items()
+        }
 
     def _build_menu(self) -> None:
         menu = tk.Menu(self, tearoff=False)
@@ -1430,7 +1416,7 @@ class RFMViewer(tk.Toplevel):
             self.sidebar_collapsed_rail = ttk.Frame(self, style="Sidebar.TFrame", padding=(4, 10))
             ttk.Button(
                 self.sidebar_collapsed_rail, image=self._pane_icons["leading"],
-                text="Show sidebar", width=2, command=self._toggle_probe_collapsed,
+                text="Show probe", width=0, command=self._toggle_probe_collapsed,
             ).grid(row=0, column=0, sticky="n")
             self.sidebar_collapsed_rail.grid(row=0, column=0, sticky="ns")
             self.sidebar_collapsed_rail.grid_remove()
@@ -1454,7 +1440,7 @@ class RFMViewer(tk.Toplevel):
                 sidebar_header,
                 image=self._pane_icons["leading"],
                 text="Hide sidebar",
-                width=2,
+                width=0,
                 command=self._toggle_probe_collapsed,
             )
             self.probe_fold_button.grid(row=0, column=0, sticky="w", padx=(0, 5))
@@ -1552,8 +1538,8 @@ class RFMViewer(tk.Toplevel):
         toolbar.columnconfigure(first + 4, weight=1)
         self.previous_unit_button = ttk.Button(
             toolbar,
-            text="‹",
-            width=2 if self._mac_workspace else 3, style=button_style,
+            image=self._pane_icons["previous"], text="Previous unit" if self._mac_workspace else "Prev",
+            width=2 if self._mac_workspace else 4, style=button_style,
             command=lambda: self._step_unit(-1),
         )
         self.previous_unit_button.grid(row=0, column=first, padx=(0, 4))
@@ -1561,8 +1547,8 @@ class RFMViewer(tk.Toplevel):
         self.unit_combo.grid(row=0, column=first + 1, sticky="w")
         self.next_unit_button = ttk.Button(
             toolbar,
-            text="›",
-            width=2 if self._mac_workspace else 3, style=button_style,
+            image=self._pane_icons["next"], text="Next unit" if self._mac_workspace else "Next",
+            width=2 if self._mac_workspace else 4, style=button_style,
             command=lambda: self._step_unit(1),
         )
         self.next_unit_button.grid(row=0, column=first + 2, padx=(4, 0))
@@ -1763,8 +1749,8 @@ class RFMViewer(tk.Toplevel):
                 self.tuning_fold_button = ttk.Button(
                     tuning_header,
                     image=self._pane_icons["trailing"],
-                    text="Collapse HD tuning curve",
-                    width=2,
+                    text="Collapse HD tuning curve" if self._mac_workspace else "Hide HD",
+                    width=2 if self._mac_workspace else 0,
                     command=self._toggle_tuning_collapsed,
                 )
                 self.tuning_fold_button.grid(row=0, column=3, sticky="e")
@@ -1838,8 +1824,8 @@ class RFMViewer(tk.Toplevel):
                 self.tuning_restore_button = ttk.Button(
                     self.tuning_collapsed_rail,
                     image=self._pane_icons["trailing"],
-                    text="Restore HD tuning curve",
-                    width=2,
+                    text="Restore HD tuning curve" if self._mac_workspace else "Show HD",
+                    width=2 if self._mac_workspace else 0,
                     command=self._toggle_tuning_collapsed,
                 )
                 self.tuning_restore_button.grid(row=0, column=0, sticky="ne")
@@ -1949,7 +1935,7 @@ class RFMViewer(tk.Toplevel):
             self.tuning_collapsed_rail.grid(row=0, column=0, sticky="nsew")
             self.tuning_restore_button.configure(
                 image=self._pane_icons["trailing"],
-                text="Restore HD tuning curve",
+                text="Restore HD tuning curve" if self._mac_workspace else "Show HD",
             )
         elif tuning_visible:
             self.tuning_curve_section.grid(row=0, column=0, sticky="nsew")
@@ -1990,7 +1976,7 @@ class RFMViewer(tk.Toplevel):
                 container.columnconfigure(1, weight=weight, uniform="rf-hd-columns", minsize=220)
         self.tuning_fold_button.configure(
             image=self._pane_icons["bottom" if stacked else "trailing"],
-            text="Collapse HD tuning curve",
+            text="Collapse HD tuning curve" if self._mac_workspace else "Hide HD",
         )
 
     def _should_responsively_stack_auxiliary(self, width: int) -> bool:

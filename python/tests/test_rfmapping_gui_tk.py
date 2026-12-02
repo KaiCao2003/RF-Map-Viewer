@@ -2938,6 +2938,13 @@ class TkViewerTests(unittest.TestCase):
         toolbar = self.app.unit_combo.master
         self.assertIs(toolbar.master, self.app)
         self.assertEqual(int(toolbar.grid_info()["columnspan"]), 2)
+        for button, key in ((self.app.previous_unit_button, "previous"), (self.app.next_unit_button, "next"),
+                            (self.app.probe_fold_button, "leading")):
+            icon = self.app._pane_icons[key]
+            self.assertGreater(icon.width(), 0)
+            self.assertGreaterEqual(button.winfo_reqwidth(), icon.width())
+            if "nsimage" in self.app.tk.call("image", "types"):
+                self.assertEqual(self.app.tk.call("image", "type", str(icon)), "nsimage")
         for collapsed in (False, True):
             self.app.probe_collapsed_var.set(collapsed)
             self.app._sync_probe_collapsed_state()

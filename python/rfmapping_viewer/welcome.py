@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageTk
 
 from rfmapping_viewer.companions import probe_name_for_rf
 from rfmapping_viewer.constants import APP_DISPLAY_VERSION, _RECORDING_SESSION_RE
+from rfmapping_viewer.macos_symbols import system_symbol
 from rfmapping_viewer.tk_support import scroll_canvas_precise, tk, ttk
 
 
@@ -89,6 +90,7 @@ class RecentDocumentList(tk.Canvas):
                          highlightthickness=0, takefocus=True)
         self.paths: tuple[Path, ...] = ()
         self._icons = {}
+        self._document_icon = system_symbol(self, "doc", 20) if self._aqua else None
         self.selected: int | None = None
         self._open_recent = open_recent
         family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
@@ -218,19 +220,14 @@ class RecentDocumentList(tk.Canvas):
                 else:
                     _rounded_rectangle(self, 0, y, width, y + 47, 10,
                                        fill="#dce8f8" if focused else "#dedede")
-            # The folded document outline keeps rows recognizable without extra copy.
-            if (icon := self._icons.get(path.suffix)) is not None:
-                self.create_image(12, y + 12, anchor="nw", image=icon)
-            else:
-                self.create_polygon(14, y + 11, 27, y + 11, 33, y + 17, 33, y + 36,
-                                    14, y + 36, fill="white", outline="#a7a7ad", width=1)
-                self.create_line(27, y + 11, 27, y + 17, 33, y + 17, fill="#a7a7ad")
-                self.create_line(18, y + 24, 29, y + 24, fill="#c2c2c7")
-                self.create_line(18, y + 29, 27, y + 29, fill="#c2c2c7")
-            available = max(width - 58, 0)
-            self.create_text(48, y + 16, anchor="w", fill=name_color, font=self._name_font,
+            icon = self._icons.get(path.suffix) or self._document_icon
+            text_x = 48 if icon is not None else 12
+            if icon is not None:
+                self.create_image(24, y + 24, image=icon)
+            available = max(width - text_x - 10, 0)
+            self.create_text(text_x, y + 16, anchor="w", fill=name_color, font=self._name_font,
                              text=self._abbreviate(path.name, self._name_font, available))
-            self.create_text(48, y + 33, anchor="w", fill=path_color, font=self._path_font,
+            self.create_text(text_x, y + 33, anchor="w", fill=path_color, font=self._path_font,
                              text=self._abbreviate(self._locations[index], self._path_font, available, keep_end=True))
 
 
@@ -312,11 +309,9 @@ class WelcomeFrame(tk.Frame):
         self._scrollbar = ttk.Scrollbar(self._list_body, orient="vertical", command=self.recent_list.yview)
 
         self._empty = tk.Frame(self._list_body, background=sidebar)
-        clock = tk.Canvas(self._empty, width=30, height=30, background=sidebar,
-                          highlightthickness=0, takefocus=False)
-        clock.create_oval(3, 3, 27, 27, width=2, outline=secondary)
-        clock.create_line(15, 8, 15, 15, 20, 18, width=2, fill=secondary, capstyle="round", joinstyle="round")
-        clock.pack(pady=(0, 8))
+        self._history_image = system_symbol(self, "clock", 25)
+        tk.Label(self._empty, image=self._history_image, background=sidebar,
+                 borderwidth=0).pack(pady=(0, 8))
         tk.Label(self._empty, text="No recordings yet", background=sidebar, foreground=label,
                  font=(family, -14, "bold"), borderwidth=0, padx=0, pady=0).pack()
         tk.Label(self._empty, text="Open an .rfmap or .json file to get started.", background=sidebar,
