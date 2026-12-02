@@ -47,10 +47,10 @@ class MacUpdatePanel(tk.Toplevel):
 
     def __init__(self, root, version, scheduled, update_now, on_quit, skip, close):
         super().__init__(root)
-        self.withdraw()
         self.title("Software Update")
-        self.resizable(False, False)
         self.geometry("480x174")
+        self.minsize(480, 174)
+        self.resizable(False, False)
         self.close_offer = close
         self.protocol("WM_DELETE_WINDOW", close)
         self.callbacks = {"now": update_now, "quit": on_quit, "skip": skip}
@@ -58,12 +58,22 @@ class MacUpdatePanel(tk.Toplevel):
         self.actions.panel = weakref.ref(self)
         self.buttons = {}
 
+        # Realize Tk's requested size before attaching AppKit content. An
+        # otherwise empty fixed-size Toplevel can initially be just one point high.
+        self.update_idletasks()
         self.native_window = macos_window(self)
         host = self.native_window.contentView()
         self.content = RFUpdateContentView.alloc().initWithFrame_(host.bounds())
         self.content.panel = weakref.ref(self)
-        self.content.setAutoresizingMask_(A.NSViewWidthSizable | A.NSViewHeightSizable)
         host.addSubview_positioned_relativeTo_(self.content, A.NSWindowAbove, None)
+        self.content.setTranslatesAutoresizingMaskIntoConstraints_(False)
+        guide = self.native_window.contentLayoutGuide()
+        A.NSLayoutConstraint.activateConstraints_([
+            self.content.leadingAnchor().constraintEqualToAnchor_(guide.leadingAnchor()),
+            self.content.trailingAnchor().constraintEqualToAnchor_(guide.trailingAnchor()),
+            self.content.topAnchor().constraintEqualToAnchor_(guide.topAnchor()),
+            self.content.bottomAnchor().constraintEqualToAnchor_(guide.bottomAnchor()),
+        ])
 
         self.icon = A.NSImageView.imageViewWithImage_(_app_image())
         self.icon.setImageScaling_(A.NSImageScaleProportionallyUpOrDown)
@@ -120,6 +130,7 @@ class MacUpdatePanel(tk.Toplevel):
         self.bind("<Command-w>", lambda event: self._keyboard_action(close))
         self.deiconify()
         self.lift()
+        host.layoutSubtreeIfNeeded()
 
     @staticmethod
     def _keyboard_action(callback):
