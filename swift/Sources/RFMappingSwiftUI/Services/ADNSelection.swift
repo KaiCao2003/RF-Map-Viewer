@@ -10,15 +10,12 @@ enum ADNSelection {
     private static let rowSize = 16 * 4 + 8
 
     static func dataDirectory(forRFURL sourceURL: URL) -> URL? {
-        var directory = sourceURL.standardizedFileURL.deletingLastPathComponent()
-        while true {
-            if directory.lastPathComponent.range(of: #"^\d{6}_\d+$"#, options: .regularExpression) != nil {
-                return directory.appendingPathComponent("data")
-            }
-            let parent = directory.deletingLastPathComponent()
-            if parent.path == directory.path { return nil }
-            directory = parent
-        }
+        let components = sourceURL.standardizedFileURL.pathComponents.dropLast()
+        guard let session = components.lastIndex(where: {
+            $0.range(of: #"^\d{6}_\d+$"#, options: .regularExpression) != nil
+        }) else { return nil }
+        return URL(fileURLWithPath: NSString.path(withComponents: Array(components[...session])),
+                   isDirectory: true).appendingPathComponent("data")
     }
 
     static func normalizedName(_ input: String) throws -> String {
