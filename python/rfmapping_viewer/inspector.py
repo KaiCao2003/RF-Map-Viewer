@@ -2,6 +2,7 @@
 
 import sys
 
+from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
 from rfmapping_viewer.rf_results_view import group_result_summaries
 from rfmapping_viewer.tk_support import scroll_canvas_precise, tk, ttk
 
@@ -19,41 +20,54 @@ class RFInspector(tk.Toplevel):
         self.bind("<Command-w>" if sys.platform == "darwin" else "<Control-w>", self._close)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
+        self._aqua = apply_macos_window_style(self)
+        self._surface = "MacSurface.TFrame" if self._aqua else "Panel.TFrame"
+        self._label = "MacSurface.TLabel" if self._aqua else "Panel.TLabel"
+        self._heading = "MacHeading.TLabel" if self._aqua else "Title.TLabel"
+        self._caption = "MacCaption.TLabel" if self._aqua else "Muted.TLabel"
         style = ttk.Style(self)
-        style.configure("InspectorGroup.TLabel", background="#eef0f3", foreground="#36383d",
-                        font="TkHeadingFont", padding=(8, 3))
-        style.configure("InspectorDetection.TLabel", background="white", foreground="#17603c")
-        tabs = ttk.Notebook(self)
+        if self._aqua:
+            style.configure("InspectorGroup.TLabel", background="systemWindowBackgroundColor",
+                            foreground="systemLabelColor", font="TkHeadingFont", padding=(9, 5))
+            style.configure("InspectorDetection.TLabel", background="systemTextBackgroundColor",
+                            foreground="systemGreenColor", font="TkDefaultFont")
+            self.bind("<Escape>", self._close)
+        else:
+            style.configure("InspectorGroup.TLabel", background="#eef0f3", foreground="#36383d",
+                            font="TkHeadingFont", padding=(8, 3))
+            style.configure("InspectorDetection.TLabel", background="white", foreground="#17603c")
+        tabs = ttk.Notebook(self, style="MacWindow.TNotebook" if self._aqua else "TNotebook")
         self.notebook = tabs
         tabs.grid(row=0, column=0, sticky="nsew", padx=8, pady=(6, 8))
         tabs.enable_traversal()
-        selection = ttk.Frame(tabs, style="Panel.TFrame", padding=14)
+        selection = ttk.Frame(tabs, style=self._surface, padding=14)
         selection.columnconfigure(0, weight=1)
-        tabs.add(selection, text="Selection")
-        ttk.Label(selection, text="Unit", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        self.unit_label = ttk.Label(selection, style="Panel.TLabel", wraplength=370, justify="left")
+        tabs.add(selection, text="Selection", **symbol_options(self, "scope"))
+        ttk.Label(selection, text="Unit", style=self._heading).grid(row=0, column=0, sticky="w")
+        self.unit_label = ttk.Label(selection, style=self._label, wraplength=370, justify="left")
         self.unit_label.grid(row=1, column=0, sticky="ew", pady=(6, 18))
-        ttk.Label(selection, text="Response", style="Title.TLabel").grid(row=2, column=0, sticky="w")
-        self.response_label = ttk.Label(selection, style="Panel.TLabel", wraplength=370, justify="left")
+        ttk.Label(selection, text="Response", style=self._heading).grid(row=2, column=0, sticky="w")
+        self.response_label = ttk.Label(selection, style=self._label, wraplength=370, justify="left")
         self.response_label.grid(row=3, column=0, sticky="ew", pady=(6, 0))
         selection.bind("<Configure>", self._resize_selection)
-        results = ttk.Frame(tabs, style="Panel.TFrame", padding=10)
+        results = ttk.Frame(tabs, style=self._surface, padding=10)
         results.columnconfigure(0, weight=1)
         results.rowconfigure(1, weight=1)
-        tabs.add(results, text="Saved results")
+        tabs.add(results, text="Saved results", **symbol_options(self, "list.bullet.rectangle"))
         tabs.select(results)
-        self.results_header = ttk.Label(results, style="Title.TLabel", text="Saved results")
+        self.results_header = ttk.Label(results, style=self._heading, text="Saved results")
         self.results_header.grid(row=0, column=0, sticky="w", pady=(0, 8))
-        summary = ttk.Frame(results, style="Panel.TFrame")
+        summary = ttk.Frame(results, style=self._surface)
         summary.grid(row=1, column=0, sticky="nsew")
         summary.columnconfigure(0, weight=1)
         summary.rowconfigure(0, weight=1)
-        self._results_canvas = tk.Canvas(summary, highlightthickness=0, background="white")
+        self._results_canvas = tk.Canvas(summary, highlightthickness=0,
+                                         background="systemTextBackgroundColor" if self._aqua else "white")
         self._results_canvas.grid(row=0, column=0, sticky="nsew")
         summary_scroll = ttk.Scrollbar(summary, orient="vertical", command=self._results_canvas.yview)
         summary_scroll.grid(row=0, column=1, sticky="ns")
         self._results_canvas.configure(yscrollcommand=summary_scroll.set)
-        self.result_cards_frame = ttk.Frame(self._results_canvas, style="Panel.TFrame")
+        self.result_cards_frame = ttk.Frame(self._results_canvas, style=self._surface)
         self.result_cards_frame.columnconfigure(0, weight=1)
         cards_window = self._results_canvas.create_window(0, 0, anchor="nw", window=self.result_cards_frame)
         self._results_canvas.bind("<Configure>", lambda event: self._results_canvas.itemconfigure(cards_window, width=event.width))
@@ -62,17 +76,19 @@ class RFInspector(tk.Toplevel):
         self._bind_result_scroll(self.result_cards_frame)
         self.statistics_note = ttk.Label(
             results, text="Saved: file values. Computed: current-source rates.",
-            style="Muted.TLabel", wraplength=440, justify="left",
+            style=self._caption, wraplength=440, justify="left",
         )
         self.statistics_note.grid(row=2, column=0, sticky="ew", pady=(8, 4))
         ttk.Separator(results).grid(row=3, column=0, sticky="ew", pady=(3, 6))
-        self.details_button = ttk.Button(results, text="Show technical details", command=self._toggle_details)
+        self.details_button = ttk.Button(results, text="Show technical details", command=self._toggle_details,
+                                         **symbol_options(self, "chevron.right", 10))
         self.details_button.grid(row=4, column=0, sticky="w")
         self.details_frame = ttk.Frame(results)
         self.details_frame.columnconfigure(0, weight=1)
         self.details_frame.rowconfigure(0, weight=1)
         self.result_text = tk.Text(self.details_frame, wrap="word", state="disabled", borderwidth=0,
-                                  height=9, background="white", foreground="#1d1d1f", padx=8, pady=8)
+                                  height=9, background="systemTextBackgroundColor" if self._aqua else "white",
+                                  foreground="systemLabelColor" if self._aqua else "#1d1d1f", padx=8, pady=8)
         self.result_text.grid(row=0, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(self.details_frame, orient="vertical", command=self.result_text.yview)
         scroll.grid(row=0, column=1, sticky="ns")
@@ -109,7 +125,7 @@ class RFInspector(tk.Toplevel):
             self._add_result_card(group)
         if not summaries:
             ttk.Label(self.result_cards_frame, text="No unit selected" if unit_id is None else "No result layers selected",
-                      style="Muted.TLabel").grid(sticky="w", pady=10)
+                      style=self._caption).grid(sticky="w", pady=10)
         if summaries:
             self.statistics_note.grid()
         else:
@@ -118,7 +134,7 @@ class RFInspector(tk.Toplevel):
             self._results_canvas.yview_moveto(0)
 
     def _add_result_card(self, group):
-        card = ttk.Frame(self.result_cards_frame, style="Panel.TFrame", padding=(0, 4, 4, 6))
+        card = ttk.Frame(self.result_cards_frame, style=self._surface, padding=(0, 4, 4, 6))
         card.grid(row=len(self.summary_cards), column=0, sticky="ew")
         card.columnconfigure(0, weight=1)
         card.result_rows = []
@@ -133,20 +149,20 @@ class RFInspector(tk.Toplevel):
             self._add_statistics(card, card, group.shared_statistics, row)
             row += 1
         for result in group.rows:
-            item = ttk.Frame(card, style="Panel.TFrame", padding=(0, 3, 0, 4))
+            item = ttk.Frame(card, style=self._surface, padding=(0, 3, 0, 4))
             item.grid(row=row, column=0, sticky="ew")
             item.columnconfigure(0, weight=1)
             item.columnconfigure(1, weight=1)
             card.result_rows.append(item)
-            status_style = "InspectorDetection.TLabel" if result.status_kind == "detected" else "Muted.TLabel"
+            status_style = "InspectorDetection.TLabel" if result.status_kind == "detected" else self._caption
             status = ttk.Label(item, text=result.status, style=status_style)
             status.grid(row=0, column=1, sticky="e")
             stats = result.statistics
             threshold_label = "candidate" if stats is not None and stats.candidate_threshold else "threshold"
-            name = ttk.Label(item, text=f"{result.rf_type.capitalize()} {threshold_label}", style="Panel.TLabel")
+            name = ttk.Label(item, text=f"{result.rf_type.capitalize()} {threshold_label}", style=self._label)
             name.grid(row=0, column=0, sticky="w")
             threshold = ttk.Label(item, text=(stats.threshold_text if stats else None) or "—",
-                                  style="Value.TLabel", justify="left")
+                                  style=self._heading if self._aqua else "Value.TLabel", justify="left")
             threshold.grid(row=1, column=0, columnspan=2, sticky="ew")
             item.bind("<Configure>", lambda event, label=threshold: label.configure(wraplength=max(200, event.width - 8)))
             if group.shared_statistics is None:
@@ -157,7 +173,7 @@ class RFInspector(tk.Toplevel):
             if result.warning:
                 notes.append("Result warning")
             if notes:
-                note = ttk.Label(item, text=" · ".join(notes) + " — see details", style="Muted.TLabel")
+                note = ttk.Label(item, text=" · ".join(notes) + " — see details", style=self._caption)
                 note.grid(row=3, column=0, columnspan=2, sticky="w")
                 item.bind("<Configure>", lambda event, label=note: label.configure(wraplength=max(200, event.width - 8)), add="+")
                 self._bind_result_scroll(note)
@@ -167,7 +183,7 @@ class RFInspector(tk.Toplevel):
         self._bind_result_scroll(card)
 
     def _add_statistics(self, card, parent, stats, row):
-        frame = ttk.Frame(parent, style="Panel.TFrame", padding=(0, 2, 0, 2))
+        frame = ttk.Frame(parent, style=self._surface, padding=(0, 2, 0, 2))
         frame.grid(row=row, column=0, columnspan=2 if parent is not card else 1, sticky="ew")
         frame.columnconfigure(0, weight=1)
         frame.columnconfigure(1, weight=1)
@@ -175,13 +191,13 @@ class RFInspector(tk.Toplevel):
         mean = f"{stats.mean_hz:.5g} Hz" if stats is not None and stats.mean_hz is not None else "—"
         sd = f"{stats.sd_hz:.5g} Hz" if stats is not None and stats.sd_hz is not None else "—"
         for column, text in enumerate((f"Mean   {mean}", f"SD   {sd}")):
-            value = ttk.Label(frame, text=text, style="Panel.TLabel")
+            value = ttk.Label(frame, text=text, style=self._label)
             value.grid(row=0, column=column, sticky="w")
             self._bind_result_scroll(value)
         if stats is not None and stats.mean_hz is not None:
             scope = stats.scope.replace("last two stored rows (all columns)", "last 2 source rows").replace("global native RF grid", "full RF grid").replace("global 1D sum onto", "1D sum onto")
             basis = " · ".join(part for part in (stats.origin.capitalize(), stats.processing_label, scope) if part)
-            source = ttk.Label(frame, text=basis, style="Muted.TLabel", justify="left")
+            source = ttk.Label(frame, text=basis, style=self._caption, justify="left")
             source.grid(row=1, column=0, columnspan=2, sticky="ew")
             frame.bind("<Configure>", lambda event: source.configure(wraplength=max(200, event.width)))
             self._bind_result_scroll(source)
@@ -193,7 +209,8 @@ class RFInspector(tk.Toplevel):
             self.details_frame.grid(row=5, column=0, sticky="nsew", pady=(8, 0))
         else:
             self.details_frame.grid_remove()
-        self.details_button.configure(text="Hide technical details" if self._details_visible else "Show technical details")
+        self.details_button.configure(text="Hide technical details" if self._details_visible else "Show technical details",
+                                      **symbol_options(self, "chevron.down" if self._details_visible else "chevron.right", 10))
 
     def _bind_result_scroll(self, widget):
         widget.bind("<MouseWheel>", self._scroll_results)

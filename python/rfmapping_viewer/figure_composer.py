@@ -60,6 +60,7 @@ from rfmapping_viewer.figure_workspace import FigurePageCanvas
 from rfmapping_viewer.figure_recipe import make_figure_layout, parse_figure_layout
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.settings import normalize_hd_bin_count
+from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
 from rfmapping_viewer.tk_support import filedialog, messagebox, tk, ttk
 
 from typing import TYPE_CHECKING
@@ -1001,21 +1002,36 @@ class FigureExportWindow(tk.Toplevel):
         return PlotKind.TIMELINE_CURRENT
 
     def _build(self) -> None:
+        aqua = apply_macos_window_style(self)
         style = ttk.Style(self)
-        style.configure("Studio.TFrame", background="#f5f5f5")
-        style.configure("Studio.TLabel", background="#f5f5f5", foreground="#242424")
-        style.configure("StudioSection.TLabel", background="#f5f5f5",
-                        foreground="#666666", font=("TkDefaultFont", 11))
-        style.configure("StudioMuted.TLabel", background="#f5f5f5", foreground="#666666")
-        self.configure(background="#f5f5f5")
+        if aqua:
+            sidebar_style = "MacWindow.TFrame"
+            panel_style = "MacSurface.TFrame"
+            label_style = "MacWindow.TLabel"
+            family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
+            style.configure("StudioSection.TLabel", background="systemWindowBackgroundColor",
+                            foreground="systemLabelColor", font=(family, -13, "bold"))
+            style.configure("StudioMuted.TLabel", background="systemWindowBackgroundColor",
+                            foreground="systemSecondaryLabelColor", font="TkSmallCaptionFont")
+        else:
+            sidebar_style = panel_style = "Studio.TFrame"
+            label_style = "Studio.TLabel"
+            style.configure("Studio.TFrame", background="#f5f5f5")
+            style.configure("Studio.TLabel", background="#f5f5f5", foreground="#242424")
+            style.configure("StudioSection.TLabel", background="#f5f5f5",
+                            foreground="#666666", font=("TkDefaultFont", 11))
+            style.configure("StudioMuted.TLabel", background="#f5f5f5", foreground="#666666")
+            self.configure(background="#f5f5f5")
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
-        left = ttk.Frame(self, padding=(16, 16, 14, 8), style="Studio.TFrame")
+        left = ttk.Frame(self, padding=(16, 16, 14, 8), style=sidebar_style)
         left.grid(row=0, column=0, sticky="nsew")
         left.columnconfigure(0, weight=1)
         left.rowconfigure(1, weight=3, minsize=90)
         left.rowconfigure(4, weight=2, minsize=65)
-        center = ttk.Frame(self, padding=(0, 12, 16, 8), style="Studio.TFrame")
+        if aqua:
+            ttk.Separator(left, orient="vertical").place(relx=1, rely=0, relheight=1, anchor="ne", bordermode="outside")
+        center = ttk.Frame(self, padding=(14 if aqua else 0, 12, 16, 8), style=panel_style)
         center.grid(row=0, column=1, sticky="nsew")
         center.columnconfigure(0, weight=1)
         center.rowconfigure(2, weight=1)
@@ -1023,13 +1039,17 @@ class FigureExportWindow(tk.Toplevel):
         def listbox(parent, height):
             return tk.Listbox(
                 parent, exportselection=False, width=22, height=height,
-                background="white", foreground="#242424",
-                selectbackground="#e6e6e6", selectforeground="#242424",
-                relief="flat", borderwidth=0, highlightthickness=0,
+                background="systemTextBackgroundColor" if aqua else "white",
+                foreground="systemLabelColor" if aqua else "#242424",
+                selectbackground="systemSelectedTextBackgroundColor" if aqua else "#e6e6e6",
+                selectforeground="systemSelectedTextColor" if aqua else "#242424",
+                relief="flat", borderwidth=0, highlightthickness=1 if aqua else 0,
+                **({"highlightbackground": "systemSeparatorColor", "highlightcolor": "systemKeyboardFocusIndicatorColor"}
+                   if aqua else {}),
                 activestyle="none",
             )
 
-        ttk.Label(left, text="Units", style="StudioSection.TLabel").grid(
+        ttk.Label(left, text="Units", style="StudioSection.TLabel", **symbol_options(self, "list.bullet", 13)).grid(
             row=0, column=0, sticky="w", pady=(0, 8))
         self.unit_list = listbox(left, 8)
         self.unit_list.configure(selectmode="extended")
@@ -1048,36 +1068,38 @@ class FigureExportWindow(tk.Toplevel):
             f"<{modifier}-Shift-Button-1>",
             lambda event: self._on_unit_list_click(event, command=True, shift=True))
         self.unit_list.bind("<<ListboxSelect>>", self._on_unit_list_select)
-        unit_buttons = ttk.Frame(left, style="Studio.TFrame")
+        unit_buttons = ttk.Frame(left, style=sidebar_style)
         unit_buttons.grid(row=2, column=0, sticky="ew", pady=(6, 18))
         for text, command in (("All", self._select_all_units), ("Clear", self._clear_units)):
             ttk.Button(unit_buttons, text=text, width=6, command=command).pack(
                 side="left", padx=(0, 3))
 
-        ttk.Label(left, text="Pages", style="StudioSection.TLabel").grid(
+        ttk.Label(left, text="Pages", style="StudioSection.TLabel", **symbol_options(self, "doc.on.doc", 13)).grid(
             row=3, column=0, sticky="w", pady=(0, 8))
         self.page_list = listbox(left, 4)
         self.page_list.grid(row=4, column=0, sticky="nsew")
         self.page_list.bind("<<ListboxSelect>>", lambda _event: self._on_page_selected())
         self.page_list.bind("<Alt-Up>", lambda _event: self._move_page(-1))
         self.page_list.bind("<Alt-Down>", lambda _event: self._move_page(1))
-        self.page_buttons = ttk.Frame(left, style="Studio.TFrame")
+        self.page_buttons = ttk.Frame(left, style=sidebar_style)
         self.page_buttons.grid(row=5, column=0, sticky="ew", pady=(6, 18))
-        for text, command in (("+", self._add_page), ("−", self._remove_page)):
-            ttk.Button(self.page_buttons, text=text, width=3, command=command).pack(
+        for text, symbol, label, command in (("+", "plus", "Add page", self._add_page),
+                                              ("−", "minus", "Remove page", self._remove_page)):
+            ttk.Button(self.page_buttons, text=label if aqua else text, width=3, command=command,
+                       **symbol_options(self, symbol, 13, compound="none")).pack(
                 side="left", padx=(0, 3))
 
-        output_controls = ttk.Frame(left, style="Studio.TFrame")
+        output_controls = ttk.Frame(left, style=sidebar_style)
         output_controls.grid(row=6, column=0, sticky="ew", pady=(0, 8))
         output_controls.columnconfigure(1, weight=1)
-        ttk.Label(output_controls, text="File type", style="Studio.TLabel").grid(
+        ttk.Label(output_controls, text="File type", style=label_style).grid(
             row=0, column=0, sticky="w", padx=(0, 8))
         self.format_var = tk.StringVar(self, value="PDF")
         format_combo = ttk.Combobox(output_controls, state="readonly", values=("PDF", "PNG", "SVG"),
                                     textvariable=self.format_var, width=13)
         format_combo.grid(row=0, column=1, sticky="ew")
         format_combo.bind("<<ComboboxSelected>>", lambda _event: self._on_format_changed())
-        ttk.Label(output_controls, text="Figure style", style="Studio.TLabel").grid(
+        ttk.Label(output_controls, text="Figure style", style=label_style).grid(
             row=1, column=0, sticky="w", pady=(6, 0), padx=(0, 8))
         self.figure_style_combo = ttk.Combobox(output_controls, state="readonly",
                                                values=("Detailed", "Slides / poster"), width=13)
@@ -1086,12 +1108,13 @@ class FigureExportWindow(tk.Toplevel):
         self.figure_style_combo.bind("<<ComboboxSelected>>", self._on_figure_style_changed)
         self.normalize_per_unit_var = tk.BooleanVar(self, value=True)
         ttk.Checkbutton(left, text="Normalize per unit", variable=self.normalize_per_unit_var,
-                        command=self._on_normalization_changed).grid(
+                        command=self._on_normalization_changed, style="MacWindow.TCheckbutton" if aqua else "TCheckbutton").grid(
                             row=7, column=0, sticky="w")
 
-        navigation = ttk.Frame(center, style="Studio.TFrame")
+        navigation = ttk.Frame(center, style=panel_style)
         navigation.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        ttk.Button(navigation, text="‹", width=3,
+        ttk.Button(navigation, text="Previous unit" if aqua else "‹", width=3,
+                   **symbol_options(self, "chevron.left", 12, compound="none"),
                    command=lambda: self._step_preview_unit(-1)).pack(side="left")
         self.preview_unit_var = tk.StringVar(self, value=f"Unit {self.current_unit_id}")
         self.preview_unit_combo = ttk.Combobox(
@@ -1100,15 +1123,18 @@ class FigureExportWindow(tk.Toplevel):
         self.preview_unit_combo.pack(side="left", padx=3)
         self.preview_unit_combo.bind("<<ComboboxSelected>>",
             lambda _event: self._set_preview_unit(self.unit_ids[self.preview_unit_combo.current()]))
-        ttk.Button(navigation, text="›", width=3,
+        ttk.Button(navigation, text="Next unit" if aqua else "›", width=3,
+                   **symbol_options(self, "chevron.right", 12, compound="none"),
                    command=lambda: self._step_preview_unit(1)).pack(side="left")
         self.page_name_var = tk.StringVar(self, value="Page 1")
         page_name_entry = ttk.Entry(navigation, textvariable=self.page_name_var, width=20)
         page_name_entry.pack(side="right")
+        if aqua:
+            ttk.Label(navigation, text="Page name", style="MacCaption.TLabel").pack(side="right", padx=(0, 6))
         page_name_entry.bind("<Return>", self._rename_page)
         page_name_entry.bind("<FocusOut>", self._rename_page)
 
-        toolbar = ttk.Frame(center, style="Studio.TFrame")
+        toolbar = ttk.Frame(center, style=panel_style)
         toolbar.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         self.available_kinds = [definition.kind for definition in PLOT_KIND_REGISTRY.values()]
         self.view_combo = ttk.Combobox(toolbar, state="readonly", width=24,
@@ -1143,20 +1169,31 @@ class FigureExportWindow(tk.Toplevel):
             on_change=self._commit_frames,
             on_error=lambda text: self.preview_status.configure(text=text))
         self.page_canvas.pack(fill="both", expand=True)
-        self.preview_status = ttk.Label(center, text="", style="StudioMuted.TLabel")
+        self.preview_status = ttk.Label(center, text="", style="MacCaption.TLabel" if aqua else "StudioMuted.TLabel")
         self.preview_status.grid(row=3, column=0, sticky="w", pady=(4, 0))
 
-        footer = ttk.Frame(self, padding=(16, 8, 16, 12), style="Studio.TFrame")
-        footer.grid(row=1, column=0, columnspan=2, sticky="ew")
+        if aqua:
+            ttk.Separator(self).grid(row=1, column=0, columnspan=2, sticky="ew")
+        footer = ttk.Frame(self, padding=(16, 8, 16, 12), style=sidebar_style)
+        footer.grid(row=2 if aqua else 1, column=0, columnspan=2, sticky="ew")
         footer.columnconfigure(0, weight=1)
         self.destination_var = tk.StringVar(self, value="")
         ttk.Entry(footer, textvariable=self.destination_var).grid(row=0, column=0, sticky="ew")
         ttk.Button(footer, text="Save to…", command=self._choose_destination).grid(
             row=0, column=1, padx=(8, 0))
-        self.export_button = ttk.Button(footer, text="Export", command=self._start_export)
+        self.export_button = ttk.Button(footer, text="Export", command=self._start_export,
+                                        **({"default": "active"} if aqua else {}),
+                                        **symbol_options(self, "square.and.arrow.up"))
+        if aqua:
+            self.bind("<Command-Return>", self._export_shortcut)
+            self.bind("<Command-w>", lambda _event: self._close())
         self.export_button.grid(row=0, column=2, padx=(12, 0))
         self.export_status = ttk.Label(footer, text="", style="StudioMuted.TLabel")
         self.export_status.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+    def _export_shortcut(self, _event) -> str:
+        self.export_button.invoke()
+        return "break"
 
     def _populate_units(self) -> None:
         self._select_current_unit()

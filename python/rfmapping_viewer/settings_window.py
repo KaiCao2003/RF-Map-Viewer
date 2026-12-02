@@ -19,6 +19,7 @@ from rfmapping_viewer.constants import (
     WAVEFORM_CHANNEL_MODE_LABELS,
 )
 from rfmapping_viewer.display import format_ms
+from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
 from rfmapping_viewer.rf_results import (
     DEFAULT_RF_RESULT_LAYOUT_PATTERN,
     rf_result_path,
@@ -51,6 +52,8 @@ class SettingsWindow(tk.Toplevel):
     """Single native-style settings window shared by all viewer windows."""
 
     TAB_NAMES = ("General", "RF Map", "Waveform", "Tuning Curve", "Paths")
+    TAB_SYMBOLS = {"General": "gearshape", "RF Map": "square.grid.2x2", "Waveform": "waveform",
+                   "Tuning Curve": "scope", "Paths": "folder"}
 
     def __init__(self, owner: RFMViewer, updates: DesktopUpdates | None = None):
         self.owner = owner
@@ -156,20 +159,24 @@ class SettingsWindow(tk.Toplevel):
         }
 
     def _build(self) -> None:
-        style = ttk.Style(self)
-        style.configure("Settings.TFrame", background="#ffffff")
-        style.configure("Settings.TLabel", background="#ffffff", foreground="#1d1d1f")
-        style.configure("Settings.TCheckbutton", background="#ffffff", foreground="#1d1d1f")
-        style.configure("SettingsSection.TLabel", background="#ffffff", foreground="#1d1d1f",
-                        font=("TkDefaultFont", 12, "bold"))
+        self._aqua = apply_macos_window_style(self)
+        self._surface = "MacSurface" if self._aqua else "Settings"
+        if not self._aqua:
+            style = ttk.Style(self)
+            style.configure("Settings.TFrame", background="#ffffff")
+            style.configure("Settings.TLabel", background="#ffffff", foreground="#1d1d1f")
+            style.configure("Settings.TCheckbutton", background="#ffffff", foreground="#1d1d1f")
+            style.configure("SettingsSection.TLabel", background="#ffffff", foreground="#1d1d1f",
+                            font=("TkDefaultFont", 12, "bold"))
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
-        outer = ttk.Frame(self, padding=(20, 18, 20, 16))
+        outer = ttk.Frame(self, padding=(20, 14, 20, 14) if self._aqua else (20, 18, 20, 16),
+                          style="MacWindow.TFrame" if self._aqua else "TFrame")
         outer.grid(row=0, column=0, sticky="nsew")
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(0, weight=1)
 
-        self.notebook = ttk.Notebook(outer)
+        self.notebook = ttk.Notebook(outer, style="MacWindow.TNotebook" if self._aqua else "TNotebook")
         self.notebook.grid(row=0, column=0, sticky="nsew")
         self.notebook.enable_traversal()
         self._tab_name_by_widget: dict[str, str] = {}
@@ -191,13 +198,14 @@ class SettingsWindow(tk.Toplevel):
         self._install_form_scrolling()
         self.bind("<FocusIn>", self._reveal_form_control, add="+")
 
-        footer = ttk.Frame(outer)
+        footer = ttk.Frame(outer, style="MacWindow.TFrame" if self._aqua else "TFrame")
         footer.grid(row=1, column=0, sticky="ew", pady=(16, 0))
         footer.columnconfigure(0, weight=1)
         ttk.Label(
             footer,
             textvariable=self.error_var,
-            foreground="#b42318",
+            foreground="systemRedColor" if self._aqua else "#b42318",
+            style="MacWindow.TLabel" if self._aqua else "TLabel",
             wraplength=280,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
@@ -205,6 +213,10 @@ class SettingsWindow(tk.Toplevel):
             row=0, column=1, padx=(12, 8)
         )
         ttk.Button(footer, text="Save", command=self._save, default="active").grid(row=0, column=2)
+        if self._aqua:
+            self.bind("<Command-s>", self._save)
+            self.bind("<Command-w>", self._close)
+            self.bind("<Escape>", self._close)
 
         for variable in (
             self.show_tuning_curve_var,
@@ -218,15 +230,16 @@ class SettingsWindow(tk.Toplevel):
             variable.trace_add("write", lambda *_args: self._sync_dependent_controls())
 
     def _new_tab(self, name: str) -> ttk.Frame:
-        page = ttk.Frame(self.notebook, style="Settings.TFrame")
+        page = ttk.Frame(self.notebook, style=f"{self._surface}.TFrame")
         page.columnconfigure(0, weight=1)
         page.rowconfigure(0, weight=1)
-        canvas = tk.Canvas(page, background="#ffffff", highlightthickness=0)
+        canvas = tk.Canvas(page, background="systemTextBackgroundColor" if self._aqua else "#ffffff",
+                           highlightthickness=0)
         canvas.grid(row=0, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
         canvas.configure(yscrollcommand=scrollbar.set)
-        tab = ttk.Frame(canvas, padding=(22, 18), style="Settings.TFrame")
+        tab = ttk.Frame(canvas, padding=(22, 18), style=f"{self._surface}.TFrame")
         item = canvas.create_window(0, 0, window=tab, anchor="nw")
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
         tab.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -235,14 +248,14 @@ class SettingsWindow(tk.Toplevel):
         tab.columnconfigure(0, minsize=210)
         tab.columnconfigure(1, weight=0)
         tab.columnconfigure(2, weight=1)
-        self.notebook.add(page, text=name)
+        self.notebook.add(page, text=name, **symbol_options(self, self.TAB_SYMBOLS[name]))
         self._tab_name_by_widget[str(page)] = name
         self._tab_widget_by_name[name] = str(page)
         self._tab_canvases[str(page)] = canvas
         ttk.Label(
             tab,
             textvariable=self._tab_error_vars[name],
-            foreground="#b42318",
+            foreground="systemRedColor" if self._aqua else "#b42318",
             wraplength=500,
             justify="left",
         ).grid(row=99, column=0, columnspan=2, sticky="w", pady=(16, 0))
@@ -301,8 +314,14 @@ class SettingsWindow(tk.Toplevel):
             extent = canvas.bbox("all")[3]
             canvas.yview_moveto((canvas.canvasy(0) + overflow) / extent)
 
-    @staticmethod
-    def _section_label(parent: ttk.Frame, text: str, row: int) -> None:
+    def _section_label(self, parent: ttk.Frame, text: str, row: int) -> None:
+        if self._aqua:
+            heading = ttk.Frame(parent, style="MacSurface.TFrame")
+            heading.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(18 if row else 0, 8))
+            heading.columnconfigure(1, weight=1)
+            ttk.Label(heading, text=text, style="MacHeading.TLabel").grid(row=0, column=0, sticky="w")
+            ttk.Separator(heading).grid(row=0, column=1, sticky="ew", padx=(10, 0))
+            return
         ttk.Label(
             parent,
             text=text,
@@ -312,12 +331,12 @@ class SettingsWindow(tk.Toplevel):
     def _style_form(self, parent: tk.Misc) -> None:
         for widget in parent.winfo_children():
             if isinstance(widget, ttk.Frame):
-                widget.configure(style="Settings.TFrame")
+                widget.configure(style=f"{self._surface}.TFrame")
                 self._style_form(widget)
             elif isinstance(widget, ttk.Label) and not widget.cget("style"):
-                widget.configure(style="Settings.TLabel")
+                widget.configure(style=f"{self._surface}.TLabel")
             elif isinstance(widget, ttk.Checkbutton):
-                widget.configure(style="Settings.TCheckbutton")
+                widget.configure(style=f"{self._surface}.TCheckbutton")
 
     def _build_paths_tab(self, tab: ttk.Frame) -> None:
         self._section_label(tab, "Saved RF result paths", 0)
@@ -966,14 +985,16 @@ class SettingsWindow(tk.Toplevel):
         if close:
             self._close()
 
-    def _save(self) -> None:
+    def _save(self, _event=None) -> str:
         self._commit(close=True)
+        return "break"
 
-    def _close(self) -> None:
+    def _close(self, _event=None) -> str:
         try:
             self.destroy()
         except tk.TclError:
             pass
+        return "break"
 
     def destroy(self) -> None:
         for sequence in self._form_scroll_sequences:

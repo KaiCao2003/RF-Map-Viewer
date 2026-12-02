@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -27,6 +28,37 @@ def viewer(tmp_path, monkeypatch):
     app.settings = replace(app.settings, rf_filter_units_with_zero_bins=False)
     yield app
     app._quit_application()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires native Aqua controls")
+def test_auxiliary_window_symbols_and_primary_keyboard_actions(viewer):
+    viewer._show_settings()
+    settings = viewer._app_root._rfm_settings_window
+    assert all(settings.notebook.tab(page, "image") for page in settings.notebook.tabs())
+    settings.focus_force()
+    settings.update()
+    settings.event_generate("<Escape>")
+    settings.update()
+    assert not settings.winfo_exists()
+
+    inspector = viewer.inspector_window
+    inspector.show()
+    assert all(inspector.notebook.tab(page, "image") for page in inspector.notebook.tabs())
+    before = inspector.details_button.cget("image")
+    inspector.details_button.invoke()
+    assert inspector._details_visible and inspector.details_button.cget("image") != before
+    inspector.withdraw()
+
+    window = FigureExportWindow(viewer)
+    calls = []
+    window.export_button.configure(command=lambda: calls.append(True))
+    assert window.export_button.cget("image")
+    window.focus_force()
+    window.update()
+    window.event_generate("<Command-Return>")
+    window.update()
+    assert calls == [True]
+    window.destroy()
 
 
 def rendered_preview(window):
