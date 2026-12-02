@@ -44,8 +44,8 @@ private func nativeBitmap(_ host: NSView, name: String) throws -> NSBitmapImageR
 }
 
 @MainActor
-private func checkWhiteCanvas(_ bitmap: NSBitmapImageRep, region: CGRect, requireColor: Bool = false) throws {
-    var sampled = 0, white = 0, ink = 0, colored = 0
+private func checkWhiteCanvas(_ bitmap: NSBitmapImageRep, region: CGRect) throws {
+    var sampled = 0, white = 0, ink = 0
     var minimumAlpha: CGFloat = 1
     let xRange = Int(region.minX * CGFloat(bitmap.pixelsWide))..<Int(region.maxX * CGFloat(bitmap.pixelsWide))
     let yRange = Int(region.minY * CGFloat(bitmap.pixelsHigh))..<Int(region.maxY * CGFloat(bitmap.pixelsHigh))
@@ -58,39 +58,11 @@ private func checkWhiteCanvas(_ bitmap: NSBitmapImageRep, region: CGRect, requir
             sampled += 1
             if low > 0.97 { white += 1 }
             if high < 0.65 { ink += 1 }
-            if high - low > 0.2 { colored += 1 }
         }
     }
     XCTAssertGreaterThan(minimumAlpha, 0.99, "The canvas must be opaque")
     XCTAssertGreaterThan(Double(white) / Double(sampled), 0.6, "Expected an explicit white plotting background")
     XCTAssertGreaterThan(ink, 5, "The native view rendered blank instead of readable content")
-    if requireColor { XCTAssertGreaterThan(colored, 5, "HD class marks must retain their colors") }
-}
-
-@MainActor
-final class NativeCompanionRenderingTests: XCTestCase {
-    func testADNClassFiltersAndProbeCanvasRenderNatively() async throws {
-        let geometry = ProbeGeometry(
-            probeName: "ProbeA", positionsURL: URL(fileURLWithPath: "/synthetic/positions.probe"),
-            channelsURL: nil, channels: [],
-            units: (0..<5).map { index in
-                ProbeUnitPosition(unitID: index + 7, xMicrometers: Double(index % 2) * 20,
-                                  yMicrometers: Double(index) * 100)
-            }
-        )
-        let view = ADNAnnotationView(
-            geometry: geometry, savedUnitIDs: [7, 10],
-            selectionURL: URL(fileURLWithPath: "/synthetic/adn_neuron.npy"),
-            hdClasses: [7: 0, 8: 1, 9: 2, 10: 3], save: { _ in XCTFail("Rendering must not save data") }
-        )
-        .frame(width: 800, height: 640)
-        .background(Color.white)
-        .preferredColorScheme(.light)
-        try await withNativeHost(view, size: CGSize(width: 800, height: 640)) { host in
-            let bitmap = try nativeBitmap(host, name: "adn-class-filters")
-            try checkWhiteCanvas(bitmap, region: CGRect(x: 0, y: 0, width: 1, height: 1), requireColor: true)
-        }
-    }
 }
 
 extension IndexedRFArchiveTests {

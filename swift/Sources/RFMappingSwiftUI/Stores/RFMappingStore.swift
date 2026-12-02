@@ -225,6 +225,7 @@ final class RFMappingStore {
     @ObservationIgnored var adnSelectionDidChange: (() -> Void)?
     @ObservationIgnored var unitQualityVisibilityDidChange:
         ((UnitQualityVisibilityChangeReason) -> Void)?
+    private let roiPreferenceURL: URL
     private let preferences: UserDefaults
     private let discoversCompanionsAutomatically: Bool
 
@@ -276,7 +277,6 @@ final class RFMappingStore {
     var resultsPolarity: RFResultPolarity = .excitatory
     var isShowingSettings = false
     var inspectorRequest = 0
-    var annotationRequest = 0
     var probeExpanded: Bool? = nil
     var waveformExpanded: Bool? = nil
     var tuningExpanded: Bool? = nil
@@ -303,6 +303,7 @@ final class RFMappingStore {
     private(set) var waveformError: String?
     private(set) var waveformReloadError: String?
     private(set) var probeFilteredUnitIDs: Set<Int>?
+    private(set) var roiName = "ROI"
     private(set) var onlyADN = false
     private(set) var adnUnitIDs: Set<Int> = []
     var isWaveformZoomed = false
@@ -333,9 +334,11 @@ final class RFMappingStore {
         deferCompanionLoading: Bool = false,
         unitQualityFilterEnabled: Bool? = nil,
         zeroSpikeBinThreshold: Int? = nil,
-        preferences: UserDefaults = .standard
+        preferences: UserDefaults = .standard,
+        roiPreferenceURL: URL = ADNSelection.preferenceURL
     ) {
         self.preferences = preferences
+        self.roiPreferenceURL = roiPreferenceURL
         discoversCompanionsAutomatically = discoverCompanions
         if let stored = preferences.data(forKey: PreferenceKey.timingDefaults),
            let decoded = try? JSONDecoder().decode(TimingDefaults.self, from: stored) {
@@ -528,7 +531,7 @@ final class RFMappingStore {
     }
 
     var adnSelectionURL: URL? {
-        data.flatMap { ADNSelection.selectionURL(forRFURL: $0.url) }
+        data.flatMap { ADNSelection.selectionURL(forRFURL: $0.url, name: roiName) }
     }
 
     var adnProbeName: String? {
@@ -542,7 +545,7 @@ final class RFMappingStore {
     }
 
     var adnFilterSnapshot: ADNFilterSnapshot {
-        ADNFilterSnapshot(enabled: onlyADN, probe: adnProbeName, unitIDs: adnUnitIDs.sorted())
+        ADNFilterSnapshot(enabled: onlyADN, probe: adnProbeName, unitIDs: adnUnitIDs.sorted(), roiName: roiName)
     }
 
     /// Maximum value accepted from this window's live threshold control.
@@ -681,7 +684,7 @@ final class RFMappingStore {
             return "No visible units — zero-spike RF-bin filter"
         }
         if onlyADN, localVisibleUnitIDs.isEmpty {
-            return "No visible units — Only ADN"
+            return "No visible units — Only \(roiName)"
         }
         if isSelectedUnitLoading, let selectedUnitID {
             return "Loading cluster \(selectedUnitID)…"
@@ -689,7 +692,7 @@ final class RFMappingStore {
         guard hasSelectedUnit, let selectedUnitID else {
             let missingID = selectedUnitID.map { String($0) } ?? "unknown"
             if let selectedUnitID, onlyADN, !adnUnitIDs.contains(selectedUnitID) {
-                return "Unit N/A / cluster \(missingID) is hidden by Only ADN"
+                return "Unit N/A / cluster \(missingID) is hidden by Only \(roiName)"
             }
             if let selectedUnitID,
                data.unitIndex(forUnitID: selectedUnitID) != nil,
@@ -708,7 +711,7 @@ final class RFMappingStore {
     var statusText: String {
         guard let data else { return "Open an RF mapping .rfmap or JSON file." }
         if qualityFilteredUnitIDs.isEmpty { return unitQualityFilterStatusText }
-        if onlyADN, localVisibleUnitIDs.isEmpty { return "No saved ADN units pass the current RF filters." }
+        if onlyADN, localVisibleUnitIDs.isEmpty { return "No saved \(roiName) units pass the current RF filters." }
         if let hoverCell {
             let prefix = hoverExtra.isEmpty ? "Hover" : "Hover \(hoverExtra);"
             return "\(prefix) \(yGroupText(hoverCell.yStart, hoverCell.yEnd)), \(xGroupText(hoverCell.xStart, hoverCell.xEnd))"
@@ -854,6 +857,8 @@ final class RFMappingStore {
         isCachingUnits = false
         clearDerivedCaches()
         data = loaded
+        roiName = ADNSelection.rememberedName(at: roiPreferenceURL)
+            ?? ADNSelection.defaultName(for: loaded.url)
         onlyADN = false
         adnUnitIDs = []
         cachedUnitCount = loaded.cachedUnitCount
@@ -934,6 +939,7 @@ final class RFMappingStore {
             savedResults.removeAll()
             savedResultErrors.removeAll()
             applyViewerSyncState(state)
+            refreshROI()
             reconcileUnitSelection()
             clearHover()
             retryUnitCaching()
@@ -1387,13 +1393,13 @@ final class RFMappingStore {
     func setOnlyADN(_ enabled: Bool) {
         if enabled {
             guard let url = adnSelectionURL, let probeName = adnProbeName else {
-                errorMessage = "Open a recording with a known session and probe to use Only ADN."
+                errorMessage = "Open a recording with a known session and probe to use Only \(roiName)."
                 return
             }
             do {
                 adnUnitIDs = try ADNSelection.load(from: url, probeName: probeName)
             } catch {
-                errorMessage = "Could not load ADN units: \(error.localizedDescription)"
+                errorMessage = "Could not load \(roiName) units: \(error.localizedDescription)"
                 return
             }
         }
@@ -1402,33 +1408,32 @@ final class RFMappingStore {
         unitQualityVisibilityDidChange?(.filterSettings)
     }
 
-    func loadADNGeometry() throws -> ProbeGeometry {
-        let paths = probeGeometry.map {
-            ProbeGeometryPaths(probeName: adnProbeName ?? $0.probeName,
-                               positionsURL: $0.positionsURL, channelsURL: $0.channelsURL)
-        } ?? data.flatMap { ProbeGeometryDiscovery.discover(forRFURL: $0.url) }
-        guard let paths else {
-            throw RFMappingError.invalidData("Attach probe positions before annotating ADN units.")
+    func utilityArguments(for id: String) -> [String] {
+        guard let source = data?.url else { return [] }
+        var arguments = ["--rf", source.path]
+        if id == "roi" {
+            if let geometry = probeGeometry {
+                arguments += ["--probe", geometry.positionsURL.path]
+                if let channels = geometry.channelsURL { arguments += ["--channels", channels.path] }
+            }
+            if let tuning = hdTuningURL { arguments += ["--tuning", tuning.path] }
         }
-        return try ProbeGeometryDiscovery.load(paths, rfUnitIDs: nil)
+        return arguments
     }
 
-    func annotationHDClasses() -> [Int: Int] {
-        if hdTuning == nil { reloadDiscoveredHDTuning() }
-        guard let hdTuning else { return [:] }
-        return Dictionary(uniqueKeysWithValues: hdTuning.unitIDs.compactMap { id in
-            guard let unit = try? hdTuning.unit(byID: id), let value = unit.hdClass else { return nil }
-            return (id, value)
-        })
-    }
-
-    func saveADNSelection(_ unitIDs: Set<Int>) throws {
-        guard let url = adnSelectionURL, let probeName = adnProbeName else {
-            throw RFMappingError.invalidData("Open a recording with a known session and probe to save ADN units.")
+    func refreshROI() {
+        guard let source = data?.url, let probe = adnProbeName else { return }
+        let name = ADNSelection.rememberedName(at: roiPreferenceURL) ?? ADNSelection.defaultName(for: source)
+        guard let url = ADNSelection.selectionURL(forRFURL: source, name: name) else { return }
+        do {
+            let ids = try ADNSelection.load(from: url, probeName: probe)
+            guard name != roiName || ids != adnUnitIDs else { return }
+            roiName = name
+            applyADNSelection(ids)
+            adnSelectionDidChange?()
+        } catch {
+            errorMessage = error.localizedDescription
         }
-        try ADNSelection.save(unitIDs, probeName: probeName, to: url)
-        applyADNSelection(unitIDs)
-        adnSelectionDidChange?()
     }
 
     func applyADNSelection(_ unitIDs: Set<Int>) {

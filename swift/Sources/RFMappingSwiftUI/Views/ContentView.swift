@@ -192,15 +192,15 @@ struct ContentView: View {
             )
         case .some(.noADNVisibleUnits):
             unavailableUnitView(
-                title: "No visible ADN units",
+                title: "No visible \(store.roiName) units",
                 systemImage: "line.3.horizontal.decrease.circle",
-                description: "No saved ADN units pass the current RF-bin filter. Annotate ADN units or turn off Only ADN."
+                description: "No saved \(store.roiName) units pass the current RF-bin filter. Annotate ROI units or turn off Only \(store.roiName)."
             )
         case .some(.adnFiltered(let unitID)):
             unavailableUnitView(
-                title: "Unit outside ADN selection",
+                title: "Unit outside \(store.roiName) selection",
                 systemImage: "line.3.horizontal.decrease.circle",
-                description: "Cluster \(unitID) is not in this probe’s saved ADN selection. Turn off Only ADN to show it."
+                description: "Cluster \(unitID) is not in this probe’s saved \(store.roiName) selection. Turn off Only \(store.roiName) to show it."
             )
         case .some(.noProbeVisibleUnits):
             unavailableUnitView(

@@ -23,6 +23,7 @@ struct ADNFilterSnapshot: Equatable, Codable, Sendable {
     let enabled: Bool
     let probe: String?
     let unitIDs: [Int]
+    var roiName: String? = nil
 }
 
 enum FigureExportPlotKind: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {

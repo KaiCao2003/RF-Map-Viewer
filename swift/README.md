@@ -6,39 +6,41 @@ Swift release downloads in the background. Choose **Update Now**, **Update
 on Quit**, or **Skip This Version**. The package builder requires Go 1.25 or later.
 
 This is the native SwiftUI implementation for macOS 15 on Apple silicon. It
-parses RF/HD/probe files itself and has no Python dependency. RF mapping files
+parses RF/HD/probe files natively. RF mapping files
 use `.rfmap` (legacy JSON or indexed NPZ), tuning curves use `.tc` (JSON schema), and spike
 positions use `.probe` (CSV schema). `.json` and `.csv` remain filename aliases,
 but an RF map's extension never enables an older schema. RF maps are primary
 documents; tuning and probe files are attached
 to a loaded RF map in the figure composer so recorded unit IDs can be matched.
-Version `1.11.0` aligns the viewer with Python `1.11.18`; the newer Python
-Figure Studio/PDF features and CCG remain outside this update. `swift` remains
-an artifact/tag identity rather than a version suffix.
 
-## ADN selection
+## Optional utilities
 
-Open **Utilities → Annotate ADN…** and draw a freehand circle to add
-neurons. The annotation view uses every unit in the original probe positions,
-including units absent from the loaded RF file. Use **Undo**, **Clear selection**,
-and **Depth zoom** with vertical scrolling to refine the selection. Hover over
-a unit in either probe view to see its ID and physical x/y coordinates in µm.
-**Settings → General → Unit info on hover** turns these labels on or off and
-persists the preference for open and new windows; it is enabled by default.
-Dots use their HD classes (0–3 or Unknown). Class checkboxes limit new lasso
-selections; hiding a class preserves any IDs already selected in it.
+Open **Utilities → Manage Add-ons…** to see the GitHub catalog, install an
+individual utility, check for newer versions, or remove an installed utility.
+Fresh installations have no utilities selected. Swift and Python for macOS share
+the installed add-ons. Downloaded tools run using the full Python viewer runtime.
+If needed, Swift shows the download size and offers to install that runtime in Application Support.
+The selected utility then runs offline.
 
-**Save ADN** writes `session/data/adn_neuron.npy` under the RF document’s recording
-session. It replaces only the current probe’s IDs and preserves other probes.
-Reopening annotation restores the saved selection. The portable NumPy array uses
-the structured dtype `[("probe", "<U16"), ("unit_id", "<i8")]`, with unique,
-sorted IDs per probe and no pickle. Python and Swift can read and update the
-same file without changing RF inputs or probe-position files.
+### ROI selection
 
-Enable **View → Only ADN** to intersect the saved IDs with the current RF-bin filter.
-The filter applies to unit navigation, probe points, companion views, and figure
-export choices. Exported figure metadata records the ADN filter and saved IDs.
-Annotation remains available over the full probe geometry while Only ADN is on.
+Choose **Utilities → Annotate ROI…** after installing the ROI add-on. Enter a
+region name, then draw around units in the probe view. The viewer remembers the
+last region name, including its capitalization, across launches. The annotation
+view includes sorted units absent from the loaded RF file. **Undo**, **Clear
+selection**, **Depth zoom**, and the HD-class checkboxes refine the selection.
+Unit hover displays the ID and physical x/y coordinates in µm.
+
+**Save ROI** writes `session/data/<name>_unit.npy`. Saving replaces the current
+probe’s IDs and preserves the other probes. The file uses the structured NumPy
+dtype `[("probe", "<U16"), ("unit_id", "<i8")]`. The label `adn` also reads
+legacy `adn_neuron.npy` selections. The first save carries their other probes
+into the named selection file.
+
+Return to Swift or reload the document to see selections saved in the add-on.
+**View → Only <name>** filters unit navigation, probe points, companion views,
+and figure exports by the current ROI. Figure export metadata stores the label,
+probe, and selected IDs.
 
 ## Display and input behavior
 

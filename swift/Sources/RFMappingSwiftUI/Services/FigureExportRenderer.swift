@@ -1780,7 +1780,7 @@ struct FigureExportRenderer {
             guard annotated.count == adnFilter.unitIDs.count,
                   adnFilter.unitIDs == adnFilter.unitIDs.sorted(),
                   !adnFilter.enabled || unitIDs.allSatisfy(annotated.contains) else {
-                throw invalidExportBundle(directory, "manifest v2 ADN filter is invalid")
+                throw invalidExportBundle(directory, "manifest v2 ROI filter is invalid")
             }
         }
 

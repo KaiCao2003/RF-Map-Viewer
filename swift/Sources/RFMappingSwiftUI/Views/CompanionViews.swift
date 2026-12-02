@@ -239,47 +239,26 @@ struct ProbeSidebarSection: View {
     }
 }
 
-struct ADNAnnotationPresenter: ViewModifier {
-    @Bindable var store: RFMappingStore
-    @State private var annotation: ADNAnnotationPresentation?
-
-    func body(content: Content) -> some View {
-        content
-            .sheet(item: $annotation) { presentation in
-                ADNAnnotationView(
-                    geometry: presentation.geometry,
-                    savedUnitIDs: presentation.unitIDs,
-                    selectionURL: presentation.selectionURL,
-                    hdClasses: presentation.hdClasses,
-                    showUnitInfo: store.displayDefaults.showProbeUnitInfo,
-                    save: store.saveADNSelection
-                )
-            }
-            .onChange(of: store.annotationRequest) { _, _ in openAnnotation() }
-            .onChange(of: store.data?.url) { _, _ in annotation = nil }
-    }
-
-    private func openAnnotation() {
-        guard let selectionURL = store.adnSelectionURL, let probeName = store.adnProbeName else { return }
-        do {
-            let geometry = try store.loadADNGeometry()
-            let unitIDs = try ADNSelection.load(from: selectionURL, probeName: probeName)
-            annotation = ADNAnnotationPresentation(
-                geometry: geometry, unitIDs: unitIDs, selectionURL: selectionURL,
-                hdClasses: store.annotationHDClasses()
-            )
-        } catch {
-            store.errorMessage = error.localizedDescription
-        }
-    }
-}
-
-private struct ADNAnnotationPresentation: Identifiable {
-    let id = UUID()
-    let geometry: ProbeGeometry
-    let unitIDs: Set<Int>
-    let selectionURL: URL
-    let hdClasses: [Int: Int]
+func drawProbeUnitTooltip(
+    context: inout GraphicsContext,
+    unit: ProbeUnitPosition,
+    at location: CGPoint,
+    bounds: CGRect
+) {
+    guard let position = unit.position else { return }
+    let label = Text("Unit ID: \(unit.unitID)\nx: \(String(format: "%.1f", position.x)) µm\ny: \(String(format: "%.1f", position.y)) µm")
+        .font(.system(size: 11)).foregroundColor(.black)
+    let resolved = context.resolve(label)
+    let textSize = resolved.measure(in: CGSize(width: 200, height: 100))
+    let size = CGSize(width: textSize.width + 14, height: textSize.height + 10)
+    let origin = CGPoint(
+        x: max(bounds.minX + 3, min(location.x + 12, bounds.maxX - size.width - 3)),
+        y: max(bounds.minY + 3, min(location.y + 12, bounds.maxY - size.height - 3))
+    )
+    let bubble = Path(roundedRect: CGRect(origin: origin, size: size), cornerRadius: 4)
+    context.fill(bubble, with: .color(.white))
+    context.stroke(bubble, with: .color(.gray.opacity(0.75)), lineWidth: 0.8)
+    context.draw(resolved, at: CGPoint(x: origin.x + 7, y: origin.y + 5), anchor: .topLeading)
 }
 
 struct WaveformSidebarSection: View {
@@ -571,7 +550,7 @@ struct HDTuningCompanionView: View {
                     Label("HD tuning unavailable", systemImage: "chart.xyaxis.line")
                 } description: {
                     Text(store.onlyADN && store.selectedUnitID.map({ !store.adnUnitIDs.contains($0) }) == true
-                        ? "The selected unit is hidden by Only ADN."
+                        ? "The selected unit is hidden by Only \(store.roiName)."
                         : store.hdTuningError ?? "The selected RF unit is absent from the tuning curve.")
                 } actions: {
                     Button("Choose Tuning Curve…", action: chooseHDTuning)

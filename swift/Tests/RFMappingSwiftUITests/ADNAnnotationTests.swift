@@ -3,69 +3,8 @@ import Foundation
 import XCTest
 @testable import RFMappingSwiftUI
 
-final class ADNAnnotationTests: XCTestCase {
-    private var geometry: ProbeGeometry {
-        ProbeGeometry(
-            probeName: "ProbeA", positionsURL: URL(fileURLWithPath: "/positions.probe"),
-            channelsURL: nil, channels: [],
-            units: [
-                ProbeUnitPosition(unitID: 10, xMicrometers: 1, yMicrometers: 1),
-                ProbeUnitPosition(unitID: 11, xMicrometers: 2, yMicrometers: 2),
-                ProbeUnitPosition(unitID: 12, xMicrometers: 3, yMicrometers: 3),
-                ProbeUnitPosition(unitID: 13, xMicrometers: 4, yMicrometers: 4),
-                ProbeUnitPosition(unitID: 99, xMicrometers: 5, yMicrometers: 5),
-                ProbeUnitPosition(unitID: 100, xMicrometers: nil, yMicrometers: nil),
-            ]
-        )
-    }
-
-    private var polygon: [CGPoint] {
-        [CGPoint(x: 0, y: 0), CGPoint(x: 6, y: 0), CGPoint(x: 6, y: 6), CGPoint(x: 0, y: 6)]
-    }
-
-    func testClassesIncludeUnknownAndKeepProbeUnitsOutsideRFPopulation() {
-        let filter = ADNAnnotationFilter(hdClasses: [10: 0, 11: 1, 12: 2, 13: 3])
-        XCTAssertEqual(ADNHDClass.allCases.map(\.title), ["Class 0", "Class 1", "Class 2", "Class 3", "Unknown"])
-        XCTAssertEqual(ADNHDClass(nil), .unknown)
-        XCTAssertEqual(filter.visibleUnitIDs(in: geometry), [10, 11, 12, 13, 99])
-    }
-
-    func testHiddenClassesCannotBeAddedByLassoAndExistingSelectionsRemain() {
-        var filter = ADNAnnotationFilter(hdClasses: [10: 0, 11: 1, 12: 2, 13: 3])
-        filter.visibleClasses.remove(.one)
-        filter.visibleClasses.remove(.unknown)
-        XCTAssertEqual(filter.visibleUnitIDs(in: geometry), [10, 12, 13])
-        XCTAssertEqual(filter.addingUnits(in: polygon, geometry: geometry, to: [11, 200]), [10, 11, 12, 13, 200])
-        XCTAssertFalse(filter.addingUnits(in: polygon, geometry: geometry, to: []).contains(99))
-        filter.visibleClasses.insert(.unknown)
-        XCTAssertTrue(filter.addingUnits(in: polygon, geometry: geometry, to: []).contains(99))
-    }
-
-    func testHidingEveryClassPreservesSavedSelectionAndAddsNothing() {
-        var filter = ADNAnnotationFilter(hdClasses: [10: 0, 11: 1, 12: 2, 13: 3])
-        filter.visibleClasses = []
-        XCTAssertTrue(filter.visibleUnitIDs(in: geometry).isEmpty)
-        XCTAssertEqual(filter.addingUnits(in: polygon, geometry: geometry, to: [11, 99]), [11, 99])
-    }
-}
-
 @MainActor
-final class ADNAnnotationCompanionTests: XCTestCase {
-    func testUtilityDiscoversFullGeometryAndHDClassesWithCompanionsHidden() throws {
-        let store = try companionStore()
-        store.displayDefaults.showProbe = false
-        store.displayDefaults.showTuning = false
-        store.displayDefaults.autoLoadProbe = false
-        store.displayDefaults.autoLoadTuning = false
-        XCTAssertNil(store.probeGeometry)
-        XCTAssertNil(store.hdTuning)
-        XCTAssertEqual(try store.loadADNGeometry().units.map(\.unitID), [7, 99])
-        XCTAssertEqual(store.annotationHDClasses(), [7: 1, 99: 3])
-        XCTAssertEqual(store.data?.unitPool, [7])
-        XCTAssertFalse(store.displayDefaults.showProbe)
-        XCTAssertFalse(store.displayDefaults.showTuning)
-    }
-
+final class CompanionLoadingTests: XCTestCase {
     func testPreparedDocumentPublishesRFBeforeDeferredCompanions() async throws {
         let store = try companionStore(deferCompanionLoading: true)
         defer { store.cancelPendingLoads() }

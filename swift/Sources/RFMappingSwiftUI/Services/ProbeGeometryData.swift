@@ -141,7 +141,7 @@ enum ProbeGeometryDiscovery {
                         positionsURL: positionsURL,
                         channelsURL: inScopeRegularFile(
                             channelsDirectory.appendingPathComponent("channels.csv")
-                        )
+                        ) ?? inScopeRegularFile(positionsDirectory.appendingPathComponent("channels.csv"))
                     )
                 }
             }

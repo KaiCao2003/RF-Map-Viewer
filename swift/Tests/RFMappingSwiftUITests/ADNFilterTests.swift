@@ -35,8 +35,31 @@ final class ADNFilterTests: XCTestCase {
             discoverJSONChoices: false,
             discoverCompanions: false,
             unitQualityFilterEnabled: false,
-            preferences: preferences
+            preferences: preferences,
+            roiPreferenceURL: session.deletingLastPathComponent().appendingPathComponent("roi-name.json")
         )
+    }
+
+    func testExternalROISelectionRefreshesFilterOnReturnAndReload() async throws {
+        let store = try makeStore()
+        let source = try XCTUnwrap(store.data?.url)
+        let data = try XCTUnwrap(ADNSelection.dataDirectory(forRFURL: source))
+        let preference = data.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("roi-name.json")
+        func externalSave(_ name: String, ids: Set<Int>) throws {
+            try JSONEncoder().encode(name).write(to: preference, options: .atomic)
+            try ADNSelection.save(ids, probeName: "ProbeA", to: XCTUnwrap(ADNSelection.selectionURL(forRFURL: source, name: name)))
+        }
+        try externalSave("VPM left", ids: [7])
+        store.refreshROI()
+        store.setOnlyADN(true)
+        XCTAssertEqual(store.adnSelectionURL?.lastPathComponent, "VPM left_unit.npy")
+        XCTAssertEqual(store.localVisibleUnitIDs, [7])
+        try externalSave("AV", ids: [8])
+        await store.reloadDocument()
+        XCTAssertEqual(store.roiName, "AV")
+        XCTAssertEqual(store.localVisibleUnitIDs, [8])
+        XCTAssertTrue(store.loadJSON(source))
+        XCTAssertEqual(store.roiName, "AV")
     }
 
     func testADNIntersectsQualityAndFreezesExportSelection() throws {
@@ -56,7 +79,7 @@ final class ADNFilterTests: XCTestCase {
         XCTAssertEqual(seed.unitPool, [7])
         XCTAssertEqual(seed.unitQualityFilter?.visibleUnitIDs, [7])
         XCTAssertEqual(seed.unitQualityFilter?.excludedUnitIDs, [8])
-        XCTAssertEqual(seed.adnFilter, ADNFilterSnapshot(enabled: true, probe: "ProbeA", unitIDs: [7, 8, 99]))
+        XCTAssertEqual(seed.adnFilter, ADNFilterSnapshot(enabled: true, probe: "ProbeA", unitIDs: [7, 8, 99], roiName: "ROI"))
         let workspace = FigureExportWorkspace(seed: seed)
         XCTAssertEqual(workspace.configuration.adnFilter, seed.adnFilter)
         try store.saveADNSelection([8])
@@ -80,22 +103,14 @@ final class ADNFilterTests: XCTestCase {
         XCTAssertEqual(store.navigationUnitIDs, [8, 7])
     }
 
-    func testAnnotationLoadsFullGeometryIncludingUnitsWithoutRF() throws {
+    func testROIHelperReceivesActiveProbeWhenManuallyAttached() throws {
         let store = try makeStore()
-        let positions = try XCTUnwrap(store.adnSelectionURL).deletingLastPathComponent()
-            .appendingPathComponent("spike_position/ProbeA/positions.csv")
-        try FileManager.default.createDirectory(
-            at: positions.deletingLastPathComponent(), withIntermediateDirectories: true
-        )
-        try "unit_index,unit_id,x_um,y_um\n0,8,300,300\n1,7,7.5,120\n2,99,20,130\n"
-            .write(to: positions, atomically: true, encoding: .utf8)
+        let directory = try XCTUnwrap(store.adnSelectionURL).deletingLastPathComponent().appendingPathComponent("manual")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let positions = directory.appendingPathComponent("positions.probe")
+        try "unit_index,unit_id,x_um,y_um\n0,8,300,300\n1,7,7.5,120\n".write(to: positions, atomically: true, encoding: .utf8)
         store.setProbePositionsURL(positions)
-        XCTAssertEqual(store.probeGeometry?.units.map(\.unitID), [8, 7])
-        XCTAssertEqual(try store.loadADNGeometry().units.map(\.unitID), [8, 7, 99])
-        try store.saveADNSelection([99])
-        XCTAssertEqual(try ADNSelection.load(
-            from: XCTUnwrap(store.adnSelectionURL), probeName: "ProbeA"
-        ), [99])
+        XCTAssertEqual(store.utilityArguments(for: "roi"), ["--rf", try XCTUnwrap(store.data?.url).path, "--probe", positions.path])
     }
 
     func testPairedNonADNSelectionStaysUnavailableAndLocalNavigationStaysADN() throws {
@@ -197,9 +212,18 @@ final class ADNFilterTests: XCTestCase {
         let quality = try XCTUnwrap(display["unitQualityFilter"] as? [String: Any])
         XCTAssertEqual(adn["enabled"] as? Bool, true)
         XCTAssertEqual(adn["probe"] as? String, "ProbeA")
+        XCTAssertEqual(adn["roiName"] as? String, "ROI")
         XCTAssertEqual(adn["unitIDs"] as? [Int], [7, 99])
         XCTAssertEqual(quality["visibleUnitIDs"] as? [Int], [8, 7])
         let selection = try XCTUnwrap(provenance["selection"] as? [String: Any])
         XCTAssertEqual(selection["selectedUnitIDs"] as? [Int], [7])
+    }
+}
+
+
+private extension RFMappingStore {
+    func saveADNSelection(_ ids: Set<Int>) throws {
+        try ADNSelection.save(ids, probeName: XCTUnwrap(adnProbeName), to: XCTUnwrap(adnSelectionURL))
+        refreshROI()
     }
 }

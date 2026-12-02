@@ -156,8 +156,10 @@ struct RFMappingCommandActions {
     let showInspector: () -> Void
     let showSettings: () -> Void
     let reloadDocument: () -> Void
-    let annotateADN: () -> Void
+    let refreshROI: () -> Void
     let setOnlyADN: (Bool) -> Void
+    let utilityArguments: (String) -> [String]
+    let roiName: String
     let onlyADN: Bool
     let canAnnotateADN: Bool
     let visibleTabs: [PlotTab]
@@ -211,6 +213,12 @@ struct RFMappingSwiftUIApp: App {
         .defaultSize(width: 1440, height: 900)
         .windowStyle(.titleBar)
         .windowResizability(.contentMinSize)
+        .defaultLaunchBehavior(.suppressed)
+
+        Window("Utility Add-ons", id: "utility-addons") {
+            AddOnsView()
+        }
+        .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
 
         WindowGroup("Figure Export Composer", for: FigureExportRequest.self) { request in
@@ -310,6 +318,7 @@ private struct RFMappingWindow: View {
     @State private var store: RFMappingStore
     @State private var pairingCoordinator: WindowPairingCoordinator
     @State private var pairingWindowID: UUID
+    @ObservedObject private var addons = ViewerAddOns.shared
     private let initialURL: URL?
 
     init(request: DocumentWindowRequest?) {
@@ -334,7 +343,6 @@ private struct RFMappingWindow: View {
             openFigureExporter: openFigureExporter,
             openRFMapInNewWindow: openDocument
         )
-        .modifier(ADNAnnotationPresenter(store: store))
         .frame(minWidth: 1120, minHeight: 720)
         .navigationTitle(store.windowTitle)
         .focusedSceneValue(\.rfMappingCommands, commandActions)
@@ -354,6 +362,12 @@ private struct RFMappingWindow: View {
         }
         .onDisappear {
             pairingCoordinator.unregister(id: pairingWindowID)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if addons.installed["roi"] != nil { store.refreshROI() }
+        }
+        .onChange(of: addons.installed["roi"] != nil) { _, installed in
+            if !installed && store.onlyADN { store.setOnlyADN(false) }
         }
         .onChange(of: store.viewerSyncState) { _, state in
             pairingCoordinator.synchronizedStateDidChange(state, from: pairingWindowID)
@@ -400,8 +414,10 @@ private struct RFMappingWindow: View {
             showInspector: { store.inspectorRequest += 1 },
             showSettings: { store.isShowingSettings = true },
             reloadDocument: { Task { await store.reloadDocument() } },
-            annotateADN: { store.annotationRequest += 1 },
+            refreshROI: store.refreshROI,
             setOnlyADN: store.setOnlyADN,
+            utilityArguments: store.utilityArguments,
+            roiName: store.roiName,
             onlyADN: store.onlyADN,
             canAnnotateADN: store.adnSelectionURL != nil && store.adnProbeName != nil,
             visibleTabs: store.visibleTabs
@@ -502,6 +518,7 @@ private struct WindowCloseObserver: NSViewRepresentable {
 @MainActor
 private struct RFMappingCommands: Commands {
     @ObservedObject private var updates = DesktopUpdates.shared
+    @ObservedObject private var addons = ViewerAddOns.shared
     @FocusedValue(\.rfMappingCommands) private var actions
     @FocusedValue(\.rfMappingOpenActions) private var openActions
     @Environment(\.openWindow) private var openWindow
@@ -588,11 +605,13 @@ private struct RFMappingCommands: Commands {
                 Button("Inspector…") { actions?.showInspector() }
                 Button("Settings…") { actions?.showSettings() }
                     .keyboardShortcut(",", modifiers: .command)
-                Toggle("Only ADN", isOn: Binding(
-                    get: { actions?.onlyADN ?? false },
-                    set: { actions?.setOnlyADN($0) }
-                ))
-                .disabled(actions?.canAnnotateADN != true)
+                if addons.installed["roi"] != nil {
+                    Toggle("Only \(actions?.roiName ?? "ROI")", isOn: Binding(
+                        get: { actions?.onlyADN ?? false },
+                        set: { actions?.setOnlyADN($0) }
+                    ))
+                    .disabled(actions?.canAnnotateADN != true)
+                }
                 Menu("RF overlap") {
                     ForEach(RFOverlayLayer.allCases) { layer in
                         Button("Toggle " + layer.title) { actions?.toggleOverlayLayer(layer) }
@@ -611,8 +630,19 @@ private struct RFMappingCommands: Commands {
         }
 
         CommandMenu("Utilities") {
-            Button("Annotate ADN…") { actions?.annotateADN() }
-                .disabled(actions?.canAnnotateADN != true)
+            Button("Manage Add-ons…") { openWindow(id: "utility-addons") }
+            if !addons.installed.isEmpty { Divider() }
+            ForEach(addons.installed.values.sorted { $0.name < $1.name }) { item in
+                Button(item.name + "…") {
+                    let context = actions
+                    Task {
+                        await addons.launch(item, arguments: context?.utilityArguments(item.id) ?? [],
+                                            showProgress: { openWindow(id: "utility-addons") },
+                                            onExit: { if item.id == "roi" { context?.refreshROI() } })
+                    }
+                }
+                .disabled(addons.busy != nil || (item.id == "roi" && actions?.canAnnotateADN != true))
+            }
         }
 
         CommandGroup(after: .help) {
@@ -638,6 +668,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         DesktopUpdates.shared.check()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        ViewerAddOns.shared.reloadInstalled()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
