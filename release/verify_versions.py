@@ -225,6 +225,8 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
         "Swift artifact",
     )
 
+    expect(swift.get("checksum"), f"SHA256SUMS-swift-{swift['release_version']}.txt", "Swift checksum")
+
     web = component(manifest, "web")
     expect(web.get("channel"), "stable", "Web channel")
     web_offset = web.get("feature_generation_offset")
@@ -438,6 +440,7 @@ def main() -> int:
             "swift_release": swift["release_version"],
             "swift_tag": swift["tag"],
             "swift_artifact": swift["artifact"],
+            "swift_checksum": swift["checksum"],
             "web_release": web["release_version"],
             "web_tag": web["tag"],
             "web_artifact": web["artifact"],

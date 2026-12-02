@@ -35,6 +35,7 @@
       "channel": "stable",
       "feature_generation_offset": 0,
       "artifact": "RF_Map_Viewer-1.11.2-swift-macos-arm64.zip",
+      "checksum": "SHA256SUMS-swift-1.11.2.txt",
       "tag": "swift-v1.11.2"
     },
     "web": {

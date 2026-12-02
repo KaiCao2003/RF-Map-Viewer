@@ -306,5 +306,7 @@ ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ARCHIVE_PATH"
 require_nonempty_file "$ARCHIVE_PATH"
 unzip -tq "$ARCHIVE_PATH" >/dev/null || fail "Archive integrity check failed: $ARCHIVE_PATH"
 
+(cd "$DIST_DIR" && shasum -a 256 "${ARCHIVE_PATH##*/}" > "SHA256SUMS-swift-$APP_VERSION.txt")
+
 echo "Built native arm64 app for macOS $MIN_SYSTEM_VERSION or later: $APP_BUNDLE"
 echo "Created archive: $ARCHIVE_PATH"

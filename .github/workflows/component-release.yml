@@ -39,6 +39,7 @@ jobs:
       swift_release: ${{ steps.versions.outputs.swift_release }}
       swift_tag: ${{ steps.versions.outputs.swift_tag }}
       swift_artifact: ${{ steps.versions.outputs.swift_artifact }}
+      swift_checksum: ${{ steps.versions.outputs.swift_checksum }}
       web_release: ${{ steps.versions.outputs.web_release }}
       web_tag: ${{ steps.versions.outputs.web_tag }}
       web_artifact: ${{ steps.versions.outputs.web_artifact }}
@@ -208,7 +209,9 @@ jobs:
         if: github.event_name != 'pull_request'
         with:
           name: swift-${{ needs.validate-versions.outputs.swift_release }}
-          path: swift/dist/${{ needs.validate-versions.outputs.swift_artifact }}
+          path: |
+            swift/dist/${{ needs.validate-versions.outputs.swift_artifact }}
+            swift/dist/${{ needs.validate-versions.outputs.swift_checksum }}
           if-no-files-found: error
           compression-level: 0
 
@@ -326,7 +329,7 @@ jobs:
             gh release create "$GITHUB_REF_NAME" \
               release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
-              --verify-tag \
+              --verify-tag --latest=false \
               --notes-file release/swift-stable.md \
               --title "RF Map Viewer Swift ${{ needs.validate-versions.outputs.swift_release }}"
           fi
