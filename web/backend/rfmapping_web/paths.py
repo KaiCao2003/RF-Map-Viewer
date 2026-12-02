@@ -12,7 +12,7 @@ class PathAccessError(ValueError):
     """Raised when a requested path is invalid or outside its allowed root."""
 
 
-FILE_KINDS = {"rf-json", "tuning-json", "positions-csv"}
+FILE_KINDS = {"rf-json", "tuning-json", "positions-csv", "directory", "ap-binary"}
 RF_MAPPING_SUFFIXES = frozenset({".rfmap", ".json"})
 TUNING_CURVE_SUFFIXES = frozenset({".tc", ".json"})
 PROBE_POSITION_SUFFIXES = frozenset({".probe", ".csv"})
@@ -113,6 +113,10 @@ def _decode_cursor(cursor: str | None) -> tuple[int, str, str] | None:
 
 def _matches_file_kind(name: str, kind: str) -> bool:
     folded = name.casefold()
+    if kind == "directory":
+        return False
+    if kind == "ap-binary":
+        return folded.endswith((".bin", ".dat", ".raw", ".ap"))
     if kind == "rf-json":
         return has_supported_rf_suffix(name) and folded != "tuning_curves.json"
     if kind == "tuning-json":

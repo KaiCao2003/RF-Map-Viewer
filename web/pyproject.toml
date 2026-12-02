@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rfmapping-viewer-web"
-version = "1.10.3"
+version = "1.10.4"
 description = "FastAPI backend for the RF Mapping Web viewer"
 requires-python = ">=3.11"
 dependencies = [
@@ -13,6 +13,7 @@ dependencies = [
   "httpx>=0.28,<1",
   "ijson>=3.4,<4",
   "numpy>=2,<3",
+  "pynapple>=0.11.3,<0.12",
   "Pillow>=10,<13",
   "pypdf>=5,<7",
   "uvicorn[standard]>=0.35,<1",
