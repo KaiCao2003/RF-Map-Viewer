@@ -941,12 +941,13 @@ class RFMViewer(tk.Toplevel):
     def _show_startup_chooser_shell(self) -> None:
         """Keep document opening optional so Utilities remain available."""
 
-        from rfmapping_viewer.welcome import WelcomeFrame
+        from rfmapping_viewer.welcome import WelcomeFrame, welcome_size
 
         if self._startup_chooser_frame is not None:
             return
-        self.geometry("480x632")
-        self.minsize(480, 632)
+        width, height = welcome_size(self)
+        self.geometry(f"{width}x{height}")
+        self.minsize(width, height)
         self.resizable(False, False)
         frame = WelcomeFrame(
             self,
@@ -1192,6 +1193,28 @@ class RFMViewer(tk.Toplevel):
         style.configure("TButton", padding=(7, 5))
         style.configure("TNotebook", background="#ffffff", borderwidth=0)
         style.configure("TNotebook.Tab", padding=(14, 7))
+        self._mac_workspace = style.theme_use() == "aqua"
+        if self._mac_workspace:
+            family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
+            sidebar = "#edf0f4"
+            toolbar = "#f5f6f8"
+            style.configure("Sidebar.TFrame", background=sidebar)
+            style.configure("Sidebar.TLabel", background=sidebar, foreground="#232932")
+            style.configure("SidebarMuted.TLabel", background=sidebar, foreground="#515a67")
+            style.configure("SidebarTitle.TLabel", background=sidebar, foreground="#343c48",
+                            font=(family, 11, "bold"))
+            style.configure("Toolbar.TFrame", background=toolbar)
+            style.configure("Workspace.Toolbar.TLabel", background=toolbar, foreground="#505966",
+                            font=(family, 11, "bold"))
+            style.configure("Workspace.TCheckbutton", background=toolbar, foreground="#343c48")
+            style.configure("Workspace.TButton", padding=(7, 2))
+            style.configure("Workspace.Toolbutton", padding=(4, 2))
+            style.configure("Measure.TLabel", background="white", foreground="#505966",
+                            font=(family, 11))
+            style.configure("PlotTitle.TLabel", background="white", foreground="#222830",
+                            font=(family, 12, "bold"))
+            style.configure("Workspace.TNotebook", background="white", borderwidth=0)
+            style.configure("Workspace.TNotebook.Tab", padding=(11, 3))
         self._pane_icons = {
             placement: self._make_pane_icon(placement)
             for placement in ("leading", "trailing", "bottom")
@@ -1383,28 +1406,37 @@ class RFMViewer(tk.Toplevel):
     def _build_layout(self) -> None:
         self.columnconfigure(0, weight=0)
         self.columnconfigure(1, weight=1)
-        self.rowconfigure(0, weight=1)
+        body_row = 2 if self._mac_workspace else 0
+        self.rowconfigure(body_row, weight=1)
+        if self._mac_workspace:
+            toolbar = ttk.Frame(self, style="Toolbar.TFrame", padding=(12, 5))
+            toolbar.grid(row=0, column=0, columnspan=2, sticky="ew")
+            self._build_document_commands(toolbar)
+            tk.Frame(self, height=1, background="#c7ccd3").grid(
+                row=1, column=0, columnspan=2, sticky="ew"
+            )
 
-        sidebar = ttk.Frame(self, style="Sidebar.TFrame", padding=(12, 16))
-        sidebar.grid(row=0, column=0, sticky="nsew")
+        sidebar = ttk.Frame(self, style="Sidebar.TFrame",
+                            padding=(12, 10) if self._mac_workspace else (12, 16))
+        sidebar.grid(row=body_row, column=0, sticky="nsew")
         sidebar.columnconfigure(0, weight=1)
         self.sidebar_panel = sidebar
         self.sidebar_frame = sidebar
-        self.sidebar_collapsed_rail = ttk.Frame(
-            self, style="Sidebar.TFrame", padding=(4, 10)
-        )
-        ttk.Button(
-            self.sidebar_collapsed_rail,
-            image=self._pane_icons["leading"],
-            text="Show sidebar",
-            width=2,
-            command=self._toggle_probe_collapsed,
-        ).grid(row=0, column=0, sticky="n")
-        self.sidebar_collapsed_rail.grid(row=0, column=0, sticky="ns")
-        self.sidebar_collapsed_rail.grid_remove()
+        if self._mac_workspace:
+            tk.Frame(sidebar, width=1, background="#c7ccd3").place(
+                relx=1, rely=0, relheight=1, anchor="ne", bordermode="outside"
+            )
+        else:
+            self.sidebar_collapsed_rail = ttk.Frame(self, style="Sidebar.TFrame", padding=(4, 10))
+            ttk.Button(
+                self.sidebar_collapsed_rail, image=self._pane_icons["leading"],
+                text="Show sidebar", width=2, command=self._toggle_probe_collapsed,
+            ).grid(row=0, column=0, sticky="n")
+            self.sidebar_collapsed_rail.grid(row=0, column=0, sticky="ns")
+            self.sidebar_collapsed_rail.grid_remove()
 
         main = ttk.Frame(self, style="Panel.TFrame")
-        main.grid(row=0, column=1, sticky="nsew")
+        main.grid(row=body_row, column=1, sticky="nsew")
         main.columnconfigure(0, weight=1)
         main.rowconfigure(2, weight=1)
 
@@ -1414,26 +1446,27 @@ class RFMViewer(tk.Toplevel):
 
     def _build_sidebar(self, parent: ttk.Frame) -> None:
         row = 0
-        sidebar_header = ttk.Frame(parent, style="Sidebar.TFrame")
-        sidebar_header.grid(row=row, column=0, sticky="ew", pady=(0, 5))
-        sidebar_header.columnconfigure(1, weight=1)
-        self.probe_fold_button = ttk.Button(
-            sidebar_header,
-            image=self._pane_icons["leading"],
-            text="Hide sidebar",
-            width=2,
-            command=self._toggle_probe_collapsed,
-        )
-        self.probe_fold_button.grid(row=0, column=0, sticky="w", padx=(0, 5))
-        self.pair_windows_toggle = ttk.Checkbutton(
-            sidebar_header,
-            text="Sync windows",
-            variable=self.pair_windows_var,
-            command=self._on_pair_windows_toggled,
-            style="Sidebar.TCheckbutton",
-        )
-        self.pair_windows_toggle.grid(row=0, column=1, sticky="w")
-        row += 1
+        if not self._mac_workspace:
+            sidebar_header = ttk.Frame(parent, style="Sidebar.TFrame")
+            sidebar_header.grid(row=row, column=0, sticky="ew", pady=(0, 5))
+            sidebar_header.columnconfigure(1, weight=1)
+            self.probe_fold_button = ttk.Button(
+                sidebar_header,
+                image=self._pane_icons["leading"],
+                text="Hide sidebar",
+                width=2,
+                command=self._toggle_probe_collapsed,
+            )
+            self.probe_fold_button.grid(row=0, column=0, sticky="w", padx=(0, 5))
+            self.pair_windows_toggle = ttk.Checkbutton(
+                sidebar_header,
+                text="Sync windows",
+                variable=self.pair_windows_var,
+                command=self._on_pair_windows_toggled,
+                style="Sidebar.TCheckbutton",
+            )
+            self.pair_windows_toggle.grid(row=0, column=1, sticky="w")
+            row += 1
         self.pair_status_label = ttk.Label(
             parent,
             text="",
@@ -1455,7 +1488,8 @@ class RFMViewer(tk.Toplevel):
         probe_header = ttk.Frame(self.probe_section, style="Sidebar.TFrame")
         probe_header.grid(row=0, column=0, sticky="ew", pady=(0, 5))
         probe_header.columnconfigure(0, weight=1)
-        ttk.Label(probe_header, text="Probe", style="Section.TLabel").grid(
+        ttk.Label(probe_header, text="Probe layout" if self._mac_workspace else "Probe",
+                  style="SidebarTitle.TLabel" if self._mac_workspace else "Section.TLabel").grid(
             row=0, column=0, sticky="w"
         )
         self.clear_spatial_button = ttk.Button(
@@ -1500,50 +1534,77 @@ class RFMViewer(tk.Toplevel):
         self.waveform_host.rowconfigure(0, weight=1)
         self._waveform_section_row = row
 
-    def _build_main(self, parent: ttk.Frame) -> None:
-        toolbar = ttk.Frame(parent, style="Toolbar.TFrame", padding=(16, 10))
-        toolbar.grid(row=0, column=0, sticky="ew")
-        toolbar.columnconfigure(4, weight=1)
-
+    def _build_document_commands(self, toolbar: ttk.Frame) -> None:
+        if self._mac_workspace:
+            self.sidebar_collapsed_rail = ttk.Frame(toolbar, style="Toolbar.TFrame")
+            self.sidebar_collapsed_rail.grid(row=0, column=0, sticky="w", padx=(0, 9))
+            self.probe_fold_button = ttk.Button(
+                self.sidebar_collapsed_rail, image=self._pane_icons["leading"],
+                text="Hide sidebar", style="Workspace.Toolbutton", command=self._toggle_probe_collapsed,
+            )
+            self.probe_fold_button.grid(row=0, column=0)
+            ttk.Separator(toolbar, orient="vertical").grid(row=0, column=1, sticky="ns", pady=3)
+            ttk.Label(toolbar, text="Unit", style="Workspace.Toolbar.TLabel").grid(
+                row=0, column=2, padx=(12, 5)
+            )
+        first = 3 if self._mac_workspace else 0
+        button_style = "Workspace.TButton" if self._mac_workspace else "TButton"
+        toolbar.columnconfigure(first + 4, weight=1)
         self.previous_unit_button = ttk.Button(
             toolbar,
             text="‹",
-            width=3,
+            width=2 if self._mac_workspace else 3, style=button_style,
             command=lambda: self._step_unit(-1),
         )
-        self.previous_unit_button.grid(row=0, column=0, padx=(0, 4))
-        self.unit_combo = ttk.Combobox(toolbar, state="readonly", width=27)
-        self.unit_combo.grid(row=0, column=1, sticky="w")
+        self.previous_unit_button.grid(row=0, column=first, padx=(0, 4))
+        self.unit_combo = ttk.Combobox(toolbar, state="readonly", width=22 if self._mac_workspace else 27)
+        self.unit_combo.grid(row=0, column=first + 1, sticky="w")
         self.next_unit_button = ttk.Button(
             toolbar,
             text="›",
-            width=3,
+            width=2 if self._mac_workspace else 3, style=button_style,
             command=lambda: self._step_unit(1),
         )
-        self.next_unit_button.grid(row=0, column=2, padx=(4, 0))
-        ttk.Separator(toolbar, orient="vertical").grid(
-            row=0, column=3, sticky="ns", padx=10
-        )
+        self.next_unit_button.grid(row=0, column=first + 2, padx=(4, 0))
+        if self._mac_workspace:
+            self.pair_windows_toggle = ttk.Checkbutton(
+                toolbar, text="Sync windows", variable=self.pair_windows_var,
+                command=self._on_pair_windows_toggled, style="Workspace.TCheckbutton",
+            )
+            self.pair_windows_toggle.grid(row=0, column=first + 3, sticky="w", padx=(12, 0))
+        else:
+            ttk.Separator(toolbar, orient="vertical").grid(row=0, column=3, sticky="ns", padx=10)
 
         # Kept as a data-bearing widget for the update path; the unit picker
         # already exposes the same context, so repeating it would add chrome.
         self.header_label = ttk.Label(toolbar, text="", style="Status.TLabel")
         self.open_toolbar_button = ttk.Button(
             toolbar,
-            text="Open…",
+            text="Open…", style=button_style,
             command=self._open_json,
         )
-        self.open_toolbar_button.grid(row=0, column=5, padx=(8, 4))
+        self.open_toolbar_button.grid(row=0, column=first + 5, padx=(8, 4))
         self.export_toolbar_button = ttk.Button(
             toolbar,
-            text="Export…",
+            text="Export…", style=button_style,
             command=self._open_figure_exporter,
         )
-        self.export_toolbar_button.grid(row=0, column=6)
+        self.export_toolbar_button.grid(row=0, column=first + 6)
+
+        if self._mac_workspace:
+            ttk.Separator(toolbar, orient="vertical").grid(row=0, column=first + 7, sticky="ns", padx=8, pady=3)
+            ttk.Button(toolbar, text="Inspector", image=self._pane_icons["trailing"], compound="left",
+                       style="Workspace.Toolbutton", command=self._show_inspector).grid(row=0, column=first + 8)
+
+    def _build_main(self, parent: ttk.Frame) -> None:
+        if not self._mac_workspace:
+            toolbar = ttk.Frame(parent, style="Toolbar.TFrame", padding=(16, 10))
+            toolbar.grid(row=0, column=0, sticky="ew")
+            self._build_document_commands(toolbar)
 
         self._build_plot_controls(parent)
 
-        self.notebook = ttk.Notebook(parent)
+        self.notebook = ttk.Notebook(parent, style="Workspace.TNotebook" if self._mac_workspace else "TNotebook")
         self.notebook.grid(row=2, column=0, sticky="nsew")
 
         status_bar = ttk.Frame(parent)
@@ -1617,14 +1678,20 @@ class RFMViewer(tk.Toplevel):
                 rf_header.rowconfigure(0, weight=1)
                 rf_header.grid(row=0, column=0, sticky="ew")
                 rf_header.columnconfigure(0, weight=1)
+                self.rf_map_caption = ttk.Frame(rf_header, style="Panel.TFrame")
+                self.rf_map_caption.grid(row=0, column=0, sticky="w")
+                if self._mac_workspace:
+                    ttk.Label(self.rf_map_caption, text="Receptive field", style="PlotTitle.TLabel").grid(
+                        row=0, column=0, sticky="w"
+                    )
                 self.rf_map_subtitle_label = ttk.Label(
-                    rf_header,
+                    self.rf_map_caption,
                     text="",
                     style="Muted.TLabel",
                     font=("TkDefaultFont", 10),
                 )
                 self.rf_map_subtitle_label.grid(
-                    row=0, column=0, sticky="w"
+                    row=1, column=0, sticky="w"
                 )
                 canvas = tk.Canvas(
                     self.rf_map_pane,
@@ -1653,8 +1720,8 @@ class RFMViewer(tk.Toplevel):
                 tuning_header.columnconfigure(0, weight=1)
                 ttk.Label(
                     tuning_header,
-                    text="HD Tuning Curve",
-                    style="Title.TLabel",
+                    text="HD tuning curve" if self._mac_workspace else "HD Tuning Curve",
+                    style="PlotTitle.TLabel" if self._mac_workspace else "Title.TLabel",
                 ).grid(row=0, column=0, sticky="w")
                 self.tuning_cluster_label = ttk.Label(
                     tuning_header,
@@ -2017,13 +2084,14 @@ class RFMViewer(tk.Toplevel):
         collapsed = bool(self.probe_collapsed_var.get())
         self.probe_fold_button.configure(
             image=self._pane_icons["leading"],
-            text="Hide sidebar",
+            text="Show sidebar" if self._mac_workspace and collapsed else "Hide sidebar",
         )
         if collapsed:
             self.sidebar_panel.grid_remove()
             self.sidebar_collapsed_rail.grid()
         else:
-            self.sidebar_collapsed_rail.grid_remove()
+            if not self._mac_workspace:
+                self.sidebar_collapsed_rail.grid_remove()
             self.sidebar_panel.grid()
             if schedule_redraw and self._viewer_ready:
                 self._schedule_optional_redraw("probe")
@@ -2052,13 +2120,15 @@ class RFMViewer(tk.Toplevel):
                 self._schedule_optional_redraw("tuning")
 
     def _build_plot_controls(self, parent: ttk.Frame) -> None:
-        controls = ttk.Frame(parent, style="Panel.TFrame", padding=(10, 10))
+        compact = self._mac_workspace
+        label_style = "Measure.TLabel" if compact else "Panel.TLabel"
+        controls = ttk.Frame(parent, style="Panel.TFrame", padding=(12, 6) if compact else (10, 10))
         controls.grid(row=1, column=0, sticky="ew")
-        controls.columnconfigure(6, weight=1)
+        controls.columnconfigure(7 if compact else 6, weight=1)
         self.plot_controls_frame = controls
         controls.bind("<Configure>", lambda _event: self._sync_context_controls())
 
-        ttk.Label(controls, text="Metric", style="Panel.TLabel").grid(
+        ttk.Label(controls, text="Metric", style=label_style).grid(
             row=0, column=0, sticky="w", padx=(0, 6)
         )
         self.value_mode_combo = ttk.Combobox(
@@ -2073,7 +2143,7 @@ class RFMViewer(tk.Toplevel):
         ttk.Separator(controls, orient="vertical").grid(
             row=0, column=2, sticky="ns", padx=(0, 10)
         )
-        ttk.Label(controls, text="Time bin", style="Panel.TLabel").grid(
+        ttk.Label(controls, text="Time bin", style=label_style).grid(
             row=0, column=3, sticky="w", padx=(0, 6)
         )
         self.time_res_spin = ttk.Spinbox(
@@ -2081,12 +2151,12 @@ class RFMViewer(tk.Toplevel):
             from_=self._base_bin_ms(),
             to=self._total_time_ms(),
             increment=self._base_bin_ms(),
-            width=6,
+            width=5 if compact else 6,
             textvariable=self.time_res_ms_var,
             command=self._on_time_resolution_changed,
         )
         self.time_res_spin.grid(row=0, column=4, sticky="w")
-        ttk.Label(controls, text="ms", style="Panel.TLabel").grid(
+        ttk.Label(controls, text="ms", style=label_style).grid(
             row=0, column=5, sticky="w", padx=(4, 12)
         )
 
@@ -2094,7 +2164,7 @@ class RFMViewer(tk.Toplevel):
         range_controls.grid(row=0, column=7, sticky="w")
         self.range_controls_frame = range_controls
 
-        ttk.Label(range_controls, text="RF window", style="Panel.TLabel").grid(
+        ttk.Label(range_controls, text="RF window", style=label_style).grid(
             row=0,
             column=0,
             sticky="w",
@@ -2105,16 +2175,16 @@ class RFMViewer(tk.Toplevel):
             from_=self._time_axis_start_ms(),
             to=self._time_axis_end_ms(),
             increment=self._base_bin_ms(),
-            width=6,
+            width=5 if compact else 6,
             textvariable=self.range_start_ms_var,
             command=self._on_range_changed,
         )
-        self.range_open_label = ttk.Label(range_controls, text="(", style="Panel.TLabel")
+        self.range_open_label = ttk.Label(range_controls, text="(", style=label_style)
         self.range_open_label.grid(row=0, column=1)
         self.range_start_spin.grid(row=0, column=2, sticky="w")
-        self.range_start_unit_label = ttk.Label(range_controls, text="ms", style="Panel.TLabel")
+        self.range_start_unit_label = ttk.Label(range_controls, text="ms", style=label_style)
         self.range_start_unit_label.grid(row=0, column=3, padx=(4, 0))
-        ttk.Label(range_controls, text="–", style="Panel.TLabel").grid(
+        ttk.Label(range_controls, text="–", style=label_style).grid(
             row=0, column=4, padx=5
         )
         self.range_end_spin = ttk.Spinbox(
@@ -2122,17 +2192,17 @@ class RFMViewer(tk.Toplevel):
             from_=self._time_axis_start_ms(),
             to=self._time_axis_end_ms(),
             increment=self._base_bin_ms(),
-            width=6,
+            width=5 if compact else 6,
             textvariable=self.range_end_ms_var,
             command=self._on_range_changed,
         )
         self.range_end_spin.grid(row=0, column=5, sticky="w")
-        self.range_end_unit_label = ttk.Label(range_controls, text="ms", style="Panel.TLabel")
+        self.range_end_unit_label = ttk.Label(range_controls, text="ms", style=label_style)
         self.range_end_unit_label.grid(row=0, column=6, sticky="w", padx=(4, 8))
 
         self.subtract_controls_frame = ttk.Frame(range_controls, style="Panel.TFrame")
         self.subtract_controls_frame.grid(row=0, column=7, sticky="w")
-        ttk.Label(self.subtract_controls_frame, text="− (", style="Panel.TLabel").grid(
+        ttk.Label(self.subtract_controls_frame, text="− (", style=label_style).grid(
             row=0, column=0, padx=(0, 4)
         )
         self.subtract_start_spin = ttk.Spinbox(
@@ -2140,12 +2210,12 @@ class RFMViewer(tk.Toplevel):
             from_=self._time_axis_start_ms(),
             to=self._time_axis_end_ms(),
             increment=self._base_bin_ms(),
-            width=6,
+            width=5 if compact else 6,
             textvariable=self.subtract_start_ms_var,
             command=self._on_range_changed,
         )
         self.subtract_start_spin.grid(row=0, column=1)
-        ttk.Label(self.subtract_controls_frame, text="ms –", style="Panel.TLabel").grid(
+        ttk.Label(self.subtract_controls_frame, text="ms –", style=label_style).grid(
             row=0, column=2, padx=4
         )
         self.subtract_end_spin = ttk.Spinbox(
@@ -2153,12 +2223,12 @@ class RFMViewer(tk.Toplevel):
             from_=self._time_axis_start_ms(),
             to=self._time_axis_end_ms(),
             increment=self._base_bin_ms(),
-            width=6,
+            width=5 if compact else 6,
             textvariable=self.subtract_end_ms_var,
             command=self._on_range_changed,
         )
         self.subtract_end_spin.grid(row=0, column=3)
-        ttk.Label(self.subtract_controls_frame, text="ms)", style="Panel.TLabel").grid(
+        ttk.Label(self.subtract_controls_frame, text="ms)", style=label_style).grid(
             row=0, column=4, padx=(4, 8)
         )
 
@@ -2182,7 +2252,7 @@ class RFMViewer(tk.Toplevel):
         ttk.Label(
             self.timeline_context_frame,
             text="Full timeline",
-            style="Panel.TLabel",
+            style=label_style,
         ).grid(row=0, column=0, sticky="w")
 
         self.display_toggle_button = ttk.Button(
@@ -2196,41 +2266,41 @@ class RFMViewer(tk.Toplevel):
         for column in (1, 3, 5):
             display.columnconfigure(column, weight=1)
 
-        ttk.Label(display, text="X bins", style="Panel.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(display, text="X bins", style=label_style).grid(row=0, column=0, sticky="w")
         self.x_bins_spin = ttk.Spinbox(
             display,
             from_=1,
             to=self.data.n_x,
             increment=1,
-            width=8,
+            width=6 if compact else 8,
             textvariable=self.x_bins_var,
             command=self._on_control_changed,
         )
         self.x_bins_spin.grid(row=0, column=1, sticky="w", padx=(6, 18))
-        ttk.Label(display, text="Y bins", style="Panel.TLabel").grid(row=0, column=2, sticky="w")
+        ttk.Label(display, text="Y bins", style=label_style).grid(row=0, column=2, sticky="w")
         self.y_bins_spin = ttk.Spinbox(
             display,
             from_=1,
             to=self.data.n_y,
             increment=1,
-            width=8,
+            width=6 if compact else 8,
             textvariable=self.y_bins_var,
             command=self._on_control_changed,
         )
         self.y_bins_spin.grid(row=0, column=3, sticky="w", padx=(6, 18))
-        ttk.Label(display, text="Smooth", style="Panel.TLabel").grid(row=0, column=4, sticky="w")
+        ttk.Label(display, text="Smooth", style=label_style).grid(row=0, column=4, sticky="w")
         self.smooth_spin = ttk.Spinbox(
             display,
             from_=0,
             to=3,
             increment=1,
-            width=8,
+            width=6 if compact else 8,
             textvariable=self.smooth_radius_var,
             command=self._on_control_changed,
         )
         self.smooth_spin.grid(row=0, column=5, sticky="w", padx=(6, 18))
 
-        ttk.Label(display, text="Palette", style="Panel.TLabel").grid(
+        ttk.Label(display, text="Palette", style=label_style).grid(
             row=1, column=0, sticky="w", pady=(8, 0)
         )
         ttk.Combobox(
@@ -2240,7 +2310,7 @@ class RFMViewer(tk.Toplevel):
             textvariable=self.palette_var,
             width=12,
         ).grid(row=1, column=1, sticky="w", padx=(6, 18), pady=(8, 0))
-        ttk.Label(display, text="Polar radius", style="Panel.TLabel").grid(
+        ttk.Label(display, text="Polar radius", style=label_style).grid(
             row=1, column=2, sticky="w", pady=(8, 0)
         )
         ttk.Combobox(
@@ -5561,11 +5631,11 @@ class RFMViewer(tk.Toplevel):
             else:
                 self.rf_split_container.grid_remove()
             if results:
-                self.rf_map_subtitle_label.grid_remove()
+                self.rf_map_caption.grid_remove()
                 self.results_pane.controls.grid(row=0, column=0, sticky="ew")
             else:
                 self.results_pane.controls.grid_remove()
-                self.rf_map_subtitle_label.grid()
+                self.rf_map_caption.grid()
         if self.data.supports_value_mode(VALUE_MODE_RATE):
             self.rate_notice_label.grid_remove()
         else:
@@ -5605,7 +5675,8 @@ class RFMViewer(tk.Toplevel):
     def _rf_range_uses_second_row(self) -> bool:
         # Keep all four time inputs and the display toggle reachable at the
         # minimum window width, including when returning to ordinary sum mode.
-        return self.rf_subtract_var.get() or self.plot_controls_frame.winfo_width() < 1100
+        minimum_width = 830 if self._mac_workspace else 1100
+        return self.rf_subtract_var.get() or self.plot_controls_frame.winfo_width() < minimum_width
 
     def _schedule_redraw(self, _event: object | None = None) -> None:
         if self._redraw_after is not None:

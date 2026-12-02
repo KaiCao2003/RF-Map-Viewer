@@ -3,9 +3,12 @@
 import ctypes
 import sys
 import unittest
+from pathlib import Path
+from unittest.mock import Mock
 
 from gui_test_support import tk_test_root
 from rfmapping_viewer.tk_support import set_macos_welcome_chrome, tk
+from rfmapping_viewer.welcome import WelcomeFrame, welcome_size
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires native macOS Tk")
@@ -21,10 +24,13 @@ class MacOSWelcomeChromeTests(unittest.TestCase):
         window = tk.Toplevel(root)
         window.withdraw()
         self.addCleanup(window.destroy)
-        window.geometry("480x632")
-        window.minsize(480, 632)
+        width, height = welcome_size(window)
+        window.geometry(f"{width}x{height}")
+        window.minsize(width, height)
         window.resizable(False, False)
-        tk.Frame(window, background="white").pack(fill="both", expand=True)
+        opener, recent_opener = Mock(), Mock()
+        frame = WelcomeFrame(window, open_document=opener, open_recent=recent_opener)
+        frame.pack(fill="both", expand=True)
         window.title("Welcome to RF Map Viewer")
 
         # Match startup: the helper must work before deiconify or update.
@@ -56,6 +62,28 @@ class MacOSWelcomeChromeTests(unittest.TestCase):
         self.assertIn("miniaturizable", welcome_mask)
         self.assertEqual(get_integer(native, selector(b"titleVisibility")), 1)
         self.assertEqual(buttons_hidden(), (False, False, False))
+        self.assertTrue(frame._empty.winfo_ismapped())
+        self.assertFalse(frame.recent_list.winfo_ismapped())
+        self.assertLess(frame.open_button.winfo_rootx() + frame.open_button.winfo_width(),
+                        frame._empty.winfo_rootx())
+        frame.open_button.invoke()
+        opener.assert_called_once_with()
+
+        path = Path("/recordings/m23/261019/261019_1/data/rfmapping/ProbeB/regular_261019_1.rfmap")
+        frame.refresh_recent_documents((path,))
+        window.update()
+        self.assertFalse(frame._empty.winfo_ismapped())
+        self.assertTrue(frame.recent_list.winfo_ismapped())
+        drawn = [frame.recent_list.itemcget(item, "text") for item in frame.recent_list.find_all()
+                 if frame.recent_list.type(item) == "text"]
+        self.assertIn(path.name, drawn)
+        self.assertIn("m23  ·  261019_1  ·  ProbeB", drawn)
+        frame.recent_list.open_selected()
+        recent_opener.assert_called_once_with(path)
+        frame.refresh_recent_documents(())
+        window.update()
+        self.assertTrue(frame._empty.winfo_ismapped())
+        self.assertFalse(frame.recent_list.winfo_ismapped())
         self.assertTrue(set_macos_welcome_chrome(window, False))
         self.assertEqual(window.attributes("-stylemask"), saved["stylemask"])
         self.assertEqual(get_integer(native, selector(b"titleVisibility")), saved["title_visibility"])

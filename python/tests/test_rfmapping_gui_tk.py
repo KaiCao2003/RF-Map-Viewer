@@ -2930,6 +2930,23 @@ class TkViewerTests(unittest.TestCase):
         self.assertTrue(saved["tuning_compare_scale"])
         self.assertTrue(saved["rf_polar_layout"])
 
+    def test_aqua_document_commands_remain_available_with_sidebar_folded(self) -> None:
+        if not self.app._mac_workspace:
+            self.skipTest("Requires the native macOS document toolbar")
+        toolbar = self.app.unit_combo.master
+        self.assertIs(toolbar.master, self.app)
+        self.assertEqual(int(toolbar.grid_info()["columnspan"]), 2)
+        for collapsed in (False, True):
+            self.app.probe_collapsed_var.set(collapsed)
+            self.app._sync_probe_collapsed_state()
+            self.app.update_idletasks()
+            for control in (
+                self.app.probe_fold_button, self.app.unit_combo, self.app.pair_windows_toggle,
+                self.app.open_toolbar_button, self.app.export_toolbar_button,
+            ):
+                self.assertTrue(control.winfo_ismapped(), control)
+            self.assertEqual(bool(self.app.sidebar_panel.winfo_ismapped()), not collapsed)
+
     def test_probe_and_tuning_views_fold_and_restore(self) -> None:
         self.app.notebook.select(0)
         self.app._toggle_probe_collapsed()

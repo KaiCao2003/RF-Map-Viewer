@@ -9,7 +9,25 @@ from typing import Callable, Sequence
 
 from PIL import Image, ImageDraw, ImageTk
 
-from rfmapping_viewer.tk_support import tk, ttk
+from rfmapping_viewer.companions import probe_name_for_rf
+from rfmapping_viewer.constants import APP_DISPLAY_VERSION, _RECORDING_SESSION_RE
+from rfmapping_viewer.tk_support import scroll_canvas_precise, tk, ttk
+
+
+def welcome_size(window: tk.Misc) -> tuple[int, int]:
+    return (680, 392) if window.tk.call("tk", "windowingsystem") == "aqua" else (480, 632)
+
+
+def _recording_location(path: Path, *, summarize_session: bool) -> str:
+    if summarize_session:
+        session = next((p for p in path.parents if _RECORDING_SESSION_RE.fullmatch(p.name)), None)
+        if session:
+            date = session.name.split("_")[0]
+            animal = session.parent.parent if session.parent.name == date else session.parent
+            return "  ·  ".join(part for part in (animal.name, session.name, probe_name_for_rf(path)) if part)
+    parent = path.parent
+    home = Path.home()
+    return str(Path("~") / parent.relative_to(home)) if parent.is_relative_to(home) else str(parent)
 
 
 def _rounded_rectangle(canvas, x1, y1, x2, y2, radius, *, fill):
@@ -65,13 +83,15 @@ class RecentDocumentList(tk.Canvas):
     _row_height = 48
 
     def __init__(self, master, *, open_recent):
-        super().__init__(master, background="#f7f7f7", highlightthickness=0, takefocus=True)
+        self._aqua = master.tk.call("tk", "windowingsystem") == "aqua"
+        super().__init__(master, background="systemWindowBackgroundColor" if self._aqua else "#f7f7f7",
+                         highlightthickness=0, takefocus=True)
         self.paths: tuple[Path, ...] = ()
         self._icons = {}
         self.selected: int | None = None
         self._open_recent = open_recent
         family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
-        self._name_font = tkfont.Font(self, family=family, size=-13)
+        self._name_font = tkfont.Font(self, family=family, size=-13, weight="bold" if self._aqua else "normal")
         self._path_font = tkfont.Font(self, family=family, size=-11)
         self.bind("<Configure>", self._draw)
         self.bind("<FocusIn>", self._draw)
@@ -98,12 +118,13 @@ class RecentDocumentList(tk.Canvas):
     def refresh(self, paths: Sequence[Path]) -> None:
         previous = self.selected_path
         self.paths = tuple(paths)
+        self._locations = tuple(_recording_location(path, summarize_session=self._aqua) for path in self.paths)
         if "nsimage" in self.tk.call("image", "types"):
-            self._icons = {
-                path: tk.Image("nsimage", master=self, cnf={
-                    "source": str(path), "as": "path", "width": 24, "height": 24,
-                }) for path in self.paths
-            }
+            # Resolve the file type locally, including for unmounted recordings.
+            for suffix in {p.suffix for p in self.paths if p.suffix} - self._icons.keys():
+                self._icons[suffix] = tk.Image("nsimage", master=self, cnf={
+                    "source": suffix[1:], "as": "filetype", "width": 24, "height": 24,
+                })
         self.selected = None
         self.configure(scrollregion=(0, 0, 0, len(self.paths) * self._row_height))
         self.yview_moveto(0)
@@ -133,22 +154,21 @@ class RecentDocumentList(tk.Canvas):
     def _click(self, event) -> None:
         self.focus_set()
         index = int(self.canvasy(event.y) // self._row_height)
-        if index < len(self.paths):
+        if 0 <= index < len(self.paths):
             self.select(index)
 
     def _double_click(self, event) -> str:
         index = int(self.canvasy(event.y) // self._row_height)
-        if index < len(self.paths):
+        if 0 <= index < len(self.paths):
             self.select(index)
             self.open_selected()
         return "break"
 
     def _scroll(self, event, *, precise=False) -> str:
         if precise:
-            # Tk 9 packs signed horizontal/vertical pixel deltas into %D.
-            _, delta_y = self.tk.call("tk::PreciseScrollDeltas", event.delta)
-            delta = -int(delta_y)
-        elif self._tk9_scrolling:
+            scroll_canvas_precise(self, event.delta)
+            return "break"
+        if self._tk9_scrolling:
             delta = -int(event.delta / 120) * 16
         else:
             delta = -event.delta if sys.platform == "darwin" else -int(event.delta / 120)
@@ -177,12 +197,25 @@ class RecentDocumentList(tk.Canvas):
         width = self.winfo_width()
         for index, path in enumerate(self.paths):
             y = index * self._row_height
+            name_color = "systemLabelColor" if self._aqua else "#252528"
+            path_color = "systemSecondaryLabelColor" if self._aqua else "#74747a"
             if index == self.selected:
-                _rounded_rectangle(self, 0, y, width, y + 47, 10,
-                                   fill="#dce8f8" if self.focus_get() == self else "#dedede")
+                focused = self.focus_get() == self
+                if self._aqua:
+                    fill = ("systemSelectedTextBackgroundColor" if focused
+                            else "systemUnemphasizedSelectedTextBackgroundColor")
+                    if focused:
+                        name_color = path_color = "systemSelectedTextColor"
+                    self.create_polygon(8, y + 1, width - 8, y + 1, width, y + 1, width, y + 9,
+                                        width, y + 39, width, y + 47, width - 8, y + 47,
+                                        8, y + 47, 0, y + 47, 0, y + 39, 0, y + 9, 0, y + 1,
+                                        smooth=True, fill=fill)
+                else:
+                    _rounded_rectangle(self, 0, y, width, y + 47, 10,
+                                       fill="#dce8f8" if focused else "#dedede")
             # The folded document outline keeps rows recognizable without extra copy.
-            if path in self._icons:
-                self.create_image(12, y + 12, anchor="nw", image=self._icons[path])
+            if path.suffix in self._icons:
+                self.create_image(12, y + 12, anchor="nw", image=self._icons[path.suffix])
             else:
                 self.create_polygon(14, y + 11, 27, y + 11, 33, y + 17, 33, y + 36,
                                     14, y + 36, fill="white", outline="#a7a7ad", width=1)
@@ -190,13 +223,10 @@ class RecentDocumentList(tk.Canvas):
                 self.create_line(18, y + 24, 29, y + 24, fill="#c2c2c7")
                 self.create_line(18, y + 29, 27, y + 29, fill="#c2c2c7")
             available = max(width - 58, 0)
-            self.create_text(48, y + 16, anchor="w", fill="#252528", font=self._name_font,
+            self.create_text(48, y + 16, anchor="w", fill=name_color, font=self._name_font,
                              text=self._abbreviate(path.name, self._name_font, available))
-            parent = path.parent
-            home = Path.home()
-            display = str(Path("~") / parent.relative_to(home)) if parent.is_relative_to(home) else str(parent)
-            self.create_text(48, y + 33, anchor="w", fill="#74747a", font=self._path_font,
-                             text=self._abbreviate(display, self._path_font, available, keep_end=True))
+            self.create_text(48, y + 33, anchor="w", fill=path_color, font=self._path_font,
+                             text=self._abbreviate(self._locations[index], self._path_font, available, keep_end=True))
 
 
 class WelcomeFrame(tk.Frame):
@@ -209,20 +239,91 @@ class WelcomeFrame(tk.Frame):
     ) -> None:
         super().__init__(master, background="white")
         family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
+        self._aqua = self.tk.call("tk", "windowingsystem") == "aqua"
+        self._icon = self._app_icon(94 if self._aqua else 128)
+        if self._aqua:
+            self._build_macos(family, open_document, open_recent)
+            self.bind("<Map>", self._focus_action)
+        else:
+            self._build_classic(family, open_document, open_recent)
+        self.recent_list.configure(yscrollcommand=self._update_scrollbar)
+        self.refresh_recent_documents(())
+
+    def _app_icon(self, size):
         bundled = getattr(sys, "frozen", False)
         icon_path = (Path(sys.executable).parent.parent / "Resources" / "RFMappingViewer.icns"
                      if bundled
                      else Path(__file__).parent.parent / "assets" / "rf-mapping-viewer-icon-1024.png")
-        if icon_path.is_file():
-            if "nsimage" in self.tk.call("image", "types"):
-                # Use the system-rendered bundle icon, matching the Swift welcome.
-                self._icon = tk.Image("nsimage", master=self, cnf={
-                    "source": str(icon_path.parents[2] if bundled else icon_path),
-                    "as": "path" if bundled else "file", "width": 128, "height": 128,
-                })
-            else:
-                with Image.open(icon_path) as icon:
-                    self._icon = ImageTk.PhotoImage(icon.convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS), master=self)
+        if not icon_path.is_file():
+            return None
+        if "nsimage" in self.tk.call("image", "types"):
+            return tk.Image("nsimage", master=self, cnf={
+                "source": str(icon_path.parents[2] if bundled else icon_path),
+                "as": "path" if bundled else "file", "width": size, "height": size,
+            })
+        with Image.open(icon_path) as icon:
+            image = icon.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+            return ImageTk.PhotoImage(image, master=self)
+
+    def _build_macos(self, family, open_document, open_recent):
+        body = "systemTextBackgroundColor"
+        sidebar = "systemWindowBackgroundColor"
+        label = "systemLabelColor"
+        secondary = "systemSecondaryLabelColor"
+        self.columnconfigure(2, weight=1)
+        self.rowconfigure(0, weight=1)
+        identity = tk.Frame(self, background=body, width=290)
+        identity.grid(row=0, column=0, sticky="nsew")
+        identity.grid_propagate(False)
+        identity.columnconfigure(0, weight=1)
+        identity.rowconfigure((0, 5), weight=1)
+        if self._icon is not None:
+            tk.Label(identity, image=self._icon, background=body, borderwidth=0).grid(row=1, column=0)
+        tk.Label(identity, text="RF Map Viewer", background=body, foreground=label,
+                 font=(family, -26, "bold"), borderwidth=0, padx=0, pady=0).grid(row=2, column=0, pady=(8, 2))
+        tk.Label(identity, text=f"Version {APP_DISPLAY_VERSION}", background=body, foreground=secondary,
+                 font=(family, -12), borderwidth=0, padx=0, pady=0).grid(row=3, column=0)
+        self.open_button = ttk.Button(identity, text="Open RF Map…", command=open_document,
+                                      default="active", takefocus=True)
+        self.open_button.grid(row=4, column=0, pady=(26, 0), ipadx=12)
+        self.open_button.bind("<Return>", self._open_with_return)
+
+        tk.Frame(self, background="systemSeparatorColor", width=1).grid(row=0, column=1, sticky="ns")
+        recent = tk.Frame(self, background=sidebar)
+        recent.grid(row=0, column=2, sticky="nsew")
+        recent.columnconfigure(0, weight=1)
+        recent.rowconfigure(1, weight=1)
+        tk.Label(recent, text="Recent Recordings", background=sidebar, foreground=label,
+                 font=(family, -17, "bold"), borderwidth=0, padx=0, pady=0).grid(
+                     row=0, column=0, sticky="w", padx=22, pady=(30, 13))
+        self._list_body = tk.Frame(recent, background=sidebar)
+        self._list_body.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        self._list_body.columnconfigure(0, weight=1)
+        self._list_body.rowconfigure(0, weight=1)
+        self.recent_list = RecentDocumentList(self._list_body, open_recent=open_recent)
+        self._scrollbar = ttk.Scrollbar(self._list_body, orient="vertical", command=self.recent_list.yview)
+
+        self._empty = tk.Frame(self._list_body, background=sidebar)
+        clock = tk.Canvas(self._empty, width=30, height=30, background=sidebar,
+                          highlightthickness=0, takefocus=False)
+        clock.create_oval(3, 3, 27, 27, width=2, outline=secondary)
+        clock.create_line(15, 8, 15, 15, 20, 18, width=2, fill=secondary, capstyle="round", joinstyle="round")
+        clock.pack(pady=(0, 8))
+        tk.Label(self._empty, text="No recordings yet", background=sidebar, foreground=label,
+                 font=(family, -14, "bold"), borderwidth=0, padx=0, pady=0).pack()
+        tk.Label(self._empty, text="Open an .rfmap or .json file to get started.", background=sidebar,
+                 foreground=secondary, font=(family, -12), borderwidth=0, padx=0, pady=0).pack(pady=(4, 0))
+
+    def _focus_action(self, _event):
+        target = self.recent_list if self.recent_list.paths else self.open_button
+        target.focus_set()
+
+    def _open_with_return(self, _event):
+        self.open_button.invoke()
+        return "break"
+
+    def _build_classic(self, family, open_document, open_recent):
+        if self._icon is not None:
             tk.Label(self, image=self._icon, background="white", borderwidth=0).place(relx=0.5, y=62, anchor="n")
         # Pixel sizes avoid Tk's 96-dpi point conversion enlarging the macOS type.
         tk.Label(self, text="RF Map Viewer", background="white", foreground="#202023",
@@ -237,15 +338,29 @@ class WelcomeFrame(tk.Frame):
         self.recent_list = RecentDocumentList(recent, open_recent=open_recent)
         self.recent_list.place(x=8, y=8, width=344, height=262)
         self._scrollbar = ttk.Scrollbar(recent, orient="vertical", command=self.recent_list.yview)
-        self.recent_list.configure(yscrollcommand=self._update_scrollbar)
-        self.refresh_recent_documents(())
 
     def refresh_recent_documents(self, paths: Sequence[Path]) -> None:
+        if self._aqua:
+            if paths:
+                self._empty.grid_remove()
+                self.recent_list.grid(row=0, column=0, sticky="nsew")
+            else:
+                if self.focus_get() is self.recent_list:
+                    self.open_button.focus_set()
+                self.recent_list.grid_remove()
+                self._scrollbar.grid_remove()
+                self._empty.grid(row=0, column=0, pady=(0, 32))
         self.recent_list.refresh(paths)
 
     def _update_scrollbar(self, first, last) -> None:
         self._scrollbar.set(first, last)
-        if float(first) <= 0 and float(last) >= 1:
+        fits = float(first) <= 0 and float(last) >= 1
+        if self._aqua:
+            if fits or not self.recent_list.paths:
+                self._scrollbar.grid_remove()
+            else:
+                self._scrollbar.grid(row=0, column=1, sticky="ns")
+        elif fits:
             self._scrollbar.place_forget()
             self.recent_list.place_configure(width=344)
         else:

@@ -19,18 +19,22 @@ class RFInspector(tk.Toplevel):
         self.bind("<Command-w>" if sys.platform == "darwin" else "<Control-w>", self._close)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
+        style = ttk.Style(self)
+        style.configure("InspectorGroup.TLabel", background="#eef0f3", foreground="#36383d",
+                        font="TkHeadingFont", padding=(8, 3))
+        style.configure("InspectorDetection.TLabel", background="white", foreground="#17603c")
         tabs = ttk.Notebook(self)
         self.notebook = tabs
-        tabs.grid(row=0, column=0, sticky="nsew", padx=12, pady=12)
+        tabs.grid(row=0, column=0, sticky="nsew", padx=8, pady=(6, 8))
         tabs.enable_traversal()
         selection = ttk.Frame(tabs, style="Panel.TFrame", padding=14)
         selection.columnconfigure(0, weight=1)
         tabs.add(selection, text="Selection")
         ttk.Label(selection, text="Unit", style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        self.unit_label = ttk.Label(selection, style="Muted.TLabel", wraplength=370, justify="left")
+        self.unit_label = ttk.Label(selection, style="Panel.TLabel", wraplength=370, justify="left")
         self.unit_label.grid(row=1, column=0, sticky="ew", pady=(6, 18))
         ttk.Label(selection, text="Response", style="Title.TLabel").grid(row=2, column=0, sticky="w")
-        self.response_label = ttk.Label(selection, style="Muted.TLabel", wraplength=370, justify="left")
+        self.response_label = ttk.Label(selection, style="Panel.TLabel", wraplength=370, justify="left")
         self.response_label.grid(row=3, column=0, sticky="ew", pady=(6, 0))
         selection.bind("<Configure>", self._resize_selection)
         results = ttk.Frame(tabs, style="Panel.TFrame", padding=10)
@@ -61,8 +65,9 @@ class RFInspector(tk.Toplevel):
             style="Muted.TLabel", wraplength=440, justify="left",
         )
         self.statistics_note.grid(row=2, column=0, sticky="ew", pady=(8, 4))
+        ttk.Separator(results).grid(row=3, column=0, sticky="ew", pady=(3, 6))
         self.details_button = ttk.Button(results, text="Show technical details", command=self._toggle_details)
-        self.details_button.grid(row=3, column=0, sticky="w")
+        self.details_button.grid(row=4, column=0, sticky="w")
         self.details_frame = ttk.Frame(results)
         self.details_frame.columnconfigure(0, weight=1)
         self.details_frame.rowconfigure(0, weight=1)
@@ -119,9 +124,9 @@ class RFInspector(tk.Toplevel):
         card.result_rows = []
         card.statistics_rows = []
         self.summary_cards.append(card)
-        heading = ttk.Label(card, text=" · ".join(part for part in (group.dimension.upper(), group.window) if part),
-                            style="Value.TLabel")
-        heading.grid(row=0, column=0, sticky="w", pady=(0, 5))
+        heading = ttk.Label(card, text="   ".join(part for part in (group.dimension.upper(), group.window) if part),
+                            style="InspectorGroup.TLabel", anchor="w")
+        heading.grid(row=0, column=0, sticky="ew", pady=(0, 4))
         self._bind_result_scroll(heading)
         row = 1
         if group.shared_statistics is not None:
@@ -133,14 +138,15 @@ class RFInspector(tk.Toplevel):
             item.columnconfigure(0, weight=1)
             item.columnconfigure(1, weight=1)
             card.result_rows.append(item)
-            status = ttk.Label(item, text=result.status, style="Muted.TLabel")
+            status_style = "InspectorDetection.TLabel" if result.status_kind == "detected" else "Muted.TLabel"
+            status = ttk.Label(item, text=result.status, style=status_style)
             status.grid(row=0, column=1, sticky="e")
             stats = result.statistics
             threshold_label = "candidate" if stats is not None and stats.candidate_threshold else "threshold"
             name = ttk.Label(item, text=f"{result.rf_type.capitalize()} {threshold_label}", style="Panel.TLabel")
             name.grid(row=0, column=0, sticky="w")
             threshold = ttk.Label(item, text=(stats.threshold_text if stats else None) or "—",
-                                  style="Panel.TLabel", justify="left")
+                                  style="Value.TLabel", justify="left")
             threshold.grid(row=1, column=0, columnspan=2, sticky="ew")
             item.bind("<Configure>", lambda event, label=threshold: label.configure(wraplength=max(200, event.width - 8)))
             if group.shared_statistics is None:
@@ -158,7 +164,6 @@ class RFInspector(tk.Toplevel):
             for widget in (item, status, name, threshold):
                 self._bind_result_scroll(widget)
             row += 1
-        ttk.Separator(card).grid(row=row, column=0, sticky="ew", pady=(4, 0))
         self._bind_result_scroll(card)
 
     def _add_statistics(self, card, parent, stats, row):
@@ -170,7 +175,7 @@ class RFInspector(tk.Toplevel):
         mean = f"{stats.mean_hz:.5g} Hz" if stats is not None and stats.mean_hz is not None else "—"
         sd = f"{stats.sd_hz:.5g} Hz" if stats is not None and stats.sd_hz is not None else "—"
         for column, text in enumerate((f"Mean   {mean}", f"SD   {sd}")):
-            value = ttk.Label(frame, text=text, style="Value.TLabel")
+            value = ttk.Label(frame, text=text, style="Panel.TLabel")
             value.grid(row=0, column=column, sticky="w")
             self._bind_result_scroll(value)
         if stats is not None and stats.mean_hz is not None:
@@ -185,7 +190,7 @@ class RFInspector(tk.Toplevel):
     def _toggle_details(self):
         self._details_visible = not self._details_visible
         if self._details_visible:
-            self.details_frame.grid(row=4, column=0, sticky="nsew", pady=(8, 0))
+            self.details_frame.grid(row=5, column=0, sticky="nsew", pady=(8, 0))
         else:
             self.details_frame.grid_remove()
         self.details_button.configure(text="Hide technical details" if self._details_visible else "Show technical details")
