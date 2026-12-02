@@ -122,9 +122,13 @@ class RecentDocumentList(tk.Canvas):
         if "nsimage" in self.tk.call("image", "types"):
             # Resolve the file type locally, including for unmounted recordings.
             for suffix in {p.suffix for p in self.paths if p.suffix} - self._icons.keys():
-                self._icons[suffix] = tk.Image("nsimage", master=self, cnf={
-                    "source": suffix[1:], "as": "filetype", "width": 24, "height": 24,
-                })
+                try:
+                    self._icons[suffix] = tk.Image("nsimage", master=self, cnf={
+                        "source": suffix[1:], "as": "filetype", "width": 24, "height": 24,
+                    })
+                except tk.TclError:
+                    # Launch Services may not have an icon for custom RF types.
+                    self._icons[suffix] = None
         self.selected = None
         self.configure(scrollregion=(0, 0, 0, len(self.paths) * self._row_height))
         self.yview_moveto(0)
@@ -214,8 +218,8 @@ class RecentDocumentList(tk.Canvas):
                     _rounded_rectangle(self, 0, y, width, y + 47, 10,
                                        fill="#dce8f8" if focused else "#dedede")
             # The folded document outline keeps rows recognizable without extra copy.
-            if path.suffix in self._icons:
-                self.create_image(12, y + 12, anchor="nw", image=self._icons[path.suffix])
+            if (icon := self._icons.get(path.suffix)) is not None:
+                self.create_image(12, y + 12, anchor="nw", image=icon)
             else:
                 self.create_polygon(14, y + 11, 27, y + 11, 33, y + 17, 33, y + 36,
                                     14, y + 36, fill="white", outline="#a7a7ad", width=1)

@@ -9676,6 +9676,36 @@ def run_tkdnd_self_test() -> None:
     _cli_print("RF Results TkAgg self-test passed")
 
 
+def run_macos_addons_view_self_test(items: dict) -> None:
+    """Verify the frozen AppKit view resolves on Tk's native window and dispatches an action."""
+    from rfmapping_viewer.macos_addons import NativeAddonsView
+
+    root = tk.Tk()
+    try:
+        root.withdraw()
+        host = tk.Toplevel(root)
+        host.geometry("610x305")
+        host.update_idletasks()
+        selected = []
+        view = NativeAddonsView(host, lambda: None, selected.append, lambda item: None)
+        try:
+            view.update(items, {}, False, "")
+            root.update_idletasks()
+            if (view.content.window() != view.window or view.window.toolbar() != view.toolbar
+                    or set(view.rows) != set(items)):
+                raise RuntimeError("The packaged native Add-ons window is missing its toolbar or rows.")
+            item = next(iter(items.values()))
+            view.buttons[item.id, "get"].performClick_(None)
+            root.update()
+            if selected != [item]:
+                raise RuntimeError("The packaged native Get button did not dispatch its add-on.")
+        finally:
+            view.detach()
+    finally:
+        root.destroy()
+    _cli_print("Native AppKit Add-ons self-test passed")
+
+
 def run_addon_self_test(catalog_dir: Path) -> None:
     """Load the separate release archives with the frozen viewer's import machinery."""
     from tempfile import TemporaryDirectory
@@ -9690,6 +9720,8 @@ def run_addon_self_test(catalog_dir: Path) -> None:
             store.install(item, (catalog_dir / item.asset).read_bytes())
             if not callable(store.module(item.id).open_tool):
                 raise RuntimeError(f"Missing entry point in {item.name}")
+        if sys.platform == "darwin":
+            run_macos_addons_view_self_test(store.installed())
 
         # Pynapple loads parts of its runtime lazily. Exercise a real pair on the frozen build.
         session = root / "synthetic_1"

@@ -21,6 +21,7 @@ CERTIFI_VERSION="2026.11.20"
 NUMPY_VERSION="2.4.6"
 PILLOW_VERSION="12.3.0"
 TKINTERDND2_VERSION="0.6.2"
+PYOBJC_VERSION="13.1"
 MATPLOTLIB_VERSION="3.11.0"
 PYNAPPLE_VERSION="0.11.3"
 NUMBA_VERSION="0.66.0"
@@ -280,6 +281,8 @@ expected = {
     'numpy': '$NUMPY_VERSION',
     'pillow': '$PILLOW_VERSION',
     'tkinterdnd2': '$TKINTERDND2_VERSION',
+    'pyobjc-core': '$PYOBJC_VERSION',
+    'pyobjc-framework-Cocoa': '$PYOBJC_VERSION',
     'matplotlib': '$MATPLOTLIB_VERSION',
     'pynapple': '$PYNAPPLE_VERSION',
     'numba': '$NUMBA_VERSION',
@@ -292,6 +295,8 @@ raise SystemExit(any(m.version(name) != version for name, version in expected.it
     "numpy==$NUMPY_VERSION" \
     "pillow==$PILLOW_VERSION" \
     "tkinterdnd2==$TKINTERDND2_VERSION" \
+    "pyobjc-core==$PYOBJC_VERSION" \
+    "pyobjc-framework-Cocoa==$PYOBJC_VERSION" \
     "matplotlib==$MATPLOTLIB_VERSION" \
     "pynapple==$PYNAPPLE_VERSION" \
     "numba==$NUMBA_VERSION" \
@@ -344,6 +349,9 @@ run_pyinstaller() {
     --additional-hooks-dir "$PYINSTALLER_HOOKS" \
     --hidden-import pynapple \
     --hidden-import tkinter.simpledialog \
+    --hidden-import AppKit \
+    --hidden-import Foundation \
+    --hidden-import objc \
     --hidden-import matplotlib.backends.backend_tkagg \
     --exclude-module h5py \
     --add-data "$SUPPORT_DOCUMENTATION:." \

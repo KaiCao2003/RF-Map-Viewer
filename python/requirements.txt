@@ -5,5 +5,6 @@ pandas>=2,<4
 Pillow>=10,<13
 pynapple>=0.11.3,<0.12
 tkinterdnd2==0.6.2
+pyobjc-framework-Cocoa>=13.1,<14; sys_platform == "darwin"
 pypdf>=5,<7
 pytest>=8,<10

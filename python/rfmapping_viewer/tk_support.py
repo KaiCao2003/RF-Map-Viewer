@@ -42,6 +42,20 @@ def scroll_canvas_precise(canvas: tk.Canvas, delta: int) -> None:
     canvas.yview_moveto(canvas.yview()[0] + pixels / height)
 
 
+def macos_window_pointer(window: tk.Misc) -> int:
+    """Return Tk's borrowed NSWindow pointer, or zero for an unrealized or non-Aqua window."""
+    if sys.platform != "darwin" or window.tk.call("tk", "windowingsystem") != "aqua":
+        return 0
+    import _tkinter
+
+    # In a frozen app Tk's bridge is visible through _tkinter's dependencies.
+    library = ctypes.CDLL(_tkinter.__file__)
+    get_window = library.Tk_MacOSXGetNSWindowForDrawable
+    get_window.argtypes = (ctypes.c_void_p,)
+    get_window.restype = ctypes.c_void_p
+    return get_window(window.winfo_id()) or 0
+
+
 def set_macos_welcome_chrome(window: tk.Misc, enabled: bool) -> bool:
     """Extend Tk 9 welcome content through the native titlebar, then restore it."""
 
@@ -56,17 +70,10 @@ def set_macos_welcome_chrome(window: tk.Misc, enabled: bool) -> bool:
         return False
 
     try:
-        import _tkinter
-
         # The Tk attribute query realizes the native window without pumping
         # Python callbacks through update(), which could open a document here.
         stylemask = window.tk.call("wm", "attributes", window._w, "-stylemask")
-        # Tk may be loaded locally by the frozen _tkinter extension, so look
-        # up its public bridge through that library and its dependencies.
-        library = ctypes.CDLL(_tkinter.__file__)
-        library.Tk_MacOSXGetNSWindowForDrawable.argtypes = (ctypes.c_void_p,)
-        library.Tk_MacOSXGetNSWindowForDrawable.restype = ctypes.c_void_p
-        native_window = library.Tk_MacOSXGetNSWindowForDrawable(window.winfo_id())
+        native_window = macos_window_pointer(window)
         if not native_window:
             raise RuntimeError("Tk did not create a native welcome window")
         objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
@@ -118,13 +125,8 @@ def allow_macos_fullscreen_resize(window: tk.Misc) -> bool:
     if sys.platform != "darwin":
         return False
     try:
-        import _tkinter
-
         window.update_idletasks()
-        library = ctypes.CDLL(_tkinter.__file__)
-        library.Tk_MacOSXGetNSWindowForDrawable.argtypes = (ctypes.c_void_p,)
-        library.Tk_MacOSXGetNSWindowForDrawable.restype = ctypes.c_void_p
-        native_window = library.Tk_MacOSXGetNSWindowForDrawable(window.winfo_id())
+        native_window = macos_window_pointer(window)
         if not native_window:
             return False
 

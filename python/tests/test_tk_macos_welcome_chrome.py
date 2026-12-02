@@ -4,18 +4,16 @@ import ctypes
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from gui_test_support import tk_test_root
-from rfmapping_viewer.tk_support import set_macos_welcome_chrome, tk
+from rfmapping_viewer.tk_support import macos_window_pointer, set_macos_welcome_chrome, tk
 from rfmapping_viewer.welcome import WelcomeFrame, welcome_size
 
 
 @unittest.skipUnless(sys.platform == "darwin", "requires native macOS Tk")
 class MacOSWelcomeChromeTests(unittest.TestCase):
     def test_welcome_chrome_before_mapping_and_document_restoration(self):
-        import _tkinter
-
         root = tk_test_root()
         if root.tk.call("tk", "windowingsystem") != "aqua":
             self.skipTest("requires Aqua")
@@ -36,10 +34,7 @@ class MacOSWelcomeChromeTests(unittest.TestCase):
         # Match startup: the helper must work before deiconify or update.
         self.assertTrue(set_macos_welcome_chrome(window, True))
         saved = window._rfm_welcome_chrome
-        library = ctypes.CDLL(_tkinter.__file__)
-        library.Tk_MacOSXGetNSWindowForDrawable.argtypes = (ctypes.c_void_p,)
-        library.Tk_MacOSXGetNSWindowForDrawable.restype = ctypes.c_void_p
-        native = library.Tk_MacOSXGetNSWindowForDrawable(window.winfo_id())
+        native = macos_window_pointer(window)
         self.assertTrue(native)
         objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
         objc.sel_registerName.argtypes = (ctypes.c_char_p,)
@@ -80,6 +75,15 @@ class MacOSWelcomeChromeTests(unittest.TestCase):
         self.assertIn("m23  ·  261019_1  ·  ProbeB", drawn)
         frame.recent_list.open_selected()
         recent_opener.assert_called_once_with(path)
+        # A machine may have registered .rfmap already. Exercise a missing
+        # Launch Services type explicitly and verify the generic outline draws.
+        unknown = path.with_suffix(".unregisteredtype")
+        with patch.object(tk, "Image", side_effect=tk.TclError("Unrecognized file type.")) as image:
+            frame.refresh_recent_documents((unknown,))
+            frame.refresh_recent_documents((unknown,))
+            image.assert_called_once()
+        self.assertEqual(frame.recent_list.selected_path, unknown)
+        self.assertIn("line", [frame.recent_list.type(item) for item in frame.recent_list.find_all()])
         frame.refresh_recent_documents(())
         window.update()
         self.assertTrue(frame._empty.winfo_ismapped())

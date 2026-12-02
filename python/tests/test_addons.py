@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import time
 from dataclasses import replace
 from unittest import mock
 from zipfile import ZipFile
@@ -9,6 +10,14 @@ import pytest
 
 from addon_test_support import release_package
 from rfmapping_viewer import addons
+
+
+def wait_for_job(window):
+    deadline = time.monotonic() + 4
+    while window.busy and time.monotonic() < deadline:
+        window.update()
+        time.sleep(.01)
+    assert not window.busy
 
 
 def test_install_restart_update_and_uninstall(tmp_path):
@@ -68,7 +77,6 @@ def test_tampered_installation_is_rejected_before_import(tmp_path):
 
 
 def test_manager_lists_available_tools_and_only_adds_an_installed_command(tmp_path):
-    import time
     import rfmapping_gui as gui
     from gui_test_support import tk_test_root
 
@@ -87,28 +95,27 @@ def test_manager_lists_available_tools_and_only_adds_an_installed_command(tmp_pa
         return [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)
                 if menu.type(i) == "command"]
 
-    def settled(window):
-        deadline = time.monotonic() + 4
-        while window.busy and time.monotonic() < deadline:
-            viewer.update()
-            time.sleep(.01)
-        assert not window.busy
-
     try:
         assert labels() == ["Add-ons…"]
         with mock.patch.object(addons, "catalog", return_value=("addons-v1.0.0", {item.id: item})):
             menu.invoke("Add-ons…")
             window = application.addons_window
-            settled(window)
-        assert window.rows[item.id].version.cget("text") == f"Version {item.version}"
+            wait_for_job(window)
+        if window.native_view is not None:
+            install = lambda: window.native_view.buttons[(item.id, "get")].performClick_(None)
+            remove = lambda: window._remove(item.id)
+        else:
+            assert window.list.item(item.id, "values") == (f"Available {item.version}",)
+            install = window.install.invoke
+            remove = window.remove.invoke
         with mock.patch.object(addons, "fetch", return_value=payload):
-            window.rows[item.id].buttons["Install"].invoke()
-            settled(window)
+            install()
+            wait_for_job(window)
         assert "Cross-correlogram…" in labels()
         with mock.patch.object(application, "open_crosscorrelogram") as open_tool:
             menu.invoke("Cross-correlogram…")
             open_tool.assert_called_once()
-        window.rows[item.id].buttons["Remove"].invoke()
+        remove()
         assert labels() == ["Add-ons…"]
     finally:
         application.quit()
@@ -138,40 +145,46 @@ def open_tool(application):
         assert gui.main(["--utility", "missing"]) == 2
 
 
-def test_catalog_keeps_actions_with_their_addon_and_reveals_keyboard_focus(tmp_path):
-    import time
+def test_native_view_uses_shared_jobs_and_detaches_before_closing(tmp_path):
     from gui_test_support import tk_test_root
-    from rfmapping_viewer.addons_window import AddonsWindow
+    from rfmapping_viewer import addons_window
 
     root = tk_test_root()
     item, payload = release_package("ccg")
-    store = addons.AddonStore(tmp_path)
-    store.install(item, payload)
-    update = replace(item, version="2.0.0", asset="ccg-2.0.0.zip")
-    other = replace(item, id="future_tool", name="Spatiotemporal response alignment",
-                    description="Align responses to the selected stimulus.", asset=f"future_tool-{item.version}.zip")
-    catalog = {entry.id: entry for entry in (update, other)}
-    with mock.patch.object(addons, "catalog", return_value=("addons-v2.0.0", catalog)):
-        window = AddonsWindow(root, store)
+    catalog = {item.id: item}
+    view_class = mock.Mock()
+    view = view_class.return_value
+    with (mock.patch.object(addons_window, "_native_view_class", return_value=view_class),
+          mock.patch.object(addons, "catalog", return_value=("addons-v1.0.0", catalog)) as fetch_catalog):
+        window = addons_window.AddonsWindow(root, addons.AddonStore(tmp_path))
+        owner, refresh, install, remove = view_class.call_args.args
+        assert owner is window
         try:
-            deadline = time.monotonic() + 4
-            while window.busy and time.monotonic() < deadline:
-                root.update()
-                time.sleep(.01)
-            assert not window.busy
-            assert list(window.rows["ccg"].buttons) == ["Update", "Remove"]
-            assert list(window.rows["future_tool"].buttons) == ["Install"]
-            assert "2.0.0 available" in window.rows["ccg"].version.cget("text")
-            window.geometry("400x175")
-            root.update()
-            button = window.rows["future_tool"].buttons["Install"]
-            button.focus_force()
-            root.update()
-            assert window.focus_get() == button
-            assert window.canvas.yview()[0] > 0
-            with mock.patch.object(window, "_install") as install:
-                button.event_generate("<space>")
-                root.update()
-                install.assert_called_once_with(other)
+            view.update.assert_called_with({}, {}, True, "Checking GitHub releases…")
+            wait_for_job(window)
+            view.update.assert_called_with(catalog, {}, False, "1 add-on · 0 installed")
+            with mock.patch.object(addons, "fetch", return_value=payload) as fetch:
+                install(item.id)
+                view.update.assert_called_with(catalog, {}, True, f"Downloading {item.name}…")
+                with mock.patch.object(addons_window.messagebox, "showinfo"):
+                    window.request_close()
+                assert window.winfo_exists()
+                refresh()
+                wait_for_job(window)
+                fetch.assert_called_once_with(f"{addons.DOWNLOAD}/addons-v1.0.0/{item.asset}")
+                fetch_catalog.assert_called_once()
+            view.update.assert_called_with(catalog, catalog, False, f"{item.name} {item.version} installed.")
+            fetch_catalog.side_effect = OSError("Catalog offline")
+            refresh()
+            wait_for_job(window)
+            view.update.assert_called_with(catalog, catalog, False, "Catalog offline")
+            remove(item.id)
+            view.update.assert_called_with(catalog, {}, False, f"{item.name} removed.")
+            refresh()
+            callback = window._poll_id
+            window.request_close()
+            assert callback not in root.tk.call("after", "info")
+            view.detach.assert_called_once_with()
         finally:
-            window.destroy()
+            if window.winfo_exists():
+                window.destroy()
