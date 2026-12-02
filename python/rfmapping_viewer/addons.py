@@ -12,13 +12,14 @@ import ssl
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 import certifi
 
 REPO = "KaiCao2003/RF-Map-Viewer"
-RELEASES = f"https://api.github.com/repos/{REPO}/releases"
+API = f"https://api.github.com/repos/{REPO}"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 
@@ -79,27 +80,33 @@ def fetch(url: str) -> bytes:
 
 
 def catalog() -> tuple[str, dict[str, Addon]]:
-    tags = []
-    page = 1
-    while True:
-        releases = json.loads(fetch(f"{RELEASES}?per_page=100&page={page}"))
-        for release in releases:
-            tag = release["tag_name"]
-            if (not release["draft"] and not release["prerelease"]
-                    and re.fullmatch("addons-v" + VERSION, tag)
-                    and any(asset["name"] == "addons.json" for asset in release["assets"])):
-                tags.append(tag)
-        if len(releases) < 100:
-            break
-        page += 1
-    if not tags:
-        raise ValueError("No published add-on catalog is available.")
-    tag = max(tags, key=lambda name: tuple(map(int, name.removeprefix("addons-v").split("."))))
-    payload = json.loads(fetch(f"{DOWNLOAD}/{tag}/addons.json"))
-    if payload["schema"] != 1:
-        raise ValueError("This catalog needs a newer RF Map Viewer.")
-    entries = [Addon.parse(item) for item in payload["addons"]]
-    return tag, {item.id: item for item in entries}
+    # GitHub's repository-wide releases list can lag behind the published tag.
+    refs = json.loads(fetch(f"{API}/git/matching-refs/tags/addons-v"))
+    versions = []
+    for ref in refs:
+        match = re.fullmatch(f"refs/tags/addons-v({VERSION})", ref["ref"])
+        if match:
+            versions.append(tuple(map(int, match[1].split("."))))
+    for version in sorted(versions, reverse=True):
+        tag = "addons-v" + ".".join(map(str, version))
+        try:
+            release = json.loads(fetch(f"{API}/releases/tags/{tag}"))
+            if release["draft"] or release["prerelease"] or release["tag_name"] != tag:
+                continue
+            assets = {asset["name"] for asset in release["assets"] if asset["state"] == "uploaded"}
+            if "addons.json" not in assets:
+                continue
+            payload = json.loads(fetch(f"{DOWNLOAD}/{tag}/addons.json"))
+        except HTTPError as error:
+            if error.code == 404:  # The release or its catalog may still be publishing.
+                continue
+            raise
+        if payload["schema"] != 1:
+            raise ValueError("This catalog needs a newer RF Map Viewer.")
+        entries = [Addon.parse(item) for item in payload["addons"]]
+        if all(item.asset in assets for item in entries):
+            return tag, {item.id: item for item in entries}
+    raise ValueError("No published add-on catalog is available.")
 
 
 class AddonStore:

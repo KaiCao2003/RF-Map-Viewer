@@ -4,6 +4,7 @@ import json
 import time
 from dataclasses import replace
 from unittest import mock
+from urllib.error import HTTPError
 from zipfile import ZipFile
 
 import pytest
@@ -51,15 +52,61 @@ def test_install_restart_update_and_uninstall(tmp_path):
 
 def test_latest_catalog_uses_highest_stable_addon_tag():
     item, _ = release_package("roi")
-    def release(tag, **overrides):
-        return {"tag_name": tag, "draft": False, "prerelease": False, "assets": [{"name": "addons.json"}]} | overrides
-    releases = [release("python-v3.0.0"), release("addons-v1.9.0"), release("addons-v1.10.0"),
-                release("addons-v2.0.0", prerelease=True), release("addons-v3.0.0", draft=True)]
-    with mock.patch.object(addons, "fetch", side_effect=[
-        json.dumps(releases), json.dumps({"schema": 1, "addons": [vars(item)]}),
-    ]) as fetch:
+    tags = ["python-v3.0.0", "addons-v1.9.0", "addons-v1.10.0", "addons-v2.0.0-beta"]
+    tag = "addons-v1.10.0"
+    release = {"tag_name": tag, "draft": False, "prerelease": False,
+               "assets": [{"name": name, "state": "uploaded"} for name in ("addons.json", item.asset)]}
+    replies = {
+        f"{addons.API}/git/matching-refs/tags/addons-v": [{"ref": "refs/tags/" + value} for value in tags],
+        f"{addons.API}/releases/tags/{tag}": release,
+        f"{addons.DOWNLOAD}/{tag}/addons.json": {"schema": 1, "addons": [vars(item)]},
+    }
+    with mock.patch.object(addons, "fetch", side_effect=lambda url: json.dumps(replies[url])):
         assert addons.catalog() == ("addons-v1.10.0", {"roi": item})
-    assert fetch.call_args.args[0].endswith("/addons-v1.10.0/addons.json")
+
+
+@pytest.mark.parametrize("unavailable", ["tag only", "draft", "prerelease", "catalog missing",
+                                         "catalog uploading", "catalog 404", "utility missing"])
+def test_catalog_keeps_previous_release_until_new_tag_is_published(unavailable):
+    item, _ = release_package("roi")
+    newest, previous = "addons-v2.0.0", "addons-v1.0.0"
+    refs = [{"ref": f"refs/tags/{tag}"} for tag in (previous, newest)]
+    catalog_payload = {"schema": 1, "addons": [vars(item)]}
+    assets = [{"name": name, "state": "uploaded"} for name in ("addons.json", item.asset)]
+
+    def fetch(url):
+        if url.endswith("matching-refs/tags/addons-v"):
+            return json.dumps(refs)
+        if url.endswith("/addons.json"):
+            if newest in url and unavailable == "catalog 404":
+                raise HTTPError(url, 404, "Not Found", {}, None)
+            return json.dumps(catalog_payload)
+        tag = url.split("/releases/tags/")[1]
+        release = {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets}
+        if tag == newest:
+            if unavailable == "tag only":
+                raise HTTPError(url, 404, "Not Found", {}, None)
+            if unavailable in {"draft", "prerelease"}:
+                release[unavailable] = True
+            if unavailable == "catalog missing":
+                release["assets"] = assets[1:]
+            if unavailable == "catalog uploading":
+                release["assets"] = [{"name": "addons.json", "state": "starter"}, assets[1]]
+            if unavailable == "utility missing":
+                release["assets"] = assets[:1]
+        return json.dumps(release)
+
+    with mock.patch.object(addons, "fetch", side_effect=fetch):
+        assert addons.catalog() == (previous, {"roi": item})
+
+
+def test_catalog_reports_network_errors():
+    refs = [{"ref": "refs/tags/addons-v1.0.0"}]
+    error = HTTPError(addons.API, 403, "Rate Limited", {}, None)
+    with mock.patch.object(addons, "fetch", side_effect=[json.dumps(refs), error]):
+        with pytest.raises(HTTPError) as raised:
+            addons.catalog()
+    assert raised.value is error
 
 
 def test_legacy_receipts_and_new_catalog_presentation():
