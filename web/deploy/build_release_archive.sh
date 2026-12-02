@@ -33,7 +33,7 @@ cp "$ROOT_DIR/README.md" "$PAYLOAD_ROOT/README.md"
 cp "$ROOT_DIR/pyproject.toml" "$PAYLOAD_ROOT/pyproject.toml"
 cp "$ROOT_DIR/requirements.txt" "$PAYLOAD_ROOT/requirements.txt"
 cp "$ROOT_DIR/release.env" "$PAYLOAD_ROOT/release.env"
-rsync -a \
+rsync -aL \
   --exclude='__pycache__' \
   --exclude='.pytest_cache' \
   "$ROOT_DIR/backend/" "$PAYLOAD_ROOT/backend/"
