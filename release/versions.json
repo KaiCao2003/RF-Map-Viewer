@@ -39,14 +39,14 @@
       "tag": "swift-v1.11.2"
     },
     "web": {
-      "release_version": "1.10.3",
-      "package_version": "1.10.3",
+      "release_version": "1.10.4",
+      "package_version": "1.10.4",
       "channel": "stable",
       "feature_generation_offset": -1,
       "artifact_flavor": "web",
-      "artifact": "RF_Map_Viewer-1.10.3-web.tar.gz",
-      "checksum": "SHA256SUMS-web-1.10.3.txt",
-      "tag": "web-v1.10.3"
+      "artifact": "RF_Map_Viewer-1.10.4-web.tar.gz",
+      "checksum": "SHA256SUMS-web-1.10.4.txt",
+      "tag": "web-v1.10.4"
     }
   }
 }

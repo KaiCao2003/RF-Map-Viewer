@@ -155,6 +155,15 @@ async function checked(response: Response): Promise<Response> {
   return response;
 }
 
+export async function utilityRequest<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await checked(await protectedFetch(apiUrl("utilities/" + path), {
+    method, signal, credentials: "same-origin",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }));
+  return response.status === 204 ? undefined as T : response.json();
+}
+
 function normalizeMeta(payload: unknown): DatasetMeta {
   const source = record(payload);
   const shapeValues = numbers(source.shape);

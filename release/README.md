@@ -42,11 +42,13 @@ component tag and artifact name:
 | Python stable (macOS Apple Silicon) | `1.11.21` | `python-v1.11.21` | stable |
 | Python stable (Windows x64) | `1.11.21` | `python-v1.11.21` | stable |
 | Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
-| Web | `1.10.3` | `web-v1.10.3` | stable |
+| Web | `1.10.4` | `web-v1.10.4` | stable |
 
 Published downloads and checksums are available from the repository
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases). The root
 [`README.md`](../README.md#downloads) links directly to each component archive.
+
+Web 1.10.4 adds optional CCG, ROI annotation, and probe/waveform generation through **Add-ons…** on the welcome screen and in each document.
 
 Python stable 1.11.0 adds Figure Studio with draggable/resizable preset frames,
 saved `.rfmlayout` compositions, current-unit previews, and per-unit export

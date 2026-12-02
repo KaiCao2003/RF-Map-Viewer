@@ -14,6 +14,7 @@ interface ProbeLayoutProps {
   geometry: ProbeGeometry;
   availableUnitIds: number[];
   currentClusterId: number;
+  annotatedUnitIds?: ReadonlySet<number>;
   selection: ProbeSelection | null;
   onSelection: (selection: ProbeSelection | null, unitIds: number[]) => void;
   onCluster: (clusterId: number) => void;
@@ -76,6 +77,7 @@ export default function ProbeLayout({
   geometry,
   availableUnitIds,
   currentClusterId,
+  annotatedUnitIds,
   selection,
   onSelection,
   onCluster,
@@ -154,7 +156,7 @@ export default function ProbeLayout({
     context.fillText(`${geometry.probe} layout`, 8, 18);
     context.fillStyle = "#667085";
     context.font = canvasFont(10.5);
-    context.fillText(`${geometry.channels.length} channels · ${positionedUnits.length}/${availableUnitIds.length} RF units positioned`, 8, 36);
+    context.fillText(`${geometry.channels.length} channels · ${positionedUnits.length}/${availableUnitIds.length} ${annotatedUnitIds ? "probe" : "RF"} units positioned`, 8, 36);
     context.fillStyle = "#ffffff";
     context.fillRect(next.left, next.top, next.width, next.height);
     context.strokeStyle = "#d0d5dd";
@@ -189,11 +191,11 @@ export default function ProbeLayout({
     }
     positionedUnits.forEach((unit) => {
       const [x, y] = toCanvas(next, unit.x, unit.y);
-      const isCurrent = unit.unitId === currentClusterId;
+      const isCurrent = annotatedUnitIds ? annotatedUnitIds.has(unit.unitId) : unit.unitId === currentClusterId;
       const isHover = unit.unitId === hoverUnit;
       context.beginPath();
       context.arc(x, y, isCurrent ? 6 : isHover ? 5 : 3.4, 0, Math.PI * 2);
-      context.fillStyle = isCurrent ? "#dc2626" : "#111827";
+      context.fillStyle = isCurrent ? (annotatedUnitIds ? "#275e9a" : "#dc2626") : "#111827";
       context.fill();
       if (isCurrent) {
         context.strokeStyle = "white";
@@ -210,7 +212,7 @@ export default function ProbeLayout({
     context.rotate(-Math.PI / 2);
     context.fillText("depth / y (µm)", 0, 0);
     context.restore();
-  }, [availableUnitIds.length, currentClusterId, draft, geometry, height, hoverUnit, positionedUnits, selection, shankColors, width]);
+  }, [annotatedUnitIds, availableUnitIds.length, currentClusterId, draft, geometry, height, hoverUnit, positionedUnits, selection, shankColors, width]);
 
   const pointerCoordinates = (event: React.PointerEvent<HTMLCanvasElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
@@ -286,7 +288,7 @@ export default function ProbeLayout({
               ? `${probeUnitsInRegion(geometry, selection, availableUnitIds).length
                 ? `${probeUnitsInRegion(geometry, selection, availableUnitIds).length} units in region`
                 : "No units in region"}`
-              : "Click to select the nearest unit; drag to filter a region."}
+              : annotatedUnitIds ? "Click a unit to toggle it, or drag to select a region." : "Click to select the nearest unit; drag to filter a region."}
         </span>
         {hoverUnit != null && <span className="probe-hover">Cluster {hoverUnit}</span>}
         <button
@@ -295,7 +297,7 @@ export default function ProbeLayout({
           disabled={!selection}
           onClick={() => onSelection(null, [...availableUnitIds])}
         >
-          Clear filter
+          {annotatedUnitIds ? "Clear region" : "Clear filter"}
         </button>
       </div>
     </div>

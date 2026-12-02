@@ -1,14 +1,15 @@
 {
   "name": "rfmapping-web",
   "private": true,
-  "version": "1.10.3",
+  "version": "1.10.4",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:keyboard": "node tests/keyboard.browser.mjs"
+    "test:keyboard": "node tests/keyboard.browser.mjs",
+    "test:utilities": "node tests/utilities.browser.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",

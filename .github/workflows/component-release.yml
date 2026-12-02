@@ -245,6 +245,7 @@ jobs:
           npm run build
           npx playwright-core install --with-deps --only-shell chromium
           npm run test:keyboard
+          npm run test:utilities
       - name: Build Web release archive
         if: github.event_name != 'pull_request'
         working-directory: web

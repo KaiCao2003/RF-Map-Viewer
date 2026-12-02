@@ -43,6 +43,7 @@ export default function RemoteBrowser({
   title = "Remote RF mapping browser",
   onOpen,
 }: RemoteBrowserProps) {
+  const directoriesOnly = kind === "directory";
   const [root, setRoot] = useState("");
   const [path, setPath] = useState(initialPath);
   const [entries, setEntries] = useState<FsEntry[]>([]);
@@ -84,8 +85,8 @@ export default function RemoteBrowser({
 
   const visible = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
-    return entries.filter((entry) => !needle || entry.name.toLocaleLowerCase().includes(needle));
-  }, [entries, query]);
+    return entries.filter((entry) => (!directoriesOnly || entry.type === "directory") && (!needle || entry.name.toLocaleLowerCase().includes(needle)));
+  }, [directoriesOnly, entries, query]);
 
   const breadcrumbs = useMemo(() => {
     const relative = path.slice(root.length).split("/").filter(Boolean);
@@ -126,9 +127,10 @@ export default function RemoteBrowser({
           event.preventDefault();
           const target = pathDraft.trim();
           if (!target) return;
-          if (acceptsRemoteFile(target, kind)) onOpen(target);
+          if (directoriesOnly) void load(target);
+          else if (acceptsRemoteFile(target, kind)) onOpen(target);
           else if (hasArtifactExtension(target)) {
-            setError(kind === "positions-csv"
+            setError(kind === "ap-binary" ? "Choose a raw AP .dat, .bin, .raw or .ap file." : kind === "positions-csv"
               ? "Choose a .probe file or positions.csv."
               : kind === "tuning-json"
                 ? "Choose a .tc file or tuning_curves.json."
@@ -140,6 +142,7 @@ export default function RemoteBrowser({
         <button type="submit" disabled={loading || busy}>Go</button>
       </form>
 
+      {directoriesOnly && <button type="button" disabled={loading || !path || !!error} onClick={() => onOpen(path)}>Use this folder</button>}
       <label className="search-field">
         <span aria-hidden="true">⌕</span>
         <input
@@ -170,7 +173,7 @@ export default function RemoteBrowser({
             onDoubleClick={() => entry.type === "file" && acceptsRemoteFile(entry.path, kind) && onOpen(entry.path)}
           >
             <span className={`file-icon ${entry.type}`} aria-hidden="true">
-              {entry.type === "directory" ? "▰" : kind === "positions-csv" ? "PROBE" : kind === "tuning-json" ? "TC" : "RF"}
+              {entry.type === "directory" ? "▰" : kind === "ap-binary" ? "AP" : kind === "positions-csv" ? "PROBE" : kind === "tuning-json" ? "TC" : "RF"}
             </span>
             <span className="file-name">{entry.name}</span>
             <span className="file-meta">{entry.type === "file" ? humanSize(entry.size) : "Folder"}</span>

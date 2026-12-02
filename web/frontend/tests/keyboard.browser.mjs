@@ -1,18 +1,12 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { createInterface } from "node:readline";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { startViewer } from "./browserServer.mjs";
 import { chromium } from "playwright-core";
 
-const web = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const temporary = await mkdtemp(join(tmpdir(), "rf-web-keys-"));
 const data = join(temporary, "data");
-const answer = randomUUID();
 let server;
 let browser;
 try {
@@ -29,26 +23,8 @@ try {
     occupancyTimeDefinition: "sum_of_qualifying_trial_durations_per_final_spatial_bin",
   }));
 
-  server = spawn(process.env.PYTHON || "python", [
-    "-m", "uvicorn", "rfmapping_web.app:app", "--host", "127.0.0.1", "--port", "0",
-  ], {
-    cwd: join(web, "backend"),
-    env: {
-      ...process.env, RFMAPPING_RF_ROOT: data, RFMAPPING_STATIC_ROOT: join(web, "frontend/dist"),
-      RFMAPPING_CACHE_ROOT: join(temporary, "cache"), RFMAPPING_GATE_DB: join(temporary, "gate.sqlite3"),
-      RFMAPPING_OUTPUT_ROOT: temporary, RFMAPPING_FIGURE_EXPORT_ROOT: temporary,
-      MOUSELINE_LOGIN_ANSWER: answer, MOUSELINE_AUTH_GENERATION: "browser-test",
-    },
-    stdio: ["ignore", "ignore", "pipe"],
-  });
-  let origin;
-  const logs = createInterface({ input: server.stderr });
-  for await (const line of logs) {
-    const match = line.match(/Uvicorn running on (http:\/\/127\.0\.0\.1:\d+)/);
-    if (match) { origin = match[1]; break; }
-    if (!line.startsWith("INFO:")) process.stderr.write(line + "\n");
-  }
-  assert.ok(origin, "The temporary Web backend must start");
+  server = await startViewer(temporary, data);
+  const {origin, answer} = server;
   browser = await chromium.launch();
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
@@ -125,10 +101,6 @@ try {
   console.log("Chromium passed viewer navigation, editable controls, modal isolation and Control/Meta commands.");
 } finally {
   await browser?.close();
-  if (server && server.exitCode === null && server.signalCode === null) {
-    const stopped = once(server, "exit");
-    server.kill();
-    await stopped;
-  }
+  await server?.close();
   await rm(temporary, { recursive: true, force: true });
 }

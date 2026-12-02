@@ -1,3 +1,4 @@
+import UtilitiesDialog from "./utilities/UtilitiesDialog";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ApiError,
@@ -212,6 +213,7 @@ export default function App() {
   const [unitFilterStatus, setUnitFilterStatus] = useState<"loading" | "ready" | "error">("loading");
   const [unitFilterError, setUnitFilterError] = useState("");
   const [error, setError] = useState("");
+  const [utilitiesOpen, setUtilitiesOpen] = useState(false);
   const [sourceOpen, setSourceOpen] = useState(false);
   const [sourceBusy, setSourceBusy] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -989,6 +991,7 @@ export default function App() {
       if (!action) return;
       // Dialog shortcuts belong to the topmost dialog, including when its opening
       // button still has focus. Figure Composer and Settings handle their own keys.
+      if (utilitiesOpen) return;
       if (helpOpen || messageDialog || exportDialog || sourceOpen || probeChooserOpen || hdChooserOpen || settingsOpen || figureComposerOpen) {
         if (action !== "clear-selection") return;
         if (messageDialog) setMessageDialog(null);
@@ -1040,12 +1043,14 @@ export default function App() {
     return () => window.removeEventListener("keydown", handler);
   }, [closeExportDialog, closeHdChooser, closeProbeChooser, closeSourceChooser, exportDialog, figureComposerOpen,
     hdChooserOpen, helpOpen, messageDialog, meta, openChooser, openExportDialog, openFigureComposer, probeChooserOpen, probeSelection, settingsOpen,
-    showFullTimeline, sourceOpen, stepResolution, stepTimeline, stepUnit, updateState, viewState]);
+    showFullTimeline, sourceOpen, utilitiesOpen, stepResolution, stepTimeline, stepUnit, updateState, viewState]);
 
+  const utilitiesDialog = utilitiesOpen && <UtilitiesDialog meta={meta} positionsPath={probePositionsPath}
+    onClose={() => setUtilitiesOpen(false)} />;
   if (!meta || !viewState) {
     return (
       <div className="welcome-screen">
-      <div className="welcome-actions"><button type="button" onClick={() => setSettingsOpen(true)}>Settings…</button></div>
+      <div className="welcome-actions"><button type="button" onClick={() => setUtilitiesOpen(true)}>Add-ons…</button><button type="button" onClick={() => setSettingsOpen(true)}>Settings…</button></div>
       <SourceChooser
         overlay={false}
         busy={sourceBusy}
@@ -1062,6 +1067,7 @@ export default function App() {
         {recentPaths.map((path) => <button type="button" key={path} disabled={sourceBusy}
           title={path} onClick={() => void openRemote(path)}>{path.split("/").at(-1)}<span>{parentDirectory(path)}</span></button>)}
       </section>}
+      {utilitiesDialog}
       {settingsDialog}
       </div>
     );
@@ -1315,6 +1321,7 @@ export default function App() {
 
       <main className="workspace">
         <header className="workspace-heading">
+          <button className="workspace-addons" type="button" onClick={() => setUtilitiesOpen(true)}>Add-ons…</button>
           <h1>{noNavigationUnits ? emptyUnitTitle : unavailableUnit ? `Cluster ${viewState.clusterId} / N/A in this dataset` : `Unit ${String(localIndex).padStart(3, "0")} / cluster ${viewState.clusterId}`}</h1>
           <p>
             {noNavigationUnits
@@ -1402,6 +1409,7 @@ export default function App() {
         </div>
       </main>
 
+      {utilitiesDialog}
       {settingsDialog}
       {sourceOpen && (
         <SourceChooser
