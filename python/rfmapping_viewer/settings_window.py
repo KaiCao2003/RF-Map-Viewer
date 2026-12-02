@@ -32,7 +32,7 @@ from rfmapping_viewer.settings import (
     is_hex_color,
     normalize_hd_bin_count,
 )
-from rfmapping_viewer.tk_support import scroll_canvas_precise, tk, ttk
+from rfmapping_viewer.tk_support import scroll_canvas_precise, scrollable_form, tk, ttk
 
 from typing import TYPE_CHECKING
 
@@ -239,10 +239,7 @@ class SettingsWindow(tk.Toplevel):
         scrollbar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
         canvas.configure(yscrollcommand=scrollbar.set)
-        tab = ttk.Frame(canvas, padding=(22, 18), style=f"{self._surface}.TFrame")
-        item = canvas.create_window(0, 0, window=tab, anchor="nw")
-        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
-        tab.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+        tab = scrollable_form(canvas, f"{self._surface}.TFrame", padding=(22, 18))
         # Keep forms anchored to the leading edge instead of centering their
         # controls in the available Settings width.
         tab.columnconfigure(0, minsize=210)

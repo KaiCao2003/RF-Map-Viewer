@@ -136,7 +136,7 @@ def test_settings_wheel_scrolls_over_form_controls_before_their_classes_and_clea
     settings.notebook.select(settings._tab_widget_by_name["RF Map"])
     settings.update()
     canvas = settings._tab_canvases[str(settings.notebook.select())]
-    form = canvas.winfo_children()[0]
+    form = settings.rf_zero_bin_threshold_entry.master
     widgets = [canvas, form]
     for kind in (ttk.Label, ttk.Entry, ttk.Combobox, ttk.Spinbox):
         widgets.append(next(widget for widget in form.winfo_children() if isinstance(widget, kind)))
@@ -168,7 +168,7 @@ def test_settings_precise_touchpad_scroll_uses_only_vertical_pixel_delta(app):
     settings.notebook.select(settings._tab_widget_by_name["RF Map"])
     settings.update()
     canvas = settings._tab_canvases[str(settings.notebook.select())]
-    form = canvas.winfo_children()[0]
+    form = settings.rf_zero_bin_threshold_entry.master
     combo = next(widget for widget in form.winfo_children() if isinstance(widget, ttk.Combobox))
     value = combo.get()
     canvas.yview_moveto(0)
@@ -193,7 +193,7 @@ def test_settings_precise_scroll_moves_actual_canvas_by_scaled_pixels(app):
     settings.notebook.select(settings._tab_widget_by_name["RF Map"])
     settings.update()
     canvas = settings._tab_canvases[str(settings.notebook.select())]
-    form = canvas.winfo_children()[0]
+    form = settings.rf_zero_bin_threshold_entry.master
     combo = next(widget for widget in form.winfo_children() if isinstance(widget, ttk.Combobox))
     created = []
     # Exercise the real Canvas even on Tk 8.6, which has no native precise

@@ -29,6 +29,23 @@ class _NSSize(ctypes.Structure):
     _fields_ = (("width", ctypes.c_double), ("height", ctypes.c_double))
 
 
+def scrollable_form(canvas: tk.Canvas, style: str, padding=0):
+    """Fill the viewport with the form surface and let longer contents scroll."""
+    surface = ttk.Frame(canvas, style=style)
+    surface.columnconfigure(0, weight=1)
+    form = ttk.Frame(surface, style=style, padding=padding)
+    form.grid(row=0, column=0, sticky="nsew")
+    item = canvas.create_window(0, 0, anchor="nw", window=surface)
+
+    def size_viewport(event):
+        surface.rowconfigure(0, minsize=event.height)
+        canvas.itemconfigure(item, width=event.width)
+
+    canvas.bind("<Configure>", size_viewport)
+    surface.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox(item)))
+    return form
+
+
 def scroll_canvas_precise(canvas: tk.Canvas, delta: int) -> None:
     """Move a Canvas vertically by Tk 9's scaled trackpad pixel delta."""
 

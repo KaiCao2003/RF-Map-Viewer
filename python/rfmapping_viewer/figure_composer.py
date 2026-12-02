@@ -1137,20 +1137,21 @@ class FigureExportWindow(tk.Toplevel):
 
         toolbar = ttk.Frame(center, style=panel_style)
         toolbar.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        toolbar.columnconfigure(0, weight=1)
         self.available_kinds = [definition.kind for definition in PLOT_KIND_REGISTRY.values()]
         self.view_combo = ttk.Combobox(toolbar, state="readonly", width=24,
             values=tuple(PLOT_KIND_REGISTRY[kind.value].label for kind in self.available_kinds))
         self.view_combo.current(0)
-        self.view_combo.pack(side="left")
-        ttk.Button(toolbar, text="Add", width=5, command=self._add_plot).pack(
-            side="left", padx=(6, 12))
+        self.view_combo.grid(row=0, column=0, sticky="ew")
+        ttk.Button(toolbar, text="Add", width=5, command=self._add_plot).grid(
+            row=0, column=1, padx=(6, 12))
         self.remove_plot_button = ttk.Button(toolbar, text="Remove", width=7,
                                               command=self._remove_plot)
-        self.remove_plot_button.pack(side="left")
+        self.remove_plot_button.grid(row=0, column=2)
         self.frame_size_var = tk.StringVar(self, value="Full")
         self.frame_size_combo = ttk.Combobox(toolbar, state="readonly", values=tuple(FRAME_PRESETS),
                                              textvariable=self.frame_size_var, width=9)
-        self.frame_size_combo.pack(side="left", padx=(6, 0))
+        self.frame_size_combo.grid(row=0, column=3, padx=(6, 0))
         self.frame_size_combo.bind("<<ComboboxSelected>>", lambda _event: self._resize_selected_plot())
         layout_button = ttk.Menubutton(toolbar, text="Layout", width=7)
         self.layout_menu = tk.Menu(layout_button, tearoff=False)
@@ -1159,8 +1160,8 @@ class FigureExportWindow(tk.Toplevel):
         self.layout_menu.add_command(label="Save Layout…", command=self._save_layout,
                                      accelerator=f"{modifier}-s")
         layout_button.configure(menu=self.layout_menu)
-        layout_button.pack(side="right", padx=(6, 0))
-        ttk.Button(toolbar, text="Arrange", command=self._auto_arrange).pack(side="right")
+        layout_button.grid(row=0, column=5, padx=(6, 0))
+        ttk.Button(toolbar, text="Arrange", command=self._auto_arrange).grid(row=0, column=4)
 
         # A Label repaint can cover its child canvas on Windows. Keep the
         # preview and its status text on the canvas, inside a plain container.

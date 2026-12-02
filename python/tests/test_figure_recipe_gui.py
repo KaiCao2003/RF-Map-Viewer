@@ -58,8 +58,14 @@ def test_auxiliary_window_symbols_and_primary_keyboard_actions(viewer):
     widths = [int(window.tk.call("image", "width", name)) for name in images]
     assert widths == [13, 13]
     assert int(window.tk.call("image", "height", images[1])) < widths[1]
+    width, height = window.minsize()
+    window.geometry(f"{width}x{height}")
     window.focus_force()
     window.update()
+    commands = [widget for widget in window.view_combo.master.winfo_children()
+                if widget.winfo_class() in ("TButton", "TMenubutton")]
+    assert {str(widget.cget("text")) for widget in commands} == {"Add", "Remove", "Arrange", "Layout"}
+    assert all(widget.winfo_width() >= widget.winfo_reqwidth() for widget in commands)
     window.event_generate("<Command-Return>")
     window.update()
     assert calls == [True]

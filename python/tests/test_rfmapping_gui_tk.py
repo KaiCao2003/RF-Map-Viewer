@@ -457,7 +457,7 @@ class TkViewerTests(unittest.TestCase):
         canvas.event_generate("<MouseWheel>", delta=-120)
         settings.update()
         self.assertGreater(canvas.yview()[0], 0.0)
-        form = canvas.winfo_children()[0]
+        form = settings.rf_zero_bin_threshold_entry.master
         last_control = next(
             child for child in form.winfo_children()
             if isinstance(child, tk_support_module.ttk.Spinbox)
@@ -2994,10 +2994,13 @@ class TkViewerTests(unittest.TestCase):
             settings.notebook.select(tab)
             settings.update_idletasks()
             self.assertTrue(settings.nametowidget(tab).winfo_ismapped())
+            canvas = settings._tab_canvases[tab]
+            self.assertGreaterEqual(canvas.bbox("all")[3], canvas.winfo_height())
         self.app._show_inspector()
         inspector = self.app.inspector_window
         inspector.update_idletasks()
         self.assertTrue(inspector.winfo_ismapped())
+        self.assertGreaterEqual(inspector.result_cards_frame.winfo_height(), inspector._results_canvas.winfo_height())
         color = tk_support_module.ttk.Style(inspector).lookup("InspectorDetection.TLabel", "foreground")
         self.assertTrue(inspector.winfo_rgb(color))
 

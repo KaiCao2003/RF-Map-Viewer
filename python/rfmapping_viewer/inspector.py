@@ -5,7 +5,7 @@ import sys
 from rfmapping_viewer.keyboard import bind_action
 from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
 from rfmapping_viewer.rf_results_view import group_result_summaries
-from rfmapping_viewer.tk_support import scroll_canvas_precise, tk, ttk
+from rfmapping_viewer.tk_support import scroll_canvas_precise, scrollable_form, tk, ttk
 
 
 class RFInspector(tk.Toplevel):
@@ -68,11 +68,8 @@ class RFInspector(tk.Toplevel):
         summary_scroll = ttk.Scrollbar(summary, orient="vertical", command=self._results_canvas.yview)
         summary_scroll.grid(row=0, column=1, sticky="ns")
         self._results_canvas.configure(yscrollcommand=summary_scroll.set)
-        self.result_cards_frame = ttk.Frame(self._results_canvas, style=self._surface)
+        self.result_cards_frame = scrollable_form(self._results_canvas, self._surface)
         self.result_cards_frame.columnconfigure(0, weight=1)
-        cards_window = self._results_canvas.create_window(0, 0, anchor="nw", window=self.result_cards_frame)
-        self._results_canvas.bind("<Configure>", lambda event: self._results_canvas.itemconfigure(cards_window, width=event.width))
-        self.result_cards_frame.bind("<Configure>", lambda _event: self._results_canvas.configure(scrollregion=self._results_canvas.bbox("all")))
         self._bind_result_scroll(self._results_canvas)
         self._bind_result_scroll(self.result_cards_frame)
         self.statistics_note = ttk.Label(
