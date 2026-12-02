@@ -17,12 +17,13 @@ through versioned file contracts, principally the RF formats described in
 
 ## Component versions
 
-Python 1.11.22 runs on macOS Apple Silicon (build 111022). The Windows x64
+Python 1.11.23 runs on macOS Apple Silicon (build 111023). The Windows x64
 release is Python 1.11.21 (build 11122). Swift 1.11.2 runs natively on macOS. Both
 desktop viewers can check GitHub for application updates. Open **Utilities →
 Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
-and generating probe and waveform companions. Python 1.11.22 also supports
-**File Labels** for labeling RF files and displaying probe and shank IDs. Web 1.10.4
+and generating probe and waveform companions. In Python 1.11.23, install
+**Window Sync** to synchronize selected documents in independent groups, or
+**File Labels** to label RF files and display probe and shank IDs. Web 1.10.4
 offers cross-correlograms, ROI annotation, and companion generation through **Add-ons…**. See [component versioning](release/README.md).
 
 ## Downloads
@@ -30,7 +31,7 @@ offers cross-correlograms, ROI annotation, and companion generation through **Ad
 GitHub Actions builds the stable packages published on the
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases):
 
-- [Python 1.11.22 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.22/RF_Map_Viewer-python-1.11.22-full-macos-arm64.zip)
+- [Python 1.11.23 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.23/RF_Map_Viewer-python-1.11.23-full-macos-arm64.zip)
 - Python 1.11.21 for Windows x64 · [Installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-setup.exe) · [Portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-portable.zip)
 - [Swift 1.11.2 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.11.2)
 - [Web 1.10.4 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.4)
@@ -71,8 +72,9 @@ omit the descriptive `spikeCountDefinition`, `occupancyTimeDefinition`, and
 the raw-count contract. Required response-unit and normalization markers,
 integer counts, and occupancy data remain validated.
 
-All three support independent A − B RF windows with saved timing defaults,
-paired-window synchronization, and matching displayed-data and figure exports.
+All three support independent A − B RF windows with saved timing defaults
+and matching displayed-data and figure exports. On Python for macOS, the
+Window Sync add-on can share these view settings between selected documents.
 Negative differences display as gray NaN; zero stays zero. RF windows continue
 to affect only the RF map, retaining the full Timeline and Delay / RGB axes.
 The Delay / RGB maps find the first equal peak after spatial smoothing and

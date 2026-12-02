@@ -28,3 +28,22 @@ def install_test_tools(profile, *keys):
     for key in keys:
         store.install(*release_package(key))
     return store
+
+
+def install_window_sync(viewer):
+    application = viewer._app_root._rfm_application
+    if "window_sync" not in application.addons.installed():
+        application.addons.install(*release_package("window_sync"))
+        application.addons_changed()
+
+
+def select_sync_partners(viewer, partners):
+    install_window_sync(viewer)
+    picker = viewer.nametowidget(viewer.addon_toolbar_buttons["window_sync"].invoke())
+    selected = {partner.workspace_document for partner in partners}
+    rows = [row for row, document in picker.documents.items() if document in selected]
+    assert len(rows) == len(partners)
+    picker.tree.selection_set(rows)
+    picker.tree.event_generate("<<TreeviewSelect>>")
+    picker.apply_button.invoke()
+    assert not picker.winfo_exists()

@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.11.22`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.11.23`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -278,12 +278,15 @@ remains usable. Attach the matching file or continue without that view.
 
 ### Compare viewer windows
 
-Open **Sync…** in a document and select the other files to compare. Use
+In **Utilities → Add-ons…**, choose **Get** beside **Window Sync**. Open
+**Sync…** in a document and select the other files to compare. Use
 **Command-click** on macOS or **Ctrl-click** to select multiple rows, then
 choose **Sync selected**. The active document supplies the initial view.
 **Sync group N…** reopens the selection and offers **Leave group**. Open
 **Sync…** from an ungrouped document to make another independent group.
-Documents opened later start ungrouped. File labels also appear in the sync picker and the document tab menu when available.
+Documents opened later start ungrouped. Removing Window Sync from Add-ons
+ends the current groups immediately. File labels also appear in the sync
+picker and the document tab menu when available.
 
 Within each sync group, documents share unit navigation, spatial cell, time
 selection, RF windows, and display controls. A missing or filtered cluster is
@@ -790,7 +793,7 @@ Opening the app without a path shows the native file chooser. Release packages
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.11.22` / `111022`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.11.23` / `111023`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh

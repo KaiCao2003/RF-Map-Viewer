@@ -13,7 +13,7 @@ from rfmapping_viewer.adn_selection import load_adn_units, save_adn_units
 from rfmapping_viewer.figure_composer import FigureViewerSnapshot, _figure_snapshot_metadata
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.settings import ViewerSettings
-from addon_test_support import install_test_tools
+from addon_test_support import install_test_tools, select_sync_partners
 from gui_test_support import current_rf_payload, tk_test_root
 
 
@@ -191,8 +191,7 @@ def test_paired_selection_cannot_clear_only_adn_filter(make_viewer):
     viewer = make_viewer()
     paired = make_viewer(master=viewer._app_root)
     select_adn(viewer, [7])
-    viewer._set_sync_partners([paired])
-    assert viewer._pair_group is paired._pair_group
+    select_sync_partners(viewer, [paired])
     assert not paired.only_adn_var.get()
     assert 8 in paired._unit_navigation_ids()
 

@@ -84,7 +84,7 @@ def test_open_group_recolor_switch_and_close(viewer, tmp_path):
     colors.invoke("Purple")
     assert space.pages == [first, third, second]
     assert space.membership == {first: group, third: group} and group.color == "Purple"
-    assert all(doc._pair_group is None for doc in space.pages)
+    assert all("window_sync" not in doc.addon_toolbar_buttons for doc in space.pages)
     assert space._tab_label(first, full=True) == f"Baseline · {first.data.path}"
 
     key(third.notebook, "<Control-KeyPress-9>")

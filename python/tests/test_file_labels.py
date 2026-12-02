@@ -9,7 +9,7 @@ from zipfile import ZipFile
 import numpy as np
 import pytest
 
-from addon_test_support import install_test_tools
+from addon_test_support import install_test_tools, install_window_sync
 from gui_test_support import base_payload, tk_test_root
 from rfmapping_viewer.addon_api import AddonDocument
 from rfmapping_viewer.addon_document import document_snapshot
@@ -241,8 +241,8 @@ def test_open_viewers_refresh_on_install_edit_and_uninstall(tmp_path):
             assert window.file_labels_label.cget("text") == "Probe B  ·  Review  ·  Replicate"
             assert window.file_labels_label.winfo_manager() == "grid"
             window.data.source_identity.verify_path()
-        viewer._choose_sync_partners()
-        picker = next(child for child in viewer.winfo_children() if isinstance(child, gui.SyncGroupPicker))
+        install_window_sync(viewer)
+        picker = viewer.nametowidget(viewer.addon_toolbar_buttons["window_sync"].invoke())
         row = picker.tree.get_children()[0]
         assert picker.tree.set(row, "labels") == "Probe B · Review · Replicate"
         picker.destroy()

@@ -23,8 +23,8 @@ REPO = "KaiCao2003/RF-Map-Viewer"
 API = f"https://api.github.com/repos/{REPO}"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-ADDON_API_VERSION = 2
-CONTRIBUTION_HOOKS = {"command": "open_tool", "file_labels": "file_labels"}
+ADDON_API_VERSION = 3
+CONTRIBUTION_HOOKS = {"command": "open_tool", "file_labels": "file_labels", "workspace": "activate_workspace"}
 
 
 @dataclass(frozen=True)
@@ -68,6 +68,8 @@ class Addon:
     def compatible(self) -> bool:
         if self.api_version == 0:
             return self.contributes == ("command",)
+        if "workspace" in self.contributes and self.api_version < 3:
+            return False
         return self.api_version <= ADDON_API_VERSION and all(name in CONTRIBUTION_HOOKS for name in self.contributes)
 
     @property

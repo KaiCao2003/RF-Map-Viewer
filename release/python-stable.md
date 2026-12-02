@@ -1,3 +1,10 @@
+## Python 1.11.23
+
+Full edition for macOS Apple Silicon, build **111023**.
+
+- To sync selected recordings after upgrading, open **Utilities → Add-ons…** and get **Window Sync**. Open **Sync…** in a document and Command-click the other recordings to group. Each group follows its own unit and view settings across windows and tabs.
+- Removing Window Sync ends its groups immediately. You can reinstall or update the add-on from the online catalog.
+
 ## Python 1.11.22
 
 Full edition for macOS Apple Silicon, build **111022**.

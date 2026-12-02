@@ -22,7 +22,7 @@ import rfmapping_viewer.rf_model as rf_model_module
 import rfmapping_viewer.settings as settings_module
 import rfmapping_viewer.settings_window as settings_window_module
 import rfmapping_viewer.tk_support as tk_support_module
-from addon_test_support import install_test_tools
+from addon_test_support import install_test_tools, install_window_sync, select_sync_partners
 from gui_test_support import base_payload, current_rf_payload, tk_test_root, write_payload
 
 
@@ -736,7 +736,7 @@ class TkViewerTests(unittest.TestCase):
         second = self.app._open_json_window(self.app.data.path)
         self.assertIsNotNone(second)
         self.addCleanup(second.destroy)
-        self.app._set_sync_partners([second])
+        select_sync_partners(self.app, [second])
         self.app._toggle_rf_subtraction()
         self.app.range_start_ms_var.set("8")
         self.app.range_end_ms_var.set("16")
@@ -1013,7 +1013,7 @@ class TkViewerTests(unittest.TestCase):
             mock.patch.object(other.data, "zero_spike_spatial_bin_count", side_effect=lambda index, *_: index),
         ):
             self.app._set_selected_unit_id(8)
-            self.app._set_sync_partners([other])
+            select_sync_partners(self.app, [other])
             self.app._update_all()
             self.assertEqual(other._selected_unit_id_value(), 8)
             cached.add(1)
@@ -1021,7 +1021,6 @@ class TkViewerTests(unittest.TestCase):
             self.app._poll_unit_cache()
             self.assertEqual(self.app._selected_unit_id_value(), 7)
             self.assertEqual(other._selected_unit_id_value(), 7)
-            self.assertEqual(self.app._pair_group.state.unit_id, 7)
             self.assertEqual(other._unit_combo_unit_ids, [7])
 
     def test_all_filtered_is_nonfatal_and_blocks_empty_figure_composer(self) -> None:
@@ -1674,8 +1673,8 @@ class TkViewerTests(unittest.TestCase):
         peers = [self.app._open_json_window(self.app.data.path) for _ in range(3)]
         for peer in peers:
             self.addCleanup(peer.destroy)
-        self.app.pair_windows_button.invoke()
-        picker = next(child for child in self.app.winfo_children() if isinstance(child, gui.SyncGroupPicker))
+        install_window_sync(self.app)
+        picker = self.app.nametowidget(self.app.addon_toolbar_buttons["window_sync"].invoke())
         self.addCleanup(picker.destroy)
         picker.update()
         items = picker.tree.get_children()
@@ -1688,10 +1687,36 @@ class TkViewerTests(unittest.TestCase):
         picker.update()
         self.assertEqual(picker.tree.selection(), (items[0], items[2]))
         picker.apply_button.invoke()
-        self.assertIsNotNone(self.app._pair_group)
-        self.assertIs(self.app._pair_group, peers[0]._pair_group)
-        self.assertIs(self.app._pair_group, peers[2]._pair_group)
-        self.assertIsNone(peers[1]._pair_group)
+        self.app._step_unit(1)
+        self.assertEqual([doc._selected_unit_id for doc in peers], [8, 7, 8])
+
+    def test_window_sync_install_two_groups_uninstall_and_reinstall(self):
+        docs = [self.app] + [self.app._open_json_window(self.app.data.path) for _ in range(4)]
+        for peer in docs[1:]:
+            self.addCleanup(peer.destroy)
+        self.assertTrue(all("window_sync" not in doc.addon_toolbar_buttons for doc in docs))
+        docs[0]._step_unit(1)
+        self.assertEqual([doc._selected_unit_id for doc in docs], [8, 7, 7, 7, 7])
+
+        select_sync_partners(docs[0], [docs[2]])
+        select_sync_partners(docs[1], [docs[3]])
+        docs[1]._step_unit(1)
+        docs[0]._step_unit(-1)
+        self.assertEqual([doc._selected_unit_id for doc in docs], [7, 8, 7, 8, 7])
+        app = self.app._app_root._rfm_application
+        picker = docs[1].nametowidget(docs[1].addon_toolbar_buttons["window_sync"].invoke())
+        app.addons.remove(app.addons.installed()["window_sync"])
+        app.addons_changed()
+        self.assertFalse(picker.winfo_exists())
+        self.assertTrue(all("window_sync" not in doc.addon_toolbar_buttons for doc in docs))
+        docs[1]._step_unit(-1)
+        self.assertEqual([doc._selected_unit_id for doc in docs], [7, 7, 7, 8, 7])
+
+        install_window_sync(docs[0])
+        self.assertEqual([doc.addon_toolbar_buttons["window_sync"].cget("text") for doc in docs],
+                         ["Sync…"] * 5)
+        docs[0]._step_unit(1)
+        self.assertEqual([doc._selected_unit_id for doc in docs], [8, 7, 7, 8, 7])
 
     def test_documents_show_their_sync_group(self) -> None:
         second = self.app._open_json_window(self.app.data.path)
@@ -1699,10 +1724,10 @@ class TkViewerTests(unittest.TestCase):
         assert second is not None
         self.addCleanup(second.destroy)
 
-        self.app._set_sync_partners([second])
-        self.assertEqual(self.app.pair_windows_button.cget("text"), "Sync group 1…")
-        self.assertEqual(second.pair_windows_button.cget("text"), "Sync group 1…")
-        self.assertEqual(second.pair_status_label.cget("text"), "")
+        select_sync_partners(self.app, [second])
+        self.assertEqual(self.app.addon_toolbar_buttons["window_sync"].cget("text"), "Sync group 1…")
+        self.assertEqual(second.addon_toolbar_buttons["window_sync"].cget("text"), "Sync group 1…")
+        self.assertEqual(second.addon_status_label.cget("text"), "")
 
     def test_paired_filter_settings_reconcile_one_shared_visible_unit(self) -> None:
         payload = current_rf_payload({
@@ -1728,7 +1753,7 @@ class TkViewerTests(unittest.TestCase):
         assert second is not None
         self.addCleanup(second.destroy)
 
-        self.app._set_sync_partners([second])
+        select_sync_partners(self.app, [second])
         self.app._set_selected_unit_id(8)
         self.app._publish_pairing_state_if_changed()
         self.assertEqual(second._selected_unit_id_value(), 8)
@@ -1750,7 +1775,6 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(second._unit_navigation_ids(), [7])
         self.assertEqual(self.app._selected_unit_id_value(), 7)
         self.assertEqual(second._selected_unit_id_value(), 7)
-        self.assertEqual(self.app._pair_group.state.unit_id, 7)
 
     def test_pairing_status_warns_when_unit_lists_differ(self) -> None:
         payload = json.loads(self.app.data.path.read_text(encoding="utf-8"))
@@ -1763,9 +1787,9 @@ class TkViewerTests(unittest.TestCase):
         assert second is not None
         self.addCleanup(second.destroy)
 
-        self.app._set_sync_partners([second])
-        self.assertIn("Unit lists differ", self.app.pair_status_label.cget("text"))
-        self.assertIn("Unit lists differ", second.pair_status_label.cget("text"))
+        select_sync_partners(self.app, [second])
+        self.assertIn("Unit lists differ", self.app.addon_status_label.cget("text"))
+        self.assertIn("Unit lists differ", second.addon_status_label.cget("text"))
 
     def test_pairing_navigates_union_and_shows_na_for_missing_units(self) -> None:
         def write_units(name: str, unit_ids: list[int]) -> Path:
@@ -1803,7 +1827,7 @@ class TkViewerTests(unittest.TestCase):
         self.addCleanup(sync_one.destroy)
         self.addCleanup(sync_two.destroy)
 
-        self.app._set_sync_partners([sync_one, sync_two])
+        select_sync_partners(self.app, [sync_one, sync_two])
         self.assertEqual(self.app._unit_combo_unit_ids, [1, 2, 3, 5, 6, 7])
 
         self.app._step_unit(1)
@@ -3029,6 +3053,7 @@ class TkViewerTests(unittest.TestCase):
     def test_aqua_document_commands_remain_available_with_sidebar_folded(self) -> None:
         if not self.app._mac_workspace:
             self.skipTest("Requires the native macOS document toolbar")
+        install_window_sync(self.app)
         toolbar = self.app.unit_combo.master
         self.assertIs(toolbar.master, self.app)
         self.assertEqual(int(toolbar.grid_info()["columnspan"]), 2)
@@ -3048,7 +3073,7 @@ class TkViewerTests(unittest.TestCase):
             self.app._sync_probe_collapsed_state()
             self.app.update_idletasks()
             for control in (
-                self.app.probe_fold_button, self.app.unit_combo, self.app.pair_windows_button,
+                self.app.probe_fold_button, self.app.unit_combo, self.app.addon_toolbar_buttons["window_sync"],
                 self.app.open_toolbar_button, self.app.export_toolbar_button,
             ):
                 self.assertTrue(control.winfo_ismapped(), control)
@@ -3707,7 +3732,7 @@ class TkViewerTests(unittest.TestCase):
         self.assertIsNotNone(paired)
         assert paired is not None
         self.addCleanup(paired.destroy)
-        self.app._set_sync_partners([paired])
+        select_sync_partners(self.app, [paired])
         self.app._app_root._rfm_active_viewer = self.app
         self.app._show_settings()
         settings = self.app._app_root._rfm_settings_window

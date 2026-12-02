@@ -160,11 +160,13 @@ def test_published_index_discovers_extensions_and_preserves_legacy_packages(tmp_
         release_tag, items = addons.catalog()
     assert release_tag == tag
     assert items["file_labels"].contributes == ("command", "file_labels")
+    assert items["window_sync"].contributes == ("command", "workspace")
+    assert items["window_sync"].compatible
     assert items["file_labels"].compatible
     assert all(items[key].sha256 == item.sha256 for key, item in legacy_items.items())
 
 
-@pytest.mark.parametrize("override", [{"api_version": 3}, {"contributes": ["future_hook"]}])
+@pytest.mark.parametrize("override", [{"api_version": addons.ADDON_API_VERSION + 1}, {"contributes": ["future_hook"]}])
 def test_future_addon_is_visible_but_cannot_be_installed(tmp_path, override):
     base, content = release_package("ccg")
     item = addons.Addon.parse(vars(base) | override)
