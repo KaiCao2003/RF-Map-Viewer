@@ -9697,7 +9697,7 @@ def run_macos_addons_view_self_test(items: dict) -> None:
             item = next(iter(items.values()))
             view.buttons[item.id, "get"].performClick_(None)
             root.update()
-            if selected != [item]:
+            if selected != [item.id]:
                 raise RuntimeError("The packaged native Get button did not dispatch its add-on.")
         finally:
             view.detach()
