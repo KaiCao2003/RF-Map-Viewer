@@ -110,7 +110,17 @@ def check_native_waveform(app) -> None:
             app.show_waveform_var.set(True)
             app._select_tab_key("rf")
             app._draw_waveform()
-            settle(app)
+            # The fixture reveals the sidebar and narrows the RF canvas. Wait for
+            # the deferred redraw to use that size before taking the reference.
+            deadline = time.monotonic() + 3
+            canvas = app.canvases["rf"]
+            while time.monotonic() < deadline:
+                settle(app)
+                layout = app._canvas_layouts.get("rf", {})
+                if app._redraw_after is None and layout.get("cx") == canvas.winfo_width() / 2:
+                    break
+            else:
+                raise AssertionError("RF plot did not center after the waveform sidebar opened")
             checkpoint("before-double-click")
             assert app.waveform_canvas.winfo_ismapped(), "Compact waveform is not visible"
             assert len(app.waveform_canvas.find_all()) > 20, "Fixture did not draw waveform data"

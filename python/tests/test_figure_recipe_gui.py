@@ -62,8 +62,12 @@ def test_layout_dialog_round_trip_recreates_sum_and_timeline(
     detailed_raw = original._export_pages()
     detailed_pages, *_ = original._freeze_context((17, 42), detailed_raw)
     assert all(page.include_details for page in detailed_pages)
-    original.figure_style_combo.set("Slides / poster")
-    original.figure_style_combo.event_generate("<<ComboboxSelected>>")
+    # Aqua delivers selection events only after the transient window is mapped.
+    original.update()
+    assert original.figure_style_combo.winfo_ismapped()
+    original.figure_style_combo.current(1)
+    original.figure_style_combo.event_generate("<<ComboboxSelected>>", when="tail")
+    original.update()
     clean_pages, *_ = original._freeze_context((17, 42), original._export_pages())
     assert all(not page.include_details for page in clean_pages)
     expected_snapshot = original.snapshot

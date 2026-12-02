@@ -2007,6 +2007,9 @@ class RFMViewer(tk.Toplevel):
             self.sidebar_frame.rowconfigure(self._probe_section_row, weight=0)
         self._sync_auxiliary_sections()
         self._sync_probe_collapsed_state(schedule_redraw=False)
+        if self._viewer_ready:
+            # The new sidebar width takes effect after Tk's geometry pass.
+            self._schedule_redraw()
 
     def _sync_probe_collapsed_state(self, *, schedule_redraw: bool = True) -> None:
         if not hasattr(self, "probe_canvas"):
