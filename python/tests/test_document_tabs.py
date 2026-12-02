@@ -179,10 +179,19 @@ def test_workspace_chrome_routes_shortcuts_and_settings_to_selected_tab(viewer, 
     space.select(viewer)
     viewer._show_settings()
     settings = viewer._app_root._rfm_settings_window
-    key(space.bar, "<Control-w>")
-    assert space.active is second and settings.owner is second
-    key(space, "<Control-w>")
-    assert space.pages == [third] and settings.owner is third
+    settings.update()
+    aqua = space.tk.call("tk", "windowingsystem") == "aqua"
+    close = "<Command-w>" if aqua else "<Control-w>"
+    for chrome, remaining in ((space.bar, [second, third]), (space, [third])):
+        # Settings takes the native key window when it opens. Return keyboard
+        # focus to the document just as clicking its tab strip would.
+        if aqua:
+            from rfmapping_viewer.tk_support import macos_window
+
+            macos_window(space).makeKeyAndOrderFront_(None)
+        key(chrome, close)
+        assert space.pages == remaining
+        assert space.active is settings.owner is remaining[0]
 
 
 def test_chrome_strip_close_collapse_drag_and_explicit_new_tab(viewer, tmp_path):

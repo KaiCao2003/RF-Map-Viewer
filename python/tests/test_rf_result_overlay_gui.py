@@ -380,6 +380,30 @@ def test_overlay_shortcuts_toggle_one_layer_and_preserve_choices_when_hidden(app
     assert native_overlay(app)
 
 
+def test_document_and_settings_controls_use_their_own_tk_interpreter(app, tmp_path, monkeypatch):
+    # An embedded viewer can start while another Tk application owns the default interpreter.
+    monkeypatch.setattr(tk, "_default_root", app._app_root)
+    monkeypatch.setattr(gui, "viewer_settings_path", lambda: tmp_path / "other-settings.json")
+    monkeypatch.setattr(gui, "record_recent_document", lambda path: None)
+    monkeypatch.setattr(gui, "list_recent_documents", lambda: [])
+    other = gui.RFMViewer(RFMappingData(app.data.path))
+    try:
+        other._toggle_display_controls()
+        other.update()
+        other.rf_result_overlay_checks["inhibitory_1d"].invoke()
+        assert "inhibitory_1d" in other.settings.rf_result_overlay_layers
+        assert "inhibitory_1d" not in app.settings.rf_result_overlay_layers
+
+        other._show_settings()
+        dialog = other._app_root._rfm_settings_window
+        entry = dialog.rf_result_overlay_width_entry
+        entry.delete(0, "end")
+        entry.insert(0, "2.5")
+        assert dialog.rf_result_overlay_width_var.get() == "2.5"
+    finally:
+        other._quit_application()
+
+
 def test_overlay_last_selection_is_saved_without_other_window_settings(app):
     defaults = app._app_root._rfm_settings
     app.settings = replace(app.settings, rf_palette="Viridis")
