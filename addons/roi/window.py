@@ -18,9 +18,9 @@ from rfmapping_viewer.tk_support import draw_unit_tooltip, messagebox, scroll_ca
 
 
 try:
-    from .controls import bind_action, symbol_options
+    from .controls import bind_action, heading_font, symbol_options
 except ModuleNotFoundError:  # Source checkout; released ZIPs carry controls.py alongside this module.
-    from addons._shared.controls import bind_action, symbol_options
+    from addons._shared.controls import bind_action, heading_font, symbol_options
 
 
 _STYLE = json.loads(Path(__file__).with_name("roi.json").read_text(encoding="utf-8"))
@@ -125,7 +125,7 @@ class ROIAnnotationWindow(tk.Toplevel):
         inspector.rowconfigure(2, weight=1)
         class_filters = tk.Frame(inspector, background=self.chrome)
         class_filters.grid(row=0, column=0, sticky="ew")
-        tk.Label(class_filters, text="HD cell class", font="TkHeadingFont",
+        tk.Label(class_filters, text="HD cell class", font=heading_font(self),
                  background=self.chrome, foreground=self.ink).pack(anchor="w", pady=(0, 4))
         for hd_class, (label, color) in HD_CLASS_STYLES.items():
             row = tk.Frame(class_filters, background=self.chrome)
@@ -137,7 +137,7 @@ class ROIAnnotationWindow(tk.Toplevel):
                 command=self._on_class_filter_changed,
             ).pack(side="left")
         tk.Label(inspector, textvariable=self.selection_var, background=self.chrome, foreground=self.ink,
-                 justify="left", font="TkHeadingFont").grid(row=1, column=0, sticky="w", pady=(14, 6))
+                 justify="left", font=heading_font(self)).grid(row=1, column=0, sticky="w", pady=(14, 6))
         self.unit_list = tk.Text(
             inspector, width=23, height=12, wrap="word", state="disabled",
             background="systemTextBackgroundColor" if self.tk.call("tk", "windowingsystem") == "aqua" else "white",
@@ -329,11 +329,15 @@ class ROIAnnotationWindow(tk.Toplevel):
         self._update_selection()
         self._draw()
 
+    def _selection_count(self) -> str:
+        count = len(self.selected_ids)
+        return f"{count} {self.roi_name} unit{'s' if count != 1 else ''}"
+
     def _update_selection(self) -> None:
         visible_count = len(self._visible_unit_ids())
         total_count = len(self.probe_geometry.positioned_units)
         self.selection_var.set(
-            f"{len(self.selected_ids)} {self.roi_name} units · {self.probe_geometry.probe_name}\n"
+            f"{self._selection_count()} · {self.probe_geometry.probe_name}\n"
             f"Showing {visible_count} / {total_count} units"
         )
         self.unit_list.configure(state="normal")
@@ -394,7 +398,7 @@ class ROIAnnotationWindow(tk.Toplevel):
             return False
         self._saved_ids = self.selected_ids.copy()
         self.on_saved(self.selected_ids.copy())
-        self.status_var.set(f"Saved {len(self.selected_ids)} {self.roi_name} units · {self.output_path}")
+        self.status_var.set(f"Saved {self._selection_count()} · {self.output_path}")
         return True
 
     def _hover(self, event: tk.Event) -> None:

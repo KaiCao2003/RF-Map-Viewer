@@ -12,3 +12,10 @@ try:
     from .keyboard import bind_action
 except ModuleNotFoundError:  # The release builder puts the host's keyboard module inside each ZIP.
     from rfmapping_viewer.keyboard import bind_action
+
+
+def heading_font(window):
+    if window.tk.call("tk", "windowingsystem") == "aqua":
+        family = window.tk.call("font", "actual", "TkDefaultFont", "-family")
+        return family, -15, "bold"
+    return "TkHeadingFont"

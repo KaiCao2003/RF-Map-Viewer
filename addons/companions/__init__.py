@@ -9,9 +9,9 @@ from tkinter import filedialog, messagebox, ttk
 from .generate import generate
 
 try:
-    from .controls import bind_action, symbol_options
+    from .controls import bind_action, heading_font, symbol_options
 except ModuleNotFoundError:  # Source checkout; released ZIPs carry controls.py alongside this module.
-    from addons._shared.controls import bind_action, symbol_options
+    from addons._shared.controls import bind_action, heading_font, symbol_options
 
 
 def open_tool(application):
@@ -23,18 +23,21 @@ def open_tool(application):
     frame.pack(fill="both", expand=True)
     frame.columnconfigure(0, weight=1)
     inputs = {}
+    field_labels = []
 
     def section(row, title):
         if row:
             ttk.Separator(frame).grid(row=row - 1, column=0, sticky="ew", pady=12)
-        ttk.Label(frame, text=title, font="TkHeadingFont").grid(row=row, column=0, sticky="w", pady=(0, 4))
+        ttk.Label(frame, text=title, font=heading_font(window)).grid(row=row, column=0, sticky="w", pady=(0, 4))
         group = ttk.Frame(frame)
         group.grid(row=row + 1, column=0, sticky="ew")
         group.columnconfigure(1, weight=1)
         return group
 
     def field(group, row, label, key, initial="", chooser=None):
-        ttk.Label(group, text=label).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=3)
+        field_label = ttk.Label(group, text=label)
+        field_label.grid(row=row, column=0, sticky="w", padx=(0, 14), pady=3)
+        field_labels.append(field_label)
         value = inputs[key] = tk.StringVar(window, initial)
         ttk.Entry(group, textvariable=value, width=38).grid(row=row, column=1, sticky="ew")
         if chooser:
@@ -69,6 +72,9 @@ def open_tool(application):
     field(waveform, 1, "Channels including sync", "raw_channels")
     field(waveform, 2, "Sampling rate (Hz)", "sample_rate", "30000")
     field(waveform, 3, "AP gain (µV/count)", "gain")
+    label_width = max(label.winfo_reqwidth() for label in field_labels) + 14
+    for group in (files, waveform):
+        group.columnconfigure(0, minsize=label_width)
     ttk.Label(waveform, text="Use an aligned little-endian int16 recording. Each waveform spans "
               "0.5 ms before to 1.5 ms after its spike.", font="TkSmallCaptionFont", wraplength=490,
               justify="left").grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))

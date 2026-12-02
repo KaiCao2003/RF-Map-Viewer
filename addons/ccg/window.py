@@ -16,9 +16,9 @@ from rfmapping_viewer.tk_support import filedialog, messagebox, tk, ttk
 
 
 try:
-    from .controls import bind_action, symbol_options
+    from .controls import bind_action, heading_font, symbol_options
 except ModuleNotFoundError:  # Source checkout; released ZIPs carry controls.py alongside this module.
-    from addons._shared.controls import bind_action, symbol_options
+    from addons._shared.controls import bind_action, heading_font, symbol_options
 
 
 class CrossCorrelogramWindow(tk.Toplevel):
@@ -69,7 +69,7 @@ class CrossCorrelogramWindow(tk.Toplevel):
             style.configure(f"{name}.TFrame", background=background)
             style.configure(f"{name}.TLabel", background=background, foreground=ink, font="TkDefaultFont")
             style.configure(f"{name}.Muted.TLabel", background=background, foreground=secondary, font="TkSmallCaptionFont")
-            style.configure(f"{name}.Section.TLabel", background=background, foreground=ink, font="TkHeadingFont")
+            style.configure(f"{name}.Section.TLabel", background=background, foreground=ink, font=heading_font(self))
 
     def _build(self) -> None:
         self._configure_styles()
