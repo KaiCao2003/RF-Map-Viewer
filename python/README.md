@@ -35,8 +35,8 @@ input is never edited; exports are created only when you request them.
 ### Open an RF map
 
 1. Launch **RF Map Viewer**. If no document is supplied, a nonmodal welcome
-   window shows **Open RF Map…** and **Recent Documents**. The file chooser
-   opens only when requested. **Utilities → Add-ons…** is available here before opening a recording.
+   window shows **Open…** above the recent recording list. Use the arrow keys
+   to select a recording and Return to open it. **Utilities → Add-ons…** is available here before opening a recording.
 2. Choose a current RF mapping document (.rfmap or .json). You can also use
    **Open…** in the toolbar or **File → Open RF Map in New Window…** to open
    another recording while keeping the current window available.

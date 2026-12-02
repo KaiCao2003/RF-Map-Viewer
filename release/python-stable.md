@@ -2,10 +2,10 @@
 
 Full edition, macOS Apple Silicon build **111021** and Windows x64 build **11122**.
 
-- The macOS welcome window uses the original RF icon, Open, and the recent recording list.
+- The welcome window follows Xcode’s single-column layout, with the original RF icon and the recent recording list below Open.
 - Software Update on macOS uses native controls with a default Update Now action and explicit keyboard focus.
 - Settings, Inspector and Figure Studio share system text and controls. Save Settings with Command-S on Mac or Ctrl-S on Windows. Export from Figure Studio with Command-Return or Ctrl-Enter.
-- Add-on rows place install and update actions beside their descriptions. Utility releases supply their own system symbol and support independent updates.
+- Add-on rows place install and update actions beside their descriptions. Utility releases supply their own system symbol and support independent updates. Native buttons dispatch on the viewer’s event loop so refreshing the catalog keeps the window open.
 
 ## Python 1.11.20
 
