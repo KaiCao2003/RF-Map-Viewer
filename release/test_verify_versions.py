@@ -35,6 +35,7 @@ class ComponentVersionTests(unittest.TestCase):
         swift["marketing_version"] = previous_version
         swift["feature_generation_offset"] = -1
         swift["artifact"] = f"RF_Map_Viewer-{previous_version}-swift-macos-arm64.zip"
+        swift["checksum"] = f"SHA256SUMS-swift-{previous_version}.txt"
         swift["tag"] = f"swift-v{previous_version}"
         verify_manifest(candidate)
 
