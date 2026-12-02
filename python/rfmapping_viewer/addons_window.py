@@ -32,7 +32,7 @@ class AddonsWindow(tk.Toplevel):
 
         view_class = _native_view_class(self)
         if view_class:
-            self.geometry("580x270")
+            self.geometry("640x250")
             self.minsize(465, 175)
             self.update_idletasks()
             self.native_view = view_class(self, self._fetch, self._install, self._remove)
