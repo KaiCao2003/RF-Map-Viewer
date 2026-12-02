@@ -144,7 +144,7 @@ from rfmapping_viewer.settings import (
 )
 from rfmapping_viewer.settings_window import SettingsWindow
 from rfmapping_viewer.document_style import configure_document_style, document_icons
-from rfmapping_viewer.keyboard import bind_action
+from rfmapping_viewer.keyboard import bind_action, command_modifier_mask
 from rfmapping_viewer.updates import DesktopUpdates
 from rfmapping_viewer.tk_support import (
     TK_AVAILABLE,
@@ -2460,17 +2460,7 @@ class RFMViewer(tk.Toplevel):
         # Tk also matches a plain-key binding when extra modifiers are held.
         # Leave Command/Control/Alt chords to their own bindings.
         windowing_system = self.tk.call("tk", "windowingsystem")
-        if windowing_system == "aqua":
-            # Aqua: Control, Command (Mod1), Option (Mod2). Mod3/Mod4 are
-            # keypad/Fn flags carried by ordinary native arrow-key events.
-            command_modifiers = 0x0004 | 0x0008 | 0x0010 | 0x20000
-        elif windowing_system == "win32":
-            # Windows: Mod1 is NumLock and Mod3 is ScrollLock. Neither lock
-            # state nor the extended-key flag is a command modifier.
-            command_modifiers = 0x0004 | 0x0010 | 0x20000
-        else:
-            command_modifiers = 0x0004 | 0x0008 | 0x0040 | 0x0080 | 0x20000
-        if int(getattr(event, "state", 0) or 0) & command_modifiers:
+        if int(getattr(event, "state", 0) or 0) & command_modifier_mask(windowing_system):
             return None
         action(*args)
         return "break"

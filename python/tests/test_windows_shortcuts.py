@@ -60,3 +60,16 @@ def test_windows_shortcut_help_uses_ctrl_labels():
     for key in ("O", "E", "Shift+E", "W", "Shift+W", "Shift+."):
         assert f"Ctrl+{key}" in message
     assert "Command" not in message
+
+
+@pytest.mark.parametrize("system,chord,modified", [("win32", "<Control-w>", 0x5), ("aqua", "<Command-w>", 0x18)])
+def test_modified_close_reaches_close_all_binding(system, chord, modified):
+    from rfmapping_viewer.keyboard import bind_action
+
+    window = mock.Mock()
+    window.tk.call.return_value = system
+    close = mock.Mock()
+    bind_action(window, "w", close)
+    invoke = dict(call.args for call in window.bind.call_args_list)[chord]
+    assert invoke(SimpleNamespace(state=modified)) is None
+    close.assert_not_called()
