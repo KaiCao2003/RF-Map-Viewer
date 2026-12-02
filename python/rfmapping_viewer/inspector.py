@@ -32,7 +32,7 @@ class RFInspector(tk.Toplevel):
             style.configure("InspectorGroup.TLabel", background="systemWindowBackgroundColor",
                             foreground="systemLabelColor", font="TkHeadingFont", padding=(9, 5))
             style.configure("InspectorDetection.TLabel", background="systemTextBackgroundColor",
-                            foreground="systemGreenColor", font="TkDefaultFont")
+                            foreground="#17603c", font="TkDefaultFont")
         else:
             style.configure("InspectorGroup.TLabel", background="#eef0f3", foreground="#36383d",
                             font="TkHeadingFont", padding=(8, 3))

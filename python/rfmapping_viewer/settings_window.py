@@ -205,7 +205,7 @@ class SettingsWindow(tk.Toplevel):
         ttk.Label(
             footer,
             textvariable=self.error_var,
-            foreground="systemRedColor" if self._aqua else "#b42318",
+            foreground="#b42318",
             style="MacWindow.TLabel" if self._aqua else "TLabel",
             wraplength=280,
             justify="left",
@@ -255,7 +255,7 @@ class SettingsWindow(tk.Toplevel):
         ttk.Label(
             tab,
             textvariable=self._tab_error_vars[name],
-            foreground="systemRedColor" if self._aqua else "#b42318",
+            foreground="#b42318",
             wraplength=500,
             justify="left",
         ).grid(row=99, column=0, columnspan=2, sticky="w", pady=(16, 0))
