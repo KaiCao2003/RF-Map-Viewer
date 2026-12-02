@@ -348,9 +348,10 @@ page-based output directories with a manifest. SVG embeds a lossless PNG.
 
 ### Install utilities
 
-Open **Utilities → Add-ons…** from Welcome or an open document. The list
-checks the official GitHub release catalog. Choose a utility to install,
-update or uninstall. Installed tools also work offline.
+Open **Utilities → Add-ons…** from Welcome or an open document. The catalog
+loads from GitHub. On macOS, choose **Get** or **Update** beside a utility.
+Use its **More options → Remove…** menu to uninstall it. Installed tools also
+work offline.
 
 **Generate probe and waveforms** takes a Kilosort folder. Choose a probe,
 an output folder (normally the session's `data` directory) and one or both outputs.

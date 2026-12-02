@@ -16,7 +16,7 @@ class MacOSAddonsTests(unittest.TestCase):
         from rfmapping_viewer.macos_addons import NativeAddonsView
 
         self.owner = tk.Toplevel(tk_test_root())
-        self.owner.geometry("580x264")
+        self.owner.geometry("580x270")
         self.owner.request_close = Mock()
         self.owner.update()
         self.addCleanup(self.owner.destroy)
@@ -27,6 +27,30 @@ class MacOSAddonsTests(unittest.TestCase):
         self.old_roi = Addon("roi", self.roi.name, self.roi.description, "1.0.0", "roi-1.0.0.zip", "0" * 64)
         self.ccg = Addon("ccg", "Cross-correlogram", "Compare spike timing.", "1.0.1", "ccg-1.0.1.zip", "0" * 64)
         self.items = {"roi": self.roi, "ccg": self.ccg}
+
+    def test_all_three_get_buttons_are_visible_and_receive_pointer_hits(self):
+        import AppKit as A
+
+        generator = Addon("companions", "Generate probe and waveforms",
+                          "Create probe geometry and waveform companions from sorting outputs.",
+                          "1.0.0", "companions-1.0.0.zip", "0" * 64)
+        items = self.items | {generator.id: generator}
+        view = self.view
+        view.update(items, {}, False, "")
+        self.owner.update()
+        host = view.window.contentView()
+        clip = view.scroll.contentView()
+        for key in items:
+            with self.subTest(key=key):
+                row = view.rows[key]
+                row_rect = row.convertRect_toView_(row.bounds(), clip)
+                self.assertGreaterEqual(row_rect.origin.y, clip.bounds().origin.y - 1)
+                self.assertLessEqual(A.NSMaxY(row_rect), A.NSMaxY(clip.bounds()) + 1)
+                button = view.buttons[key, "get"]
+                point = (A.NSMidX(button.bounds()), A.NSMidY(button.bounds()))
+                hit = host.hitTest_(button.convertPoint_toView_(point, host.superview()))
+                self.assertTrue(hit == button or (hit is not None and hit.isDescendantOf_(button)),
+                                f"{key} button center hit {hit}")
 
     def test_native_controls_dispatch_preserve_identity_and_adapt_to_receipts(self):
         view = self.view

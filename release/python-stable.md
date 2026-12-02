@@ -5,7 +5,7 @@ macOS Apple Silicon, build **111020**.
 - The welcome window groups Open RF Map and recent recordings in a compact split view.
 - The document toolbar groups unit navigation, sidebar controls and file actions. Probe and waveform views share a source sidebar alongside the RF canvas.
 - The Inspector groups saved thresholds by dimension and time window, with detected bins beside each threshold.
-- The Add-ons window places install and update actions beside each utility and shows its description and version.
+- The macOS Add-ons window uses native AppKit controls. Choose Get or Update beside a utility, or use its More options menu to remove it.
 
 ## Python 1.11.19
 
