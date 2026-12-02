@@ -8,50 +8,78 @@ from tkinter import filedialog, messagebox, ttk
 
 from .generate import generate
 
+try:
+    from .controls import bind_action, symbol_options
+except ModuleNotFoundError:  # Source checkout; released ZIPs carry controls.py alongside this module.
+    from addons._shared.controls import bind_action, symbol_options
+
 
 def open_tool(application):
     window = tk.Toplevel(application.root)
     window.title("Generate probe and waveform files")
-    frame = ttk.Frame(window, padding=14)
+    aqua = window.tk.call("tk", "windowingsystem") == "aqua"
+    window.minsize(560, 450)
+    frame = ttk.Frame(window, padding=(20, 16))
     frame.pack(fill="both", expand=True)
-    frame.columnconfigure(1, weight=1)
+    frame.columnconfigure(0, weight=1)
     inputs = {}
 
-    def field(row, label, key, initial="", chooser=None):
-        ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 10), pady=3)
+    def section(row, title):
+        if row:
+            ttk.Separator(frame).grid(row=row - 1, column=0, sticky="ew", pady=12)
+        ttk.Label(frame, text=title, font="TkHeadingFont").grid(row=row, column=0, sticky="w", pady=(0, 4))
+        group = ttk.Frame(frame)
+        group.grid(row=row + 1, column=0, sticky="ew")
+        group.columnconfigure(1, weight=1)
+        return group
+
+    def field(group, row, label, key, initial="", chooser=None):
+        ttk.Label(group, text=label).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=3)
         value = inputs[key] = tk.StringVar(window, initial)
-        ttk.Entry(frame, textvariable=value, width=40).grid(row=row, column=1, sticky="ew")
+        ttk.Entry(group, textvariable=value, width=38).grid(row=row, column=1, sticky="ew")
         if chooser:
             def browse():
                 path = chooser(parent=window, title=label)
                 if path:
                     value.set(path)
-            ttk.Button(frame, text="Browse…", command=browse).grid(row=row, column=2, padx=(6, 0))
+            options = symbol_options(window, "folder")
+            ttk.Button(group, text="Browse…", command=browse, **options).grid(row=row, column=2, padx=(6, 0))
 
-    field(0, "Kilosort folder", "source", chooser=filedialog.askdirectory)
-    field(1, "Output folder (e.g. session/data)", "destination", chooser=filedialog.askdirectory)
+    files = section(0, "Recording")
+    field(files, 0, "Kilosort folder", "source", chooser=filedialog.askdirectory)
+    field(files, 1, "Output folder", "destination", chooser=filedialog.askdirectory)
     probe = tk.StringVar(window, "ProbeA")
-    ttk.Label(frame, text="Probe").grid(row=2, column=0, sticky="w")
-    ttk.Combobox(frame, textvariable=probe, values=("ProbeA", "ProbeB"), state="readonly",
+    ttk.Label(files, text="Probe").grid(row=2, column=0, sticky="w", pady=3)
+    ttk.Combobox(files, textvariable=probe, values=("ProbeA", "ProbeB"), state="readonly",
                  width=10).grid(row=2, column=1, sticky="w")
-    boxes = ttk.Frame(frame)
-    boxes.grid(row=3, columnspan=3, sticky="w", pady=6)
+
+    options = section(3, "Outputs")
+    boxes = ttk.Frame(options)
+    boxes.grid(row=0, column=0, columnspan=3, sticky="w")
     flags = {}
-    for label, key, default in (("Probe positions", "positions", True), ("Waveforms", "waveforms", True),
-                                ("Good units only", "good_only", True)):
-        flags[key] = tk.BooleanVar(window, default)
-        ttk.Checkbutton(boxes, text=label, variable=flags[key]).pack(side="left", padx=(0, 10))
+    for label, key in (("Probe positions", "positions"), ("Waveforms", "waveforms"), ("Good units only", "good_only")):
+        flags[key] = tk.BooleanVar(window, True)
+        ttk.Checkbutton(boxes, text=label, variable=flags[key]).pack(side="left", padx=(0, 12))
     flags["single_shank"] = tk.BooleanVar(window, False)
-    ttk.Checkbutton(frame, text="Single-shank probe (when channel_shanks.npy is absent)",
-                    variable=flags["single_shank"]).grid(row=4, columnspan=3, sticky="w")
-    ttk.Label(frame, text="Waveforms use 0.5 ms before and 1.5 ms after each spike in the aligned AP recording.",
-              wraplength=520).grid(row=5, columnspan=3, sticky="w", pady=(10, 4))
-    field(6, "Raw AP binary (int16, little-endian)", "raw_file", chooser=filedialog.askopenfilename)
-    field(7, "Raw channels per frame (include sync)", "raw_channels")
-    field(8, "Sampling rate (Hz)", "sample_rate", "30000")
-    field(9, "AP gain (µV per count)", "gain")
+    ttk.Checkbutton(options, text="Single-shank probe (when channel_shanks.npy is absent)",
+                    variable=flags["single_shank"]).grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 0))
+
+    waveform = section(6, "Waveform recording")
+    field(waveform, 0, "Raw AP binary", "raw_file", chooser=filedialog.askopenfilename)
+    field(waveform, 1, "Channels including sync", "raw_channels")
+    field(waveform, 2, "Sampling rate (Hz)", "sample_rate", "30000")
+    field(waveform, 3, "AP gain (µV/count)", "gain")
+    ttk.Label(waveform, text="Use an aligned little-endian int16 recording. Each waveform spans "
+              "0.5 ms before to 1.5 ms after its spike.", font="TkSmallCaptionFont", wraplength=490,
+              justify="left").grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+    ttk.Separator(frame).grid(row=8, column=0, sticky="ew", pady=(12, 8))
+    footer = ttk.Frame(frame)
+    footer.grid(row=9, column=0, sticky="ew")
+    footer.columnconfigure(0, weight=1)
     status = tk.StringVar(window, "")
-    ttk.Label(frame, textvariable=status, wraplength=520).grid(row=10, columnspan=3, sticky="w", pady=6)
+    feedback = ttk.Label(footer, textvariable=status, font="TkSmallCaptionFont", width=1, justify="left")
+    feedback.grid(row=0, column=0, sticky="ew", padx=(0, 10))
+    feedback.bind("<Configure>", lambda e: feedback.configure(wraplength=max(1, e.width)))
     progress = SimpleQueue()
     executor = ThreadPoolExecutor(max_workers=1)
     running = None
@@ -104,8 +132,10 @@ def open_tool(application):
         if can_close():
             window.destroy()
 
-    button = ttk.Button(frame, text="Generate", command=start)
-    button.grid(row=11, column=2, sticky="e")
+    button = ttk.Button(footer, text="Generate", command=start, default="active" if aqua else "normal")
+    button.grid(row=0, column=1, sticky="e")
+    bind_action(window, "Return", button.invoke)
+    bind_action(window, "w", close)
     window.can_close = can_close
     window.bind("<Destroy>", lambda event: executor.shutdown(wait=False) if event.widget is window else None, add="+")
     window.protocol("WM_DELETE_WINDOW", close)

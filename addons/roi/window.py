@@ -17,6 +17,12 @@ from rfmapping_viewer.companions import ProbeGeometry, ProbeUnitPosition
 from rfmapping_viewer.tk_support import draw_unit_tooltip, messagebox, scroll_canvas_precise, tk, ttk
 
 
+try:
+    from .controls import bind_action, symbol_options
+except ModuleNotFoundError:  # Source checkout; released ZIPs carry controls.py alongside this module.
+    from addons._shared.controls import bind_action, symbol_options
+
+
 _STYLE = json.loads(Path(__file__).with_name("roi.json").read_text(encoding="utf-8"))
 HD_CLASS_STYLES = {index: (f"Class {index}", color) for index, color in enumerate(_STYLE["classColors"])}
 HD_CLASS_STYLES[None] = ("Unknown", _STYLE["unknownColor"])
@@ -40,7 +46,11 @@ class ROIAnnotationWindow(tk.Toplevel):
         self.title(f"Annotate ROI · {self.roi_name} · {geometry.probe_name}")
         self.geometry("1000x800")
         self.minsize(740, 500)
-        self.configure(background="white")
+        aqua = self.tk.call("tk", "windowingsystem") == "aqua"
+        self.chrome = "systemWindowBackgroundColor" if aqua else ttk.Style(self).lookup("TFrame", "background")
+        self.ink = "systemLabelColor" if aqua else "#21242a"
+        self.secondary = "systemSecondaryLabelColor" if aqua else "#565d66"
+        self.configure(background=self.chrome)
         self.probe_geometry = geometry
         self.output_path = output_path
         self.on_saved = on_saved
@@ -65,26 +75,31 @@ class ROIAnnotationWindow(tk.Toplevel):
         }
         self.protocol("WM_DELETE_WINDOW", self.request_close)
         self._build()
+        bind_action(self, "s", self.save_button.invoke)
+        bind_action(self, "z", self.undo_button.invoke, preserve_editing=True)
+        bind_action(self, "w", self.request_close)
         self._update_selection()
 
     def _build(self) -> None:
         self.columnconfigure(0, weight=1)
         self.rowconfigure(1, weight=1)
-        toolbar = tk.Frame(self, background="white", padx=16, pady=12)
+        toolbar = tk.Frame(self, background=self.chrome, padx=14, pady=8)
         toolbar.grid(row=0, column=0, columnspan=2, sticky="ew")
-        tk.Label(
-            toolbar,
-            text="Draw a closed loop to add units to the ROI. Hover a dot for its position.",
-            background="white", foreground="#1d1d1f",
-        ).pack(side="left")
         if self.on_roi_changed is not None:
-            ttk.Button(toolbar, text="Choose ROI name…", command=self._change_roi).pack(side="left", padx=8)
-        ttk.Button(toolbar, text="−", width=3, command=lambda: self._set_zoom(self._zoom / 1.5)).pack(side="right")
-        tk.Label(toolbar, textvariable=self.zoom_var, background="white", foreground="#1d1d1f").pack(side="right", padx=8)
-        ttk.Button(toolbar, text="+", width=3, command=lambda: self._set_zoom(self._zoom * 1.5)).pack(side="right")
+            options = symbol_options(self, "pencil")
+            ttk.Button(toolbar, text="Choose ROI name…", command=self._change_roi, **options).pack(side="left")
+        zoom = tk.Frame(toolbar, background=self.chrome)
+        zoom.pack(side="right")
+        tk.Label(zoom, textvariable=self.zoom_var, background=self.chrome, foreground=self.secondary,
+                 font="TkSmallCaptionFont").pack(side="left", padx=(0, 6))
+        for label, symbol, factor in (("Zoom out", "minus.magnifyingglass", 1 / 1.5),
+                                      ("Zoom in", "plus.magnifyingglass", 1.5)):
+            options = symbol_options(self, symbol)
+            ttk.Button(zoom, text=label, command=lambda f=factor: self._set_zoom(self._zoom * f),
+                       **options).pack(side="left", padx=(3, 0))
 
         plot = tk.Frame(self, background="white")
-        plot.grid(row=1, column=0, sticky="nsew", padx=(12, 0))
+        plot.grid(row=1, column=0, sticky="nsew", padx=(0, 1))
         plot.columnconfigure(0, weight=1)
         plot.rowconfigure(0, weight=1)
         self.canvas = tk.Canvas(plot, background="white", highlightthickness=0)
@@ -104,42 +119,57 @@ class ROIAnnotationWindow(tk.Toplevel):
         self.canvas.bind("<Button-4>", lambda _event: self.canvas.yview_scroll(-3, "units"))
         self.canvas.bind("<Button-5>", lambda _event: self.canvas.yview_scroll(3, "units"))
 
-        inspector = tk.Frame(self, background="white", padx=16)
+        inspector = tk.Frame(self, background=self.chrome, padx=16, pady=8)
         inspector.grid(row=1, column=1, sticky="ns")
         inspector.columnconfigure(0, weight=1)
         inspector.rowconfigure(2, weight=1)
-        class_filters = tk.Frame(inspector, background="white")
+        class_filters = tk.Frame(inspector, background=self.chrome)
         class_filters.grid(row=0, column=0, sticky="ew")
-        tk.Label(class_filters, text="HD cell class", background="white", foreground="#1d1d1f").pack(anchor="w")
+        tk.Label(class_filters, text="HD cell class", font="TkHeadingFont",
+                 background=self.chrome, foreground=self.ink).pack(anchor="w", pady=(0, 4))
         for hd_class, (label, color) in HD_CLASS_STYLES.items():
-            row = tk.Frame(class_filters, background="white")
+            row = tk.Frame(class_filters, background=self.chrome)
             row.pack(fill="x")
-            tk.Label(row, text="●", foreground=color, background="white").pack(side="left")
+            # Match the scientific class legend to the dots on the opaque white probe plot.
+            tk.Label(row, text="●", foreground=color, background="white", padx=3).pack(side="left", padx=(0, 3))
             ttk.Checkbutton(
                 row, text=label, variable=self.class_visible_vars[hd_class],
                 command=self._on_class_filter_changed,
             ).pack(side="left")
-        tk.Label(inspector, textvariable=self.selection_var, background="white", foreground="#1d1d1f").grid(row=1, column=0, sticky="w", pady=(0, 8))
+        tk.Label(inspector, textvariable=self.selection_var, background=self.chrome, foreground=self.ink,
+                 justify="left", font="TkHeadingFont").grid(row=1, column=0, sticky="w", pady=(14, 6))
         self.unit_list = tk.Text(
             inspector, width=23, height=12, wrap="word", state="disabled",
-            background="white", foreground="#1d1d1f", relief="solid", borderwidth=1,
+            background="systemTextBackgroundColor" if self.tk.call("tk", "windowingsystem") == "aqua" else "white",
+            foreground=self.ink, font="TkDefaultFont", relief="flat", padx=8, pady=6,
         )
         self.unit_list.grid(row=2, column=0, sticky="nsew")
-        unit_picker = tk.Frame(inspector, background="white")
+        unit_picker = tk.Frame(inspector, background=self.chrome)
         unit_picker.grid(row=3, column=0, sticky="ew", pady=4)
-        tk.Label(unit_picker, text="Toggle unit ID (Enter)", background="white").pack(anchor="w")
+        tk.Label(unit_picker, text="Toggle unit ID (Enter)", font="TkSmallCaptionFont", foreground=self.secondary,
+                 background=self.chrome).pack(anchor="w", pady=(4, 0))
         self.unit_id_entry = ttk.Entry(unit_picker, width=18)
         self.unit_id_entry.pack(fill="x")
         self.unit_id_entry.bind("<Return>", self._toggle_unit_id)
-        self.undo_button = ttk.Button(inspector, text="Undo", command=self._undo)
-        self.undo_button.grid(row=4, column=0, sticky="ew", pady=(8, 4))
-        ttk.Button(inspector, text="Clear selection", command=self._clear).grid(row=5, column=0, sticky="ew", pady=4)
-        ttk.Button(inspector, text="Save ROI", command=self._save).grid(row=6, column=0, sticky="ew", pady=(12, 4))
-        ttk.Button(inspector, text="Close", command=self.request_close).grid(row=7, column=0, sticky="ew", pady=(4, 12))
-        tk.Label(
-            self, textvariable=self.status_var, background="white", foreground="#475467",
-            anchor="w", justify="left", wraplength=900,
-        ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=12)
+        edits = ttk.Frame(inspector)
+        edits.grid(row=4, column=0, sticky="ew", pady=(6, 12))
+        self.undo_button = ttk.Button(edits, text="Undo", command=self._undo)
+        self.undo_button.pack(side="left")
+        ttk.Button(edits, text="Clear selection", command=self._clear).pack(side="right", padx=(4, 0))
+        actions = ttk.Frame(inspector)
+        actions.grid(row=5, column=0, sticky="e")
+        ttk.Button(actions, text="Close", command=self.request_close).pack(side="left")
+        self.save_button = ttk.Button(actions, text="Save ROI", command=self._save)
+        self.save_button.pack(side="left", padx=(5, 0))
+        footer = tk.Frame(self, background=self.chrome, padx=14, pady=5)
+        footer.grid(row=2, column=0, columnspan=2, sticky="ew")
+        footer.columnconfigure(0, weight=1)
+        tk.Label(footer, text="Draw a closed loop to add units. Hover a dot for its position.",
+                 foreground=self.secondary, background=self.chrome, font="TkSmallCaptionFont").grid(sticky="w")
+        status = tk.Label(footer, textvariable=self.status_var, foreground=self.secondary,
+                          background=self.chrome, font="TkSmallCaptionFont", anchor="w", justify="left", width=1)
+        status.grid(row=1, column=0, sticky="ew")
+        status.bind("<Configure>", lambda event: status.configure(wraplength=max(1, event.width)))
 
     def _change_roi(self) -> None:
         value = simpledialog.askstring("ROI name", "Name for <name>_unit.npy", initialvalue=self.roi_name, parent=self)

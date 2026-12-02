@@ -73,7 +73,11 @@ class CrossCorrelogramWindowTests(unittest.TestCase):
         for variable, value in zip(window.unit_vars, [368, 302, 101]):
             variable.set(str(value))
         with mock.patch.object(window_module, "compute_crosscorrelograms", return_value=ccg) as compute:
-            window._plot()
+            window.update()
+            window.session_entry.focus_force()
+            window.update()
+            modifier = "Command" if window.tk.call("tk", "windowingsystem") == "aqua" else "Control"
+            window.session_entry.event_generate(f"<{modifier}-Return>")
             self.assertTrue(window.plot_button.instate(["disabled"]))
             self.wait_until(lambda: not window._busy)
 

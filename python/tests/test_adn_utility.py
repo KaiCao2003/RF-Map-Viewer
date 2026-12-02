@@ -59,9 +59,9 @@ def test_adn_close_restores_unit_navigation(make_viewer, close_method):
     assert viewer.focus_get() is window.unit_list
 
     if close_method == "button":
-        inspector = window.unit_list.master
+        actions = window.save_button.master
         close = next(
-            child for child in inspector.winfo_children()
+            child for child in actions.winfo_children()
             if isinstance(child, gui.ttk.Button) and child.cget("text") == "Close"
         )
         close.invoke()

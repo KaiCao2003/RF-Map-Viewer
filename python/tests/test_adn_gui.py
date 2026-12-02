@@ -349,6 +349,29 @@ def test_studio_captures_intersection_with_probe_rectangle(make_viewer):
     assert FigureViewerSnapshot.capture(viewer).visible_unit_ids == ()
 
 
+def test_save_and_undo_shortcuts_respect_unit_entry(make_viewer):
+    viewer = make_viewer()
+    dialog = open_annotation(viewer)
+    key = "Command" if dialog.tk.call("tk", "windowingsystem") == "aqua" else "Control"
+    entry = dialog.unit_id_entry
+    entry.focus_force()
+    dialog.update()
+    entry.insert(0, "7")
+    entry.event_generate("<Return>")
+    entry.event_generate(f"<{key}-z>")
+    dialog.update()
+    assert dialog.selected_ids == {7}
+    entry.event_generate(f"<{key}-s>")
+    dialog.update()
+    assert load_adn_units(viewer._adn_path, "ProbeA") == {7}
+    dialog.canvas.focus_force()
+    dialog.update()
+    dialog.canvas.event_generate(f"<{key}-z>")
+    dialog.update()
+    assert dialog.selected_ids == set()
+    dialog.destroy()
+
+
 def test_keyboard_annotation_and_close_choices(make_viewer):
     viewer = make_viewer()
     dialog = open_annotation(viewer)

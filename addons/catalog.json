@@ -1,5 +1,5 @@
 {
-  "ccg": {"name":"Cross-correlogram","description":"Compare spike timing for two or three sorted units.","version":"1.0.1"},
-  "roi": {"name":"Annotate ROI","description":"Label probe units by region and save the selected units by probe.","version":"1.0.0"},
-  "companions": {"name":"Generate probe and waveforms","description":"Create probe geometry and waveform companions from sorting outputs.","version":"1.0.0"}
+  "ccg": {"name":"Cross-correlogram","description":"Compare spike timing for two or three sorted units.","version":"1.0.2","symbol":"chart.bar.fill","tint":"blue"},
+  "roi": {"name":"Annotate ROI","description":"Label probe units by region and save the selected units by probe.","version":"1.0.1","symbol":"scope","tint":"purple"},
+  "companions": {"name":"Generate probe and waveforms","description":"Create probe geometry and waveform companions from sorting outputs.","version":"1.0.1","symbol":"waveform","tint":"teal"}
 }
