@@ -40,6 +40,14 @@ class DesktopUpdates:
         if self.package and self.enabled.get():
             root.after_idle(self.check)
 
+    def show_notice(self, title, message, *, error=False, parent=None):
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            from rfmapping_viewer.macos_updates import show_update_notice
+            show_update_notice(title, message, error=error)
+        else:
+            show = messagebox.showerror if error else messagebox.showinfo
+            show(title, message, parent=parent or self.root)
+
     def toggle(self) -> None:
         settings = self.root._rfm_settings
         updated = replace(settings, auto_update=self.enabled.get())
@@ -47,7 +55,7 @@ class DesktopUpdates:
             save_viewer_settings(updated, self.root._rfm_settings_path)
         except OSError as exc:
             self.enabled.set(settings.auto_update)
-            messagebox.showerror("Auto Update", str(exc), parent=self.root)
+            self.show_notice("Auto Update", str(exc), error=True)
             return
         self.root._rfm_settings = updated
         if self.enabled.get():
@@ -89,7 +97,7 @@ class DesktopUpdates:
             self.worker = self._start("manual" if manual else "check", capture=True)
         except OSError as exc:
             if manual:
-                messagebox.showerror("Check for Updates", str(exc), parent=self.root)
+                self.show_notice("Check for Updates", str(exc), error=True)
             return
         self.check_label.set("Checking for Updates…")
         self.root.after(120, lambda: self._poll(manual))
@@ -111,11 +119,11 @@ class DesktopUpdates:
             return
         if process.returncode:
             if manual or process.returncode == 2:
-                messagebox.showerror("Software Update", output, parent=self.root)
+                self.show_notice("Software Update", output, error=True)
         elif output:
             self._offer(output, automatic=not manual)
         elif manual:
-            messagebox.showinfo("Software Update", "RF Map Viewer is up to date.", parent=self.root)
+            self.show_notice("Software Update", "RF Map Viewer is up to date.")
 
     def _dismiss(self) -> None:
         if self.dialog is not None:
@@ -123,28 +131,21 @@ class DesktopUpdates:
             self.dialog = None
             self.root.after_idle(self.closed)
 
+    def _owner_destroyed(self, event):
+        if event.widget is self.dialog:
+            self.dialog = None
+
     def _offer(self, version: str, *, automatic: bool) -> None:
         if self.pending != version:
             self.install_choice = None
         if automatic and self.install_choice is None:
             self.install_choice = "automatic"
         self.pending = version
-        dialog = self.dialog = tk.Toplevel(self.root)
-        dialog.title("Software Update")
-        dialog.resizable(False, False)
-        box = ttk.Frame(dialog, padding=16)
-        box.pack()
-        ttk.Label(box, text=f"RF Map Viewer {version} is ready to install.").pack(anchor="w")
-        if self.install_choice:
-            ttk.Label(box, text="The update will install when you quit.").pack(anchor="w")
-        buttons = ttk.Frame(box)
-        buttons.pack(anchor="e", pady=(12, 0))
-
         def skip() -> None:
             try:
                 process = self._start("skip", version, capture=True)
             except OSError as exc:
-                messagebox.showerror("Skip This Version", str(exc), parent=dialog)
+                self.show_notice("Skip This Version", str(exc), error=True, parent=self.dialog)
                 return
             self.pending = ""
             self.install_choice = None
@@ -155,9 +156,34 @@ class DesktopUpdates:
             self.install_choice = "on_quit"
             self._dismiss()
 
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            from rfmapping_viewer.macos_updates import MacUpdatePanel
+            self.dialog = MacUpdatePanel(self.root, version, bool(self.install_choice),
+                                         self.restart, later, skip, self._dismiss)
+            self.dialog.bind("<Destroy>", self._owner_destroyed, add="+")
+            return
+        dialog = self.dialog = tk.Toplevel(self.root)
+        dialog.title("Software Update")
+        dialog.resizable(False, False)
+        box = ttk.Frame(dialog, padding=16)
+        box.pack()
+        ttk.Label(box, text=f"RF Map Viewer {version} is ready to install.").pack(anchor="w")
+        if self.install_choice:
+            ttk.Label(box, text="The update will install when you quit.").pack(anchor="w")
+        buttons = ttk.Frame(box)
+        buttons.pack(anchor="e", pady=(12, 0))
         ttk.Button(buttons, text="Skip This Version", command=skip).pack(side="left")
         ttk.Button(buttons, text="Update on Quit", command=later).pack(side="left", padx=5)
-        ttk.Button(buttons, text="Update Now", command=self.restart).pack(side="left")
+        now = ttk.Button(buttons, text="Update Now", default="active", command=self.restart)
+        now.pack(side="left")
+        def keyboard_action(event):
+            button = event.widget if isinstance(event.widget, ttk.Button) else now
+            button.invoke()
+            return "break"
+        dialog.bind("<Return>", keyboard_action)
+        dialog.bind("<Escape>", lambda _event: self._dismiss())
+        dialog.bind("<Destroy>", self._owner_destroyed, add="+")
+        now.focus_set()
         dialog.protocol("WM_DELETE_WINDOW", self._dismiss)
 
     def _finish_skip(self, process: subprocess.Popen) -> None:
@@ -166,7 +192,7 @@ class DesktopUpdates:
             return
         output = process.communicate()[0]
         if process.returncode:
-            messagebox.showerror("Skip This Version", output.strip(), parent=self.root)
+            self.show_notice("Skip This Version", output.strip(), error=True)
 
     def install_on_exit(self, restart: bool) -> None:
         if not self.pending:

@@ -27,14 +27,19 @@ class DesktopUpdateTests(unittest.TestCase):
         self.start.return_value.returncode = 0
         self.start.return_value.communicate.return_value = ("1.12.0\n", None)
 
-    def button(self, text):
+    def press(self, text):
+        dialog = self.updates.dialog
+        if hasattr(dialog, "buttons"):
+            control = next(button for button in dialog.buttons.values() if button.title() == text)
+            self.assertTrue(control.accessibilityPerformPress())
+            return
         def walk(widget):
             for child in widget.winfo_children():
                 if isinstance(child, ttk.Button) and child.cget("text") == text:
                     return child
                 if found := walk(child):
                     return found
-        return walk(self.updates.dialog)
+        walk(dialog).invoke()
 
     def test_automatic_offer_installs_on_normal_quit_and_can_skip(self):
         self.assertTrue(self.updates.enabled.get())
@@ -43,7 +48,7 @@ class DesktopUpdateTests(unittest.TestCase):
         self.updates._poll(False)
         self.updates.install_on_exit(False)
         self.start.assert_called_with("install", "1.12.0", str(os.getpid()), "quit")
-        self.button("Skip This Version").invoke()
+        self.press("Skip This Version")
         self.start.assert_called_with("skip", "1.12.0", capture=True)
         self.updates.install_on_exit(False)
         self.start.assert_called_with("skip", "1.12.0", capture=True)
@@ -69,7 +74,7 @@ class DesktopUpdateTests(unittest.TestCase):
         self.updates._poll(True)
         self.updates.install_on_exit(False)
         self.start.assert_called_with("manual", capture=True)
-        self.button("Update Now").invoke()
+        self.press("Update Now")
         self.updates.restart.assert_called_once()
         self.updates.install_on_exit(True)
         self.start.assert_called_with("install", "1.12.0", str(os.getpid()), "restart")
@@ -77,7 +82,7 @@ class DesktopUpdateTests(unittest.TestCase):
     def test_disabling_after_download_disarms_install(self):
         self.root.update_idletasks()
         self.updates._poll(False)
-        self.button("Update on Quit").invoke()
+        self.press("Update on Quit")
         self.updates.enabled.set(False)
         self.updates.toggle()
         self.updates.install_on_exit(False)
@@ -85,3 +90,31 @@ class DesktopUpdateTests(unittest.TestCase):
 
     def test_old_settings_default_to_automatic_updates(self):
         self.assertTrue(ViewerSettings.from_mapping({"schema_version": 1}).auto_update)
+
+    def test_close_preserves_same_version_choice_and_new_version_is_independent(self):
+        self.root.update_idletasks()
+        self.updates._poll(False)
+        self.press("Update on Quit")
+        self.updates._offer("1.12.0", automatic=False)
+        self.updates._dismiss()
+        self.assertEqual(self.updates.install_choice, "on_quit")
+        self.assertEqual(self.updates.pending, "1.12.0")
+        self.updates._offer("1.13.0", automatic=False)
+        self.updates.dialog.destroy()
+        self.assertIsNone(self.updates.dialog)
+        self.assertIsNone(self.updates.install_choice)
+        self.assertEqual(self.updates.pending, "1.13.0")
+
+    def test_tk_return_and_escape(self):
+        if self.root.tk.call("tk", "windowingsystem") == "aqua":
+            self.skipTest("native macOS keyboard routing is tested with Cocoa events")
+        self.updates.enabled.set(False)
+        self.updates._offer("1.12.0", automatic=False)
+        dialog = self.updates.dialog
+        self.root.update()
+        dialog.focus_force()
+        dialog.event_generate("<Return>")
+        self.updates.restart.assert_called_once()
+        dialog.event_generate("<Escape>")
+        self.assertIsNone(self.updates.dialog)
+        self.assertIsNone(self.updates.install_choice)

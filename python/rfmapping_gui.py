@@ -450,7 +450,7 @@ class ViewerApplication:
         try:
             self.updates.install_on_exit(relaunch_update)
         except OSError as exc:
-            messagebox.showerror("Software Update", str(exc), parent=self.root)
+            self.updates.show_notice("Software Update", str(exc), error=True)
             if relaunch_update:
                 return
         self.root._rfm_quitting = True
@@ -9665,6 +9665,7 @@ def run_tkdnd_self_test() -> None:
 def run_macos_addons_view_self_test(items: dict) -> None:
     """Verify the frozen AppKit view resolves on Tk's native window and dispatches an action."""
     from rfmapping_viewer.macos_addons import NativeAddonsView
+    from rfmapping_viewer.macos_updates import MacUpdatePanel
 
     root = tk.Tk()
     try:
@@ -9687,9 +9688,25 @@ def run_macos_addons_view_self_test(items: dict) -> None:
                 raise RuntimeError("The packaged native Get button did not dispatch its add-on.")
         finally:
             view.detach()
+        host.destroy()
+        activated = []
+        prompt = MacUpdatePanel(root, "1.2.3", False, lambda: activated.append("now"),
+                                lambda: None, lambda: None, lambda: None)
+        try:
+            root.update()
+            primary = prompt.buttons["now"]
+            if prompt.icon.image() is None or primary.cell() != prompt.native_window.defaultButtonCell():
+                raise RuntimeError("The frozen software update prompt is missing its icon or default action.")
+            primary.accessibilityPerformPress()
+            root.update()
+            if activated != ["now"]:
+                raise RuntimeError("The frozen software update button did not dispatch its action.")
+        finally:
+            prompt.destroy()
     finally:
         root.destroy()
     _cli_print("Native AppKit Add-ons self-test passed")
+    _cli_print("Native software update prompt self-test passed")
 
 
 def run_addon_self_test(catalog_dir: Path) -> None:

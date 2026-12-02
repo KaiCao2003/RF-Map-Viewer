@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import sys
-import sysconfig
 from pathlib import Path
 from tkinter import font as tkfont
 from typing import Callable, Sequence
 
 from PIL import Image, ImageDraw, ImageTk
 
+from rfmapping_viewer.app_icon import app_icon_path
 from rfmapping_viewer.companions import probe_name_for_rf
 from rfmapping_viewer.constants import APP_DISPLAY_VERSION, _RECORDING_SESSION_RE
 from rfmapping_viewer.macos_symbols import system_symbol
@@ -252,14 +252,7 @@ class WelcomeFrame(tk.Frame):
         self.refresh_recent_documents(())
 
     def _app_icon(self, size):
-        filename = "rf-mapping-viewer-icon-1024.png"
-        if getattr(sys, "frozen", False):
-            resources = Path(sys.executable).parent.parent / "Resources"
-            icon_path = resources / ("RFMappingViewer.ico" if sys.platform == "win32" else filename)
-        else:
-            icon_path = Path(__file__).parent.parent / "assets" / filename
-            if not icon_path.is_file():
-                icon_path = Path(sysconfig.get_path("data")) / "share" / "rfmapping-viewer" / filename
+        icon_path = app_icon_path()
         if not icon_path.is_file():
             return None
         if "nsimage" in self.tk.call("image", "types"):

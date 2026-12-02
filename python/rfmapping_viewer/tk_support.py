@@ -56,6 +56,16 @@ def macos_window_pointer(window: tk.Misc) -> int:
     return get_window(window.winfo_id()) or 0
 
 
+def macos_window(window: tk.Misc):
+    """Borrow the realized AppKit window while Tk continues to own its lifecycle."""
+    import objc
+
+    pointer = macos_window_pointer(window)
+    if not pointer:
+        raise RuntimeError("Tk did not create a native macOS window.")
+    return objc.objc_object(c_void_p=pointer)
+
+
 def set_macos_welcome_chrome(window: tk.Misc, enabled: bool) -> bool:
     """Extend Tk 9 welcome content through the native titlebar, then restore it."""
 
