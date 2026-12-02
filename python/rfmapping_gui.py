@@ -663,58 +663,58 @@ class RFMViewer(tk.Frame):
             self.geometry("1440x900")
             self.workspace.minsize(1120, 720)
 
-        self.unit_idx = tk.IntVar(self,value=0)
+        self.unit_idx = tk.IntVar(self, value=0)
         self._selected_unit_id = data.unit_pool[0]
         self._last_supported_unit_id = data.unit_pool[0]
         value_mode = self.settings.rf_value_mode
         if not data.supports_value_mode(value_mode):
             value_mode = VALUE_MODE_COUNT
-        self.value_mode_var = tk.StringVar(self,value=value_mode)
-        self.bin_var = tk.IntVar(self,value=0)
-        self.range_start_var = tk.IntVar(self,value=0)
-        self.range_end_var = tk.IntVar(self,value=data.n_bins - 1)
+        self.value_mode_var = tk.StringVar(self, value=value_mode)
+        self.bin_var = tk.IntVar(self, value=0)
+        self.range_start_var = tk.IntVar(self, value=0)
+        self.range_end_var = tk.IntVar(self, value=data.n_bins - 1)
         plot_start_ms, plot_end_ms = self._default_plot_time_bounds_ms()
-        self.range_start_ms_var = tk.StringVar(self,value=format_ms(plot_start_ms))
-        self.range_end_ms_var = tk.StringVar(self,value=format_ms(plot_end_ms))
-        self.rf_subtract_var = tk.BooleanVar(self,value=False)
-        self.subtract_start_ms_var = tk.StringVar(self,value="0")
-        self.subtract_end_ms_var = tk.StringVar(self,value="80")
+        self.range_start_ms_var = tk.StringVar(self, value=format_ms(plot_start_ms))
+        self.range_end_ms_var = tk.StringVar(self, value=format_ms(plot_end_ms))
+        self.rf_subtract_var = tk.BooleanVar(self, value=False)
+        self.subtract_start_ms_var = tk.StringVar(self, value="0")
+        self.subtract_end_ms_var = tk.StringVar(self, value="80")
         self._reset_rf_window_defaults()
-        self.flip_y_var = tk.BooleanVar(self,value=self.settings.rf_flip_y)
-        self.palette_var = tk.StringVar(self,value=self.settings.rf_palette)
-        self.polar_radius_var = tk.StringVar(self,value=self.settings.rf_polar_radius)
-        self.polar_layout_var = tk.BooleanVar(self,value=self.settings.rf_polar_layout)
-        self.rf_result_overlay_enabled_var = tk.BooleanVar(self,value=self.settings.rf_result_overlay_enabled)
+        self.flip_y_var = tk.BooleanVar(self, value=self.settings.rf_flip_y)
+        self.palette_var = tk.StringVar(self, value=self.settings.rf_palette)
+        self.polar_radius_var = tk.StringVar(self, value=self.settings.rf_polar_radius)
+        self.polar_layout_var = tk.BooleanVar(self, value=self.settings.rf_polar_layout)
+        self.rf_result_overlay_enabled_var = tk.BooleanVar(self, value=self.settings.rf_result_overlay_enabled)
         self.rf_result_overlay_vars = {
-            layer: tk.BooleanVar(self,value=layer in self.settings.rf_result_overlay_layers)
+            layer: tk.BooleanVar(self, value=layer in self.settings.rf_result_overlay_layers)
             for layer in RF_RESULT_OVERLAY_LAYERS
         }
-        self.rgb_mode_var = tk.BooleanVar(self,value=self.settings.rf_rgb_mode)
-        self.x_bins_var = tk.IntVar(self,
-            value=min(data.n_x, self.settings.rf_x_bins or data.n_x)
+        self.rgb_mode_var = tk.BooleanVar(self, value=self.settings.rf_rgb_mode)
+        self.x_bins_var = tk.IntVar(
+            self, value=min(data.n_x, self.settings.rf_x_bins or data.n_x)
         )
-        self.y_bins_var = tk.IntVar(self,
-            value=min(data.n_y, self.settings.rf_y_bins or data.n_y)
+        self.y_bins_var = tk.IntVar(
+            self, value=min(data.n_y, self.settings.rf_y_bins or data.n_y)
         )
-        self.time_res_ms_var = tk.StringVar(self,
-            value=format_ms(max(self._base_bin_ms(), self.settings.rf_time_resolution_ms))
+        self.time_res_ms_var = tk.StringVar(
+            self, value=format_ms(max(self._base_bin_ms(), self.settings.rf_time_resolution_ms))
         )
         self._last_time_group_count = data.n_bins
         self._last_time_groups = [(index, index) for index in range(data.n_bins)]
-        self.smooth_radius_var = tk.IntVar(self,value=self.settings.rf_smooth_radius)
-        self.show_tuning_curve_var = tk.BooleanVar(self,value=self.settings.show_tuning_curve)
-        self.show_waveform_var = tk.BooleanVar(self,value=self.settings.show_waveform)
-        self.show_probe_layout_var = tk.BooleanVar(self,value=self.settings.show_probe_layout)
-        self.tuning_plot_mode_var = tk.StringVar(self,value=self.settings.tuning_plot_mode)
-        self.tuning_layout_var = tk.StringVar(self,value=self.settings.tuning_layout)
-        self.tuning_display_bins_var = tk.IntVar(self,value=self.settings.tuning_display_bins)
-        self.tuning_smoothing_var = tk.BooleanVar(self,value=self.settings.tuning_smoothing)
-        self.tuning_smooth_sigma_var = tk.DoubleVar(self,value=self.settings.tuning_smooth_sigma)
-        self.tuning_compare_scale_var = tk.BooleanVar(self,
-            value=self.settings.tuning_compare_scale
+        self.smooth_radius_var = tk.IntVar(self, value=self.settings.rf_smooth_radius)
+        self.show_tuning_curve_var = tk.BooleanVar(self, value=self.settings.show_tuning_curve)
+        self.show_waveform_var = tk.BooleanVar(self, value=self.settings.show_waveform)
+        self.show_probe_layout_var = tk.BooleanVar(self, value=self.settings.show_probe_layout)
+        self.tuning_plot_mode_var = tk.StringVar(self, value=self.settings.tuning_plot_mode)
+        self.tuning_layout_var = tk.StringVar(self, value=self.settings.tuning_layout)
+        self.tuning_display_bins_var = tk.IntVar(self, value=self.settings.tuning_display_bins)
+        self.tuning_smoothing_var = tk.BooleanVar(self, value=self.settings.tuning_smoothing)
+        self.tuning_smooth_sigma_var = tk.DoubleVar(self, value=self.settings.tuning_smooth_sigma)
+        self.tuning_compare_scale_var = tk.BooleanVar(
+            self, value=self.settings.tuning_compare_scale
         )
-        self.waveform_channel_mode_var = tk.StringVar(self,
-            value=self.settings.waveform_channel_mode
+        self.waveform_channel_mode_var = tk.StringVar(
+            self, value=self.settings.waveform_channel_mode
         )
         self.selected_cell: CellRef | None = None
         self.hover_cell: CellRef | None = None
@@ -745,7 +745,7 @@ class RFMViewer(tk.Frame):
         self._waveform_error: str | None = None
         self._waveform_error_key: tuple[int, str] | None = None
         self.spatial_region: SpatialRegion | None = None
-        self.only_adn_var = tk.BooleanVar(self,value=False)
+        self.only_adn_var = tk.BooleanVar(self, value=False)
         self.adn_unit_ids: set[int] = set()
         self.roi_name = remembered_roi(data.path, self._app_root._rfm_settings_path.with_name("roi-name.json"))
         self._adn_path = adn_selection_path(data.path, self.roi_name)
@@ -756,12 +756,12 @@ class RFMViewer(tk.Frame):
         self._probe_drag_moved = False
         self._probe_canvas_transform: tuple[float, float, float, float] | None = None
         self._probe_hit_points: list[tuple[float, float, ProbeUnitPosition]] = []
-        self.probe_collapsed_var = tk.BooleanVar(self,value=True)
-        self.tuning_collapsed_var = tk.BooleanVar(self,value=True)
+        self.probe_collapsed_var = tk.BooleanVar(self, value=True)
+        self.tuning_collapsed_var = tk.BooleanVar(self, value=True)
         self._sidebar_auto_visibility = True
         self._tuning_auto_visibility = True
         self._sidebar_companion_state: tuple[bool, bool, bool] | None = None
-        self.display_expanded_var = tk.BooleanVar(self,value=False)
+        self.display_expanded_var = tk.BooleanVar(self, value=False)
 
         self._mac_workspace = configure_document_style(self)
         self.workspace_styles = configure_workspace_styles(self)

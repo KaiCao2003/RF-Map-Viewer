@@ -86,83 +86,83 @@ class SettingsWindow(tk.Toplevel):
         return result
 
     def _create_variables(self, settings: ViewerSettings) -> None:
-        self.open_files_in_tabs_var = tk.BooleanVar(self,value=settings.open_files_in_tabs)
-        self.rf_result_layout_pattern_var = tk.StringVar(self,value=settings.rf_result_layout_pattern)
+        self.open_files_in_tabs_var = tk.BooleanVar(self, value=settings.open_files_in_tabs)
+        self.rf_result_layout_pattern_var = tk.StringVar(self, value=settings.rf_result_layout_pattern)
         self.rf_result_path_preview_var = tk.StringVar()
-        self.show_tuning_curve_var = tk.BooleanVar(self,value=settings.show_tuning_curve)
-        self.auto_load_tuning_curve_var = tk.BooleanVar(self,value=settings.auto_load_tuning_curve)
-        self.tuning_curve_session_var = tk.StringVar(self,
-            value=str(settings.tuning_curve_session)
+        self.show_tuning_curve_var = tk.BooleanVar(self, value=settings.show_tuning_curve)
+        self.auto_load_tuning_curve_var = tk.BooleanVar(self, value=settings.auto_load_tuning_curve)
+        self.tuning_curve_session_var = tk.StringVar(
+            self, value=str(settings.tuning_curve_session)
         )
-        self.show_waveform_var = tk.BooleanVar(self,value=settings.show_waveform)
-        self.show_probe_layout_var = tk.BooleanVar(self,value=settings.show_probe_layout)
-        self.auto_load_probe_layout_var = tk.BooleanVar(self,value=settings.auto_load_probe_layout)
-        self.show_probe_unit_info_var = tk.BooleanVar(self,value=settings.show_probe_unit_info)
-        self.rf_sum_start_var = tk.StringVar(self,value=format_ms(settings.rf_sum_start_ms))
-        self.rf_sum_end_var = tk.StringVar(self,value=format_ms(settings.rf_sum_end_ms))
-        self.rf_window_mode_var = tk.StringVar(self,value="A − B" if settings.rf_subtract else "Sum")
-        self.rf_difference_start_var = tk.StringVar(self,value=format_ms(settings.rf_difference_start_ms))
-        self.rf_difference_end_var = tk.StringVar(self,value=format_ms(settings.rf_difference_end_ms))
-        self.rf_subtract_start_var = tk.StringVar(self,value=format_ms(settings.rf_subtract_start_ms))
-        self.rf_subtract_end_var = tk.StringVar(self,value=format_ms(settings.rf_subtract_end_ms))
-        self.rf_filter_units_with_zero_bins_var = tk.BooleanVar(self,
-            value=settings.rf_filter_units_with_zero_bins
+        self.show_waveform_var = tk.BooleanVar(self, value=settings.show_waveform)
+        self.show_probe_layout_var = tk.BooleanVar(self, value=settings.show_probe_layout)
+        self.auto_load_probe_layout_var = tk.BooleanVar(self, value=settings.auto_load_probe_layout)
+        self.show_probe_unit_info_var = tk.BooleanVar(self, value=settings.show_probe_unit_info)
+        self.rf_sum_start_var = tk.StringVar(self, value=format_ms(settings.rf_sum_start_ms))
+        self.rf_sum_end_var = tk.StringVar(self, value=format_ms(settings.rf_sum_end_ms))
+        self.rf_window_mode_var = tk.StringVar(self, value="A − B" if settings.rf_subtract else "Sum")
+        self.rf_difference_start_var = tk.StringVar(self, value=format_ms(settings.rf_difference_start_ms))
+        self.rf_difference_end_var = tk.StringVar(self, value=format_ms(settings.rf_difference_end_ms))
+        self.rf_subtract_start_var = tk.StringVar(self, value=format_ms(settings.rf_subtract_start_ms))
+        self.rf_subtract_end_var = tk.StringVar(self, value=format_ms(settings.rf_subtract_end_ms))
+        self.rf_filter_units_with_zero_bins_var = tk.BooleanVar(
+            self, value=settings.rf_filter_units_with_zero_bins
         )
-        self.rf_zero_bin_threshold_var = tk.StringVar(self,
-            value=str(settings.rf_zero_bin_threshold)
+        self.rf_zero_bin_threshold_var = tk.StringVar(
+            self, value=str(settings.rf_zero_bin_threshold)
         )
-        self.rf_time_resolution_var = tk.StringVar(self,value=format_ms(settings.rf_time_resolution_ms))
-        self.rf_value_mode_var = tk.StringVar(self,value=settings.rf_value_mode)
-        self.rf_x_bins_var = tk.StringVar(self,
-            value="Native" if settings.rf_x_bins == 0 else str(settings.rf_x_bins)
+        self.rf_time_resolution_var = tk.StringVar(self, value=format_ms(settings.rf_time_resolution_ms))
+        self.rf_value_mode_var = tk.StringVar(self, value=settings.rf_value_mode)
+        self.rf_x_bins_var = tk.StringVar(
+            self, value="Native" if settings.rf_x_bins == 0 else str(settings.rf_x_bins)
         )
-        self.rf_y_bins_var = tk.StringVar(self,
-            value="Native" if settings.rf_y_bins == 0 else str(settings.rf_y_bins)
+        self.rf_y_bins_var = tk.StringVar(
+            self, value="Native" if settings.rf_y_bins == 0 else str(settings.rf_y_bins)
         )
-        self.rf_smooth_radius_var = tk.IntVar(self,value=settings.rf_smooth_radius)
-        self.rf_flip_y_var = tk.BooleanVar(self,value=settings.rf_flip_y)
-        self.rf_palette_var = tk.StringVar(self,value=settings.rf_palette)
-        self.rf_polar_radius_var = tk.StringVar(self,value=settings.rf_polar_radius)
-        self.rf_layout_var = tk.StringVar(self,
-            value="Polar" if settings.rf_polar_layout else "Rectangle"
+        self.rf_smooth_radius_var = tk.IntVar(self, value=settings.rf_smooth_radius)
+        self.rf_flip_y_var = tk.BooleanVar(self, value=settings.rf_flip_y)
+        self.rf_palette_var = tk.StringVar(self, value=settings.rf_palette)
+        self.rf_polar_radius_var = tk.StringVar(self, value=settings.rf_polar_radius)
+        self.rf_layout_var = tk.StringVar(
+            self, value="Polar" if settings.rf_polar_layout else "Rectangle"
         )
-        self.rf_rgb_mode_var = tk.BooleanVar(self,value=settings.rf_rgb_mode)
-        self.rf_result_overlay_enabled_var = tk.BooleanVar(self,value=settings.rf_result_overlay_enabled)
+        self.rf_rgb_mode_var = tk.BooleanVar(self, value=settings.rf_rgb_mode)
+        self.rf_result_overlay_enabled_var = tk.BooleanVar(self, value=settings.rf_result_overlay_enabled)
         self.rf_result_overlay_vars = {
-            layer: tk.BooleanVar(self,value=layer in settings.rf_result_overlay_layers)
+            layer: tk.BooleanVar(self, value=layer in settings.rf_result_overlay_layers)
             for layer in RF_RESULT_OVERLAY_LAYERS
         }
-        self.rf_result_overlay_width_var = tk.StringVar(self,value=f"{settings.rf_result_overlay_width:g}")
-        self.rf_result_overlay_2d_color_var = tk.StringVar(self,value=settings.rf_result_overlay_2d_color)
-        self.rf_result_overlay_1d_color_var = tk.StringVar(self,value=settings.rf_result_overlay_1d_color)
-        self.rf_result_overlay_overlap_color_var = tk.StringVar(self,value=settings.rf_result_overlay_overlap_color)
-        self.rf_result_overlay_inhibitory_2d_color_var = tk.StringVar(self,value=settings.rf_result_overlay_inhibitory_2d_color)
-        self.rf_result_overlay_inhibitory_1d_color_var = tk.StringVar(self,value=settings.rf_result_overlay_inhibitory_1d_color)
-        self.rf_result_overlay_inhibitory_overlap_color_var = tk.StringVar(self,value=settings.rf_result_overlay_inhibitory_overlap_color)
-        self.default_viewer_tab_var = tk.StringVar(self,
-            value=VIEWER_TABS[settings.default_viewer_tab]
+        self.rf_result_overlay_width_var = tk.StringVar(self, value=f"{settings.rf_result_overlay_width:g}")
+        self.rf_result_overlay_2d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_2d_color)
+        self.rf_result_overlay_1d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_1d_color)
+        self.rf_result_overlay_overlap_color_var = tk.StringVar(self, value=settings.rf_result_overlay_overlap_color)
+        self.rf_result_overlay_inhibitory_2d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_inhibitory_2d_color)
+        self.rf_result_overlay_inhibitory_1d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_inhibitory_1d_color)
+        self.rf_result_overlay_inhibitory_overlap_color_var = tk.StringVar(self, value=settings.rf_result_overlay_inhibitory_overlap_color)
+        self.default_viewer_tab_var = tk.StringVar(
+            self, value=VIEWER_TABS[settings.default_viewer_tab]
         )
         self.visible_tab_vars = {
-            key: tk.BooleanVar(self,value=key in settings.visible_tabs)
+            key: tk.BooleanVar(self, value=key in settings.visible_tabs)
             for key in VIEWER_TABS
         }
-        self.waveform_channel_mode_var = tk.StringVar(self,
-            value=WAVEFORM_CHANNEL_MODE_LABELS.get(
+        self.waveform_channel_mode_var = tk.StringVar(
+            self, value=WAVEFORM_CHANNEL_MODE_LABELS.get(
                 settings.waveform_channel_mode,
                 WAVEFORM_CHANNEL_MODE_LABELS["same_x_column"],
             )
         )
-        self.tuning_plot_mode_var = tk.StringVar(self,value=settings.tuning_plot_mode)
-        self.tuning_layout_var = tk.StringVar(self,value=settings.tuning_layout)
-        self.tuning_display_bins_var = tk.StringVar(self,value=str(settings.tuning_display_bins))
-        self.tuning_smoothing_var = tk.BooleanVar(self,value=settings.tuning_smoothing)
-        self.tuning_compare_scale_var = tk.BooleanVar(self,value=settings.tuning_compare_scale)
-        self.tuning_smooth_sigma_var = tk.StringVar(self,
-            value=f"{settings.tuning_smooth_sigma * 360.0 / DEFAULT_HD_DISPLAY_BINS:g}"
+        self.tuning_plot_mode_var = tk.StringVar(self, value=settings.tuning_plot_mode)
+        self.tuning_layout_var = tk.StringVar(self, value=settings.tuning_layout)
+        self.tuning_display_bins_var = tk.StringVar(self, value=str(settings.tuning_display_bins))
+        self.tuning_smoothing_var = tk.BooleanVar(self, value=settings.tuning_smoothing)
+        self.tuning_compare_scale_var = tk.BooleanVar(self, value=settings.tuning_compare_scale)
+        self.tuning_smooth_sigma_var = tk.StringVar(
+            self, value=f"{settings.tuning_smooth_sigma * 360.0 / DEFAULT_HD_DISPLAY_BINS:g}"
         )
-        self.error_var = tk.StringVar(self,value="")
+        self.error_var = tk.StringVar(self, value="")
         self._tab_error_vars = {
-            name: tk.StringVar(self,value="") for name in self.TAB_NAMES
+            name: tk.StringVar(self, value="") for name in self.TAB_NAMES
         }
 
     def _build(self) -> None:
