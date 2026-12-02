@@ -2,7 +2,6 @@
 
 Full edition, macOS Apple Silicon build **111020** and Windows x64 build **11121**.
 
-- The app, installer and welcome screen share the white Radar glyph on an ink-blue tile. The desktop packages include the icon’s ISC license. [Lucide Radar](https://lucide.dev/icons/radar)
 - On macOS, the welcome window, document controls and Add-ons catalog use Apple’s SF Symbols. [Apple SF Symbols](https://developer.apple.com/sf-symbols/)
 - The welcome window groups Open RF Map and recent recordings in a compact split view.
 - The document toolbar groups unit navigation, sidebar controls and file actions. Probe and waveform views share a source sidebar alongside the RF canvas.

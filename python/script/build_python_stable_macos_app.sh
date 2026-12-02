@@ -361,7 +361,6 @@ run_pyinstaller() {
 
 run_pyinstaller
 cp "$ICON_MASTER" "$APP_RESOURCES/rf-mapping-viewer-icon-1024.png"
-cp "$ROOT_DIR/../release/assets/Lucide-ISC.txt" "$APP_RESOURCES/"
 UPDATER="$APP_BUNDLE/Contents/MacOS/RFMapUpdater"
 CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go -C "$ROOT_DIR/../release/updater" build -trimpath \
   -ldflags "-s -w -X main.component=python -X main.currentVersion=$APP_VERSION -X main.currentBuild=$APP_BUILD" -o "$UPDATER" .

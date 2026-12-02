@@ -482,7 +482,6 @@ $PackageFiles = Get-ChildItem -LiteralPath $StageApp -File -Recurse -Force | For
 [System.IO.File]::WriteAllLines((Join-Path $StageApp "rfmap-files.txt"), [string[]]$PackageFiles)
 Copy-Item -LiteralPath $ReadmePath -Destination (Join-Path $StageResources "README.md") -Force
 Copy-Item -LiteralPath $InstallerIcon -Destination $StageResources -Force
-Copy-Item -LiteralPath (Join-Path $RepoRoot "release\assets\Lucide-ISC.txt") -Destination $StageResources -Force
 
 $StageExecutable = Join-Path $StageApp $ExecutableName
 $AddonSmoke = Join-Path $BuildRoot "addon-smoke"
@@ -502,7 +501,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Zip = [System.IO.Compression.ZipFile]::OpenRead($PortablePath)
 try {
     $ZipEntries = @($Zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-    foreach ($RequiredEntry in @("App/$ExecutableName", "App/RFMapUpdater.exe", "App/rfmap-files.txt", "Resources/README.md", "Resources/RFMappingViewer.ico", "Resources/Lucide-ISC.txt")) {
+    foreach ($RequiredEntry in @("App/$ExecutableName", "App/RFMapUpdater.exe", "App/rfmap-files.txt", "Resources/README.md", "Resources/RFMappingViewer.ico")) {
         if ($ZipEntries -cnotcontains $RequiredEntry) {
             Fail "portable ZIP is missing $RequiredEntry"
         }
