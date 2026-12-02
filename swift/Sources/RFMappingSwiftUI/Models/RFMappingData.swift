@@ -290,6 +290,8 @@ final class RFMappingData: @unchecked Sendable {
     let unitPool: [Int]
     private let unitIndexLookup: [Int: Int]
     let xPositions: [Double]
+    let azimuthEdges: [Double]
+    let xPositionsArePixels: Bool
     let yPositions: [Double]
     let timeBinEdges: [Double]
     let occupancyTimeSeconds: [[Double]]
@@ -457,6 +459,9 @@ final class RFMappingData: @unchecked Sendable {
         unitPool = payload.unitPool
         unitIndexLookup = Dictionary(uniqueKeysWithValues: payload.unitPool.enumerated().map { ($0.element, $0.offset) })
         xPositions = payload.xPositions
+        let axis = Self.spatialAxis(payload.xPositions, metadata: sourceMetadata, url: url)
+        azimuthEdges = axis.edges
+        xPositionsArePixels = axis.pixels
         yPositions = payload.yPositions
         timeBinEdges = payload.timeBinEdges
         occupancyTimeSeconds = normalizedOccupancyTime
@@ -575,14 +580,71 @@ final class RFMappingData: @unchecked Sendable {
         (timeBinEdges[binIndex] + timeBinEdges[binIndex + 1]) * 500.0
     }
 
-    func inferTotalDeg() -> Double {
-        guard nX > 1 else { return 360.0 }
-        let diffs = (0..<(nX - 1)).map { xPositions[$0 + 1] - xPositions[$0] }
-        let step = compensatedSum(diffs) / Double(diffs.count)
-        if diffs.allSatisfy({ abs($0 - step) < 1e-6 }) && abs(step) > 1e-9 {
-            return abs(step) * Double(nX)
+    /// Raw coordinates remain authoritative for Cartesian maps and saved masks.
+    /// Each angular sector extends halfway to its neighbouring stimulus centers.
+    static func spatialAxis(_ positions: [Double], metadata: [String: RFMapJSONValue], url: URL)
+        -> (edges: [Double], pixels: Bool) {
+        let name = url.deletingPathExtension().lastPathComponent.lowercased()
+        let movingFile = name.hasPrefix("rotation_") || name.hasPrefix("egocentric_")
+        let moving = (metadata["isRotation"] ?? .bool(name.hasPrefix("rotation_"))) == .bool(true)
+            || (metadata["isBackgroundMoving"] ?? .bool(name.hasPrefix("egocentric_"))) == .bool(true)
+        let fine = (metadata["isFineResolution"] ?? .bool(movingFile && !name.hasPrefix("rotation_30_")
+            && !name.hasPrefix("egocentric_30_"))) == .bool(true)
+        let pixels: Bool
+        if case .string(let text) = metadata["xUnits"] {
+            let unit = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            pixels = ["px", "pixel", "pixels"].contains(unit)
+            if !pixels && !["", "°", "deg", "degree", "degrees"].contains(unit) { return ([], false) }
+        } else { pixels = moving && fine }
+        func positive(_ key: String) -> Double? {
+            guard case .number(let value) = metadata[key], value.isFinite, value > 0 else { return nil }
+            return value
         }
-        return abs((xPositions.last ?? 0.0) - (xPositions.first ?? 0.0))
+        let extent = positive("screenDeg") ?? positive("total_deg")
+        var centers = positions
+        var singletonSpan = min(extent ?? 360, 360)
+        if pixels {
+            guard let span = extent ?? (moving && fine && movingFile ? 360 : nil),
+                  let width = positive("screenWidthPix") ?? (moving && fine ? positions.max().map { $0 + 1 } : nil),
+                  span <= 360, width > 0 else { return ([], true) }
+            centers = positions.map { $0 * span / width - span / 2 }
+            singletonSpan = span / width
+        }
+        guard let first = centers.first else { return ([], pixels) }
+        if centers.count == 1 {
+            let halfSpan = singletonSpan / 2
+            return ([first - halfSpan, first + halfSpan], pixels)
+        }
+        var steps = zip(centers.dropFirst(), centers).map { $0 - $1 }
+        func isMonotonic(_ steps: [Double]) -> Bool {
+            steps.allSatisfy { $0 > 0 } || steps.allSatisfy { $0 < 0 }
+        }
+        if !isMonotonic(steps) {
+            // Some native arrays start mid-turn and cross 360° in column order.
+            steps = steps.map { step in
+                guard abs(step) > 180 else { return step }
+                let remainder = (step + 180).truncatingRemainder(dividingBy: 360)
+                return (remainder < 0 ? remainder + 360 : remainder) - 180
+            }
+            guard isMonotonic(steps) else { return ([], pixels) }
+            for index in steps.indices { centers[index + 1] = centers[index] + steps[index] }
+        }
+        let last = centers[centers.count - 1]
+        var edges = [first - steps[0] / 2]
+        edges += zip(centers, steps).map { $0 + $1 / 2 }
+        edges.append(last + steps[steps.count - 1] / 2)
+        guard edges.allSatisfy(\.isFinite), abs(last - first) < 360 else { return ([], pixels) }
+        // On irregular circular grids the seam is the midpoint across the wrap.
+        if abs(edges[edges.count - 1] - edges[0]) > 360 {
+            let turn = last > first ? 360.0 : -360.0
+            edges[0] = (first + last - turn) / 2
+            edges[edges.count - 1] = edges[0] + turn
+        }
+        return (edges, pixels)
+    }
+
+    func inferTotalDeg() -> Double {
+        abs((azimuthEdges.last ?? 0) - (azimuthEdges.first ?? 0))
     }
 
     func metrics(for unitIndex: Int) -> UnitMetrics {

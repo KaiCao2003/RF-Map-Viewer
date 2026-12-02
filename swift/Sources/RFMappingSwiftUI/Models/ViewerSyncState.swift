@@ -78,6 +78,10 @@ struct ViewerSyncState: Equatable, Sendable {
     var overlayLayers: Set<RFOverlayLayer> = []
     var overlayEnabled = true
 
+    var tuningSigmaInReferenceBins: Double {
+        tuningSigmaDegrees * Double(HDTuningData.defaultDisplayBins) / 360
+    }
+
     func changedFields(comparedTo baseline: ViewerSyncState) -> ViewerSyncFields {
         var fields: ViewerSyncFields = []
         if unitID != baseline.unitID { fields.insert(.unit) }

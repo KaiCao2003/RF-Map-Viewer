@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from gui_test_support import tk_test_root
-import rfmapping_viewer.crosscorrelogram_window as window_module
+import addons.ccg.window as window_module
 from rfmapping_viewer.tk_support import TK_AVAILABLE, tk
 
 

@@ -125,6 +125,7 @@ class ViewerSettings:
     tuning_smoothing: bool = True
     tuning_smooth_sigma: float = DEFAULT_HD_SMOOTH_SIGMA
     tuning_compare_scale: bool = False
+    auto_update: bool = True
 
     @classmethod
     def from_mapping(cls, payload: object) -> ViewerSettings:
@@ -230,6 +231,7 @@ class ViewerSettings:
             result_layout_pattern = defaults.rf_result_layout_pattern
 
         return cls(
+            auto_update=boolean("auto_update"),
             show_tuning_curve=boolean("show_tuning_curve"),
             auto_load_tuning_curve=boolean("auto_load_tuning_curve"),
             tuning_curve_session=positive_integer("tuning_curve_session"),

@@ -116,6 +116,11 @@ struct SavedRFResult: Sendable {
                 throw failure("Each nonempty RF needs a center inside its mask.")
             }
         }
+        if let identity = rawManifest["source_path"] {
+            guard let original = identity as? String, matchesSource(original, source.url) else {
+                throw failure("Saved RF mask belongs to a different source file, session or probe.")
+            }
+        }
         guard rawManifest["schema_name"] as? String == "rfmapping-rf-result",
               rawManifest["grid_shape"] as? [Int] == Array(masks.shape.dropFirst()),
               rawManifest["storage_shape"] as? [Int] == masks.shape else {
@@ -230,6 +235,22 @@ struct SavedRFResult: Sendable {
         return details
     }
 
+    static func matchesSource(_ original: String, _ current: URL) -> Bool {
+        guard !original.isEmpty else { return false }
+        let components = original.replacingOccurrences(of: "\\", with: "/")
+        let saved = URL(fileURLWithPath: components.hasPrefix("/") ? components : "/" + components)
+        guard saved.lastPathComponent == current.lastPathComponent else { return false }
+        func sessionTail(_ url: URL) -> ArraySlice<String>? {
+            let parts = url.pathComponents
+            guard let index = parts.firstIndex(where: HDTuningDiscovery.isSessionName) else { return nil }
+            return parts[index...]
+        }
+        if let a = sessionTail(saved), let b = sessionTail(current), a != b { return false }
+        if let a = HDTuningDiscovery.probeName(forRFURL: saved),
+           let b = HDTuningDiscovery.probeName(forRFURL: current), a != b { return false }
+        return true
+    }
+
     private static func readSummary(source: RFMappingData, path: URL, unitIDs: [Int],
                                     manifest: [String: RFMapJSONValue], dimension: String,
                                     polarity: String, layoutPattern: String) throws -> [String: RFMapJSONValue]? {
@@ -243,7 +264,7 @@ struct SavedRFResult: Sendable {
         let url = source.url.deletingLastPathComponent().appendingPathComponent(filename)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let summary = try JSONDecoder().decode([String: RFMapJSONValue].self, from: Data(contentsOf: url))
-        guard case .string(let sourcePath) = summary["source_path"], URL(fileURLWithPath: sourcePath).lastPathComponent == source.url.lastPathComponent,
+        guard case .string(let sourcePath) = summary["source_path"], matchesSource(sourcePath, source.url),
               case .object(let parameters) = summary["parameters"], parameters["rf_type"] == .string(polarity),
               case .array(let times) = parameters["time_range_s"], case .array(let savedTimes) = manifest["time_range_s"],
               times.count == 2, savedTimes.count == 2,

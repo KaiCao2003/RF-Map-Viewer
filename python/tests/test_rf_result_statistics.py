@@ -94,7 +94,8 @@ def test_global_uses_saved_halfopen_window_native_hz_and_population_sd(make_data
     original_manifest = deepcopy(result.manifest)
     text = result_statistics_text(result, data, 42)
     # [0, 10, 20, 30, 40, 50] Hz: mean=25, variance=1750/6.
-    assert "Saved threshold: mean + 1.8 × SD" in text
+    assert "Saved threshold: mean + 1.8 × SD\n" in text
+    assert "Estimated cutoff from the current RF source: 55.7409 Hz" in text
     assert "Computed mean: 25 Hz; SD: 17.0783 Hz (population, ddof=0)" in text
     assert "global native RF grid; 6 bins" in text
     assert "Current-source mean-rate statistics:" in text
@@ -113,7 +114,7 @@ def test_structured_statistics_share_the_diagnostic_values_without_recalculation
     assert statistics.mean_hz == pytest.approx(25)
     assert statistics.sd_hz == pytest.approx(np.std([0, 10, 20, 30, 40, 50]))
     assert statistics.threshold_hz == pytest.approx(25 + 1.8 * np.std([0, 10, 20, 30, 40, 50]))
-    assert statistics.threshold_text == "mean + 1.8 × SD = 55.7409 Hz"
+    assert statistics.threshold_text == "mean + 1.8 × SD (estimated cutoff 55.7409 Hz)"
     assert statistics.scope == "global native RF grid"
     assert statistics.bin_count == 6
     assert statistics.error is None

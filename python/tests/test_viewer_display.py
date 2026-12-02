@@ -155,7 +155,7 @@ class SpatialDisplayGeometryTests(unittest.TestCase):
             "cx": 20.0,
             "cy": 20.0,
             "scale": 1.0,
-            "total_deg": 360.0,
+            "angular_edges_deg": (-180., 180.),
             "ring_span": 7.0,
             "x_groups": [(0, 0)],
             "y_groups": [(0, 0)],

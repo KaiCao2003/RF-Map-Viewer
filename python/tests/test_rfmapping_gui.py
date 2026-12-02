@@ -73,6 +73,7 @@ class MacOSLifecycleTests(unittest.TestCase):
 
     def test_macos_handlers_are_owned_by_application_not_document(self) -> None:
         root = mock.Mock()
+        root._rfm_settings_path = Path("/unused/settings.json")
         root.tk.commands = {}
         root.tk.createcommand.side_effect = lambda name, callback: root.tk.commands.__setitem__(name, callback)
         with (
@@ -170,10 +171,12 @@ class MacOSLifecycleTests(unittest.TestCase):
         )
         application = gui.ViewerApplication.__new__(gui.ViewerApplication)
         application.root = root
+        application.updates = mock.Mock()
         application.quit()
         application.quit()
         self.assertTrue(root._rfm_quitting)
         root.destroy.assert_called_once_with()
+        application.updates.install_on_exit.assert_called_once_with(False)
 
     def test_bundle_prohibits_detached_duplicate_instances(self) -> None:
         build_script = Path(gui.__file__).resolve().parent / "script" / "build_python_stable_macos_app.sh"

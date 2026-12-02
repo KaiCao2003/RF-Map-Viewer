@@ -19,7 +19,8 @@ struct SavedRFResultStatistics: Equatable, Sendable {
     var thresholdText: String? {
         guard let threshold else { return nil }
         guard let thresholdHz else { return threshold }
-        return threshold + " = " + String(format: "%.6g Hz", thresholdHz)
+        let hz = String(format: "%.6g Hz", thresholdHz)
+        return origin == "saved" ? threshold + " = " + hz : threshold + " (estimated cutoff: " + hz + ")"
     }
 
     var meanSDText: String {
@@ -30,7 +31,7 @@ struct SavedRFResultStatistics: Equatable, Sendable {
     }
 
     var detailsText: String {
-        let label = candidateThreshold ? "Saved candidate threshold" : "Saved threshold"
+        let label = candidateThreshold ? "Saved candidate threshold rule" : "Saved threshold rule"
         var lines = [label + ": " + (thresholdText ?? "unavailable (no valid saved SD multiplier)")]
         if let surroundDecay {
             lines.append(String(format: "Saved surround decay: %.6g × SD (one-step seed neighbors)", surroundDecay))

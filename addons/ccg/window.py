@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 from typing import Sequence
 
-from rfmapping_viewer.crosscorrelogram import (
+from .analysis import (
     available_unit_ids,
     compute_crosscorrelograms,
     make_crosscorrelogram_figure,

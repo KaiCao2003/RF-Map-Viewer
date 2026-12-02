@@ -265,6 +265,11 @@ def verify_sources(root: Path, manifest: dict[str, Any]) -> None:
         python_stable["edition"],
         "Python stable APP_EDITION",
     )
+    notes = (root / "release/python-stable.md").read_text(encoding="utf-8")
+    latest = notes.split("\n## ", 1)[0]
+    expect(latest.splitlines()[0], f"## Python {python_stable['release_version']}", "Python release notes version")
+    if f"build **{python_stable['build']}**" not in latest:
+        raise ValueError("Python release notes must name the current macOS build")
     python_stable_env = root / "python/script/python_stable_macos_release.env"
     expect(
         shell_assignment(python_stable_env, "RF_MAPPING_APP_VERSION"),

@@ -22,6 +22,7 @@ import rfmapping_viewer.rf_model as rf_model_module
 import rfmapping_viewer.settings as settings_module
 import rfmapping_viewer.settings_window as settings_window_module
 import rfmapping_viewer.tk_support as tk_support_module
+from addon_test_support import install_test_tools
 from gui_test_support import base_payload, current_rf_payload, tk_test_root, write_payload
 
 
@@ -104,6 +105,7 @@ class TkViewerTests(unittest.TestCase):
         path = Path(self.directory.name) / "viewer.json"
         path.write_text(json.dumps(payload), encoding="utf-8")
         settings_path = Path(self.directory.name) / "settings.json"
+        install_test_tools(settings_path.parent, "ccg")
         lifecycle_platform = "darwin" if self._testMethodName in {
             "test_delayed_macos_document_open_never_opens_file_chooser",
             "test_macos_application_open_shows_nonmodal_welcome",
@@ -237,8 +239,8 @@ class TkViewerTests(unittest.TestCase):
         self.addCleanup(utility.destroy)
         with (
             mock.patch.object(gui.sys, "platform", "darwin"),
-            mock.patch(
-                "rfmapping_viewer.crosscorrelogram_window.CrossCorrelogramWindow",
+            mock.patch.object(
+                self.app._app_root._rfm_application.addons.module("ccg"), "CrossCorrelogramWindow",
                 return_value=utility,
             ) as constructor,
         ):
@@ -260,8 +262,8 @@ class TkViewerTests(unittest.TestCase):
         session = Path(self.directory.name) / "260922_1"
         self.app.data.path = session / "data" / "rfmap" / "ProbeB.rfmap"
         self.app._set_selected_unit_id(8)
-        with mock.patch(
-            "rfmapping_viewer.crosscorrelogram_window.CrossCorrelogramWindow",
+        with mock.patch.object(
+            self.app._app_root._rfm_application.addons.module("ccg"), "CrossCorrelogramWindow",
             return_value=utility,
         ) as constructor:
             self.app._open_crosscorrelogram()
@@ -304,7 +306,8 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(len(root._rfm_viewer_windows), 1)
 
     def test_closing_welcome_keeps_ccg_alive_until_its_own_close(self) -> None:
-        welcome = gui.RFMViewer()
+        with mock.patch.object(gui, "viewer_settings_path", return_value=Path(self.directory.name) / "settings.json"):
+            welcome = gui.RFMViewer()
         root = welcome._app_root
         welcome._open_crosscorrelogram()
         utility = root._rfm_crosscorrelogram_window
@@ -1137,6 +1140,19 @@ class TkViewerTests(unittest.TestCase):
         self.app._draw_timeline()
         self.assertIsNot(self.app._timeline_preview_images[-1], first_atlas)
         self.assertNotEqual(self.app._timeline_preview_cache_key, first_cache_key)
+
+    def test_inspector_smoothed_readout_matches_displayed_maps(self) -> None:
+        self.app.smooth_radius_var.set(2)
+        self.app.x_bins_var.set(2)
+        self.app.flip_y_var.set(True)
+        values, xs, ys = self.app._prepare_rf_plot_matrix()
+        delay, entropy, _, _ = self.app._grouped_temporal_metric_matrices()
+        for row, yg in enumerate(ys):
+            for col, xg in enumerate(xs):
+                _cell, _bins, response, _total, temporal = self.app._displayed_cell_readout((*yg, *xg))
+                self.assertAlmostEqual(response, values[row][col])
+                self.assertAlmostEqual(temporal[1], delay[row][col])
+                self.assertAlmostEqual(temporal[2], entropy[row][col])
 
     def test_same_cell_hover_reuses_computed_text(self) -> None:
         self.app.notebook.select(0)
@@ -3213,7 +3229,7 @@ class TkViewerTests(unittest.TestCase):
         self.app._optional_autoload_generation += 1
         generation = self.app._optional_autoload_generation
         with (
-            mock.patch.object(gui, "discover_probe_geometry", side_effect=slow_probe),
+            mock.patch.object(gui, "discover_probe_geometry_paths", side_effect=slow_probe),
             mock.patch.object(gui, "discover_tuning_curve_path", return_value=None),
         ):
             started = time.perf_counter()
@@ -3251,7 +3267,7 @@ class TkViewerTests(unittest.TestCase):
         with (
             mock.patch.object(
                 gui,
-                "discover_probe_geometry",
+                "discover_probe_geometry_paths",
                 side_effect=AssertionError("must not run on Tk"),
             ),
             mock.patch.object(
@@ -3286,7 +3302,7 @@ class TkViewerTests(unittest.TestCase):
 
         with mock.patch.object(
             gui,
-            "discover_probe_geometry",
+            "discover_probe_geometry_paths",
             side_effect=RuntimeError("unexpected discovery failure"),
         ):
             self.app._optional_autoload_worker(snapshot)

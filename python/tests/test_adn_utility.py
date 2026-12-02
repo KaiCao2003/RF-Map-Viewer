@@ -21,8 +21,8 @@ def test_adn_utility_menu_routes_to_active_viewer(make_viewer):
         mock.patch.object(dormant, "_open_adn_annotation") as open_dormant,
         mock.patch.object(active, "_open_adn_annotation") as open_active,
     ):
-        utilities.invoke("Annotate ADN…")
-        open_active.assert_called_once_with()
+        utilities.invoke("Annotate ROI…")
+        open_active.assert_called_once_with(active._app_root._rfm_application.addons.module("roi").ROIAnnotationWindow)
         open_dormant.assert_not_called()
 
 

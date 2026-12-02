@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.11.18`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.11.19`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -27,6 +27,7 @@ input is never edited; exports are created only when you request them.
 - [Add head-direction and waveform companions](#add-head-direction-and-waveform-companions)
 - [Compare viewer windows](#compare-viewer-windows)
 - [Export data and figures](#export-data-and-figures)
+- [Install utilities](#install-utilities)
 - [Cross-correlogram utility](#cross-correlogram-utility)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [When something is unavailable](#when-something-is-unavailable)
@@ -35,8 +36,7 @@ input is never edited; exports are created only when you request them.
 
 1. Launch **RF Map Viewer**. If no document is supplied, a nonmodal welcome
    window shows **Open RF Map…** and **Recent Documents**. The file chooser
-   opens only when you request it, so **Utilities → Cross-correlogram…** is
-   available immediately without opening an RF map.
+   opens only when requested. **Utilities → Add-ons…** is available here before opening a recording.
 2. Choose a current RF mapping document (.rfmap or .json). You can also use
    **Open…** in the toolbar or **File → Open RF Map in New Window…** to open
    another recording while keeping the current window available.
@@ -117,32 +117,16 @@ The Probe view shows channels and units with known positions:
 Units without usable positions remain part of the RF data but cannot be
 selected by clicking or included by a Probe-region filter.
 
-**Utilities → Annotate ADN…** opens a larger probe view with the complete attached unit
-positions, including units absent from the current RF file. Draw a freehand
-loop to add units to the ADN selection; the dot position determines inclusion.
-Dots use separate colors for HD classes 0–3 and unknown classifications. Use
-the class checkboxes to filter visible dots; loops add only visible units.
-An orange ring marks selected ADN units, and filtering preserves the selection.
-Use **Undo** or **Clear selection** to revise it, and the depth zoom buttons
-and scrollbar for dense regions. Hover a dot in either probe view to see its
-unit **ID**, **x**, and **y** in µm.
+Install **Annotate ROI** from **Utilities → Add-ons…**. With a recording and
+its probe geometry open, launch the tool and choose the ROI name. Draw a loop
+to add units, or edit the selection by unit ID. HD class checkboxes control
+which points the loop can select. The depth controls help separate dense units.
 
-**Save ADN** writes `session/data/adn_neuron.npy`. The NumPy structured array
-has `probe` (Unicode) and `unit_id` (int64) fields, so Probe A and B can share
-one session file without mixing identical unit IDs. Saving replaces the
-current probe's list and preserves other probes. Reopening the annotation
-window reloads the saved IDs. RF, tuning, and position source files are unchanged.
-
-```python
-adn = np.load(session / "data" / "adn_neuron.npy", allow_pickle=False)
-unit_ids = adn["unit_id"][adn["probe"] == "ProbeA"]
-```
-
-Enable **View → Only ADN** to load this recording/probe's saved list and restrict
-unit navigation, probe dots, and new Figure Studio sessions. RF-quality filters
-still apply, but never change the saved anatomical selection. Switching the
-document resets Only ADN; synced windows retain their own recording/probe
-annotations. A synced unit outside the ADN list appears unavailable.
+**Save ROI** writes `session/data/<name>_unit.npy`. Each row records the probe
+and unit ID. Saving one probe preserves the others. The viewer remembers the
+chosen label for future sessions. Existing ADN annotations can still be read.
+Select the ROI filter in **View** to restrict navigation and Figure Studio to
+the saved units for the current probe.
 
 ### Read the views
 
@@ -313,7 +297,13 @@ multi-page figure layout:
 
 1. Choose **All** or individual units. The available unit list
    follows the active unit and Probe filters.
-2. Choose the output format: **PDF**, **PNG**, or **SVG**.
+2. Choose **PDF**, **PNG**, or **SVG**, then choose a **Figure style**.
+   **Detailed** is the default and includes the page title, unit ID, and plot
+   settings. Choose **Slides / poster** for white, unboxed panels with the
+   axes, units, scales, and curve labels needed to read each plot. A page with
+   one plot exports with a narrow white margin, ready to place in a slide.
+   Pages with several plots keep the spacing you set in the editor. Add titles
+   and captions in your slide or poster layout.
 3. Add pages, give each page a clear name, and add the desired plot types.
    Drag a view on the page to move it. Drag its lower-right corner to resize,
    or choose **Small**, **Wide**, **Tall**, **Large**, or **Full** from the
@@ -324,6 +314,11 @@ multi-page figure layout:
 4. Choose the destination and select **Export**. Every selected unit receives
    the same page template. Check the page count and destination reported when
    the export finishes.
+
+On Cartesian maps from the square-stimulus experiments, **Slides / poster**
+labels elevation in degrees relative to the middle stimulus row, increasing
+upward. The heatmap cells retain their original values. Fine-resolution moving
+stimuli can have a horizontal axis in screen pixels.
 
 **Normalize per unit** is on by default. Each unit uses its own RF color range
 and waveform amplitude range, matching the main viewer; the numeric values and
@@ -338,7 +333,7 @@ track cached plot pixels immediately; a fresh render follows on release.
 
 Use **Layout → Save Layout…** (**⌘S**) to save a `.rfmlayout` file, and
 **Layout → Load Layout…** (**⌘⇧L**) to restore it. Layouts include page names,
-plot types, positions, sizes, normalization, output format, RF sum/subtraction
+plot types, positions, sizes, normalization, output format, figure style, RF sum/subtraction
 ranges, Timeline range and active bin, time-bin grouping, spatial grouping,
 palette, smoothing, and HD display settings. Loading keeps the current source,
 attached companions, and selected units. The source's time and spatial axes
@@ -351,9 +346,30 @@ different state, or load saved layout settings. Indexed RF maps must finish
 caching before multi-unit figure export is available. PDF creates a multi-page file; PNG and SVG create
 page-based output directories with a manifest. SVG embeds a lossless PNG.
 
+### Install utilities
+
+Open **Utilities → Add-ons…** from Welcome or an open document. The list
+checks the official GitHub release catalog. Choose a utility to install,
+update or uninstall. Installed tools also work offline.
+
+**Generate probe and waveforms** takes a Kilosort folder. Choose a probe,
+an output folder (normally the session's `data` directory) and one or both outputs.
+
+- **Probe positions** writes `spike_position/ProbeA/positions.probe` (or
+  `ProbeB`) and channel geometry. Positions use the median x/y of spikes
+  on the unit's most frequent shank. The default selection uses curated
+  good units. Choose all units to include unlabeled clusters.
+- **Waveforms** reads the corresponding interleaved little-endian int16 AP
+  recording. Enter its actual sampling rate, channel count including sync
+  channels, and µV per count. The generator uses the Kilosort channel map
+  and spike samples to average up to 500 complete snippets per unit,
+  spanning 0.5 ms before to 1.5 ms after each spike. It writes a schema-v4
+  companion in `waveform/ProbeA` or `waveform/ProbeB`. Existing output
+  directories are protected. Reload the RF document after generation.
+
 ### Cross-correlogram utility
 
-On macOS, open **RF Map Viewer → Utilities → Cross-correlogram…** to compare
+Install **Cross-correlogram** from **Add-ons…**, then open it from **Utilities** to compare
 two or three units from one session and probe. Choose the session folder, the
 probe, and the units; two units produce one pair and three units produce all
 three pairwise plots. The default bin width is 1 ms and the default window is
@@ -406,6 +422,19 @@ of **⌘** on Windows. NumLock and ScrollLock do not disable viewer shortcuts.
   displayed as zero.
 
 ---
+
+## Python 1.11.19 for macOS and Windows
+
+Figure Studio offers Detailed and Slides / poster output. Slides / poster keeps
+scientific axes, units and color scales while omitting acquisition and processing
+details. Export uses the current probe region and unit filters and records the
+companion files used to render the plots.
+
+RF polar plots and click selection use calibrated azimuth bins. The Inspector
+reports the displayed smoothed values. RF matrix export protects open recording
+inputs, and saved RF overlays check their recording and probe identity. The ROI
+annotation add-on supports selecting a unit by ID and prompts before closing
+with unsaved changes. The macOS build is 111019 and the Windows build is 11120.
 
 ## Stable viewer 1.11.18: saved-result coordinate matching
 
@@ -738,14 +767,21 @@ Opening the app without a path shows the native file chooser. Release packages
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.11.18` / `111018`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.11.19` / `111019`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh
 ```
 
-Stable 1.11.1 targets Windows x64 as a portable ZIP and an Inno Setup installer
-(Windows build 11101). On a Windows build host with Python 3.14, PyInstaller,
+The packaged macOS and Windows viewers enable **Auto Update** by default.
+Use **Settings → General** to turn it off or check manually. Background checks
+run at startup at most once a day. A downloaded update installs on quit or
+immediately with **Update Now**. **Skip This Version** suppresses that release.
+Windows Setup uses the normal Windows elevation prompt. Portable updates
+preserve the extraction location and personal files. Both builders require Go 1.25 or later.
+
+Version 1.11.19 targets Windows x64 as a portable ZIP and an Inno Setup installer
+(Windows build 11120). On a Windows build host with Python 3.14, PyInstaller,
 and Inno Setup 6 installed, build and smoke-test both artifacts with:
 
 ```powershell
@@ -754,9 +790,12 @@ script/build_python_stable_windows_app.ps1
 
 The Windows artifacts are:
 
-- `RF_Map_Viewer-python-1.11.1-full-windows-x64-portable.zip`
-- `RF_Map_Viewer-python-1.11.1-full-windows-x64-setup.exe`
-- `SHA256SUMS-python-1.11.1-full-windows-x64.txt`
+- `RF_Map_Viewer-python-1.11.19-full-windows-x64-build11120-portable.zip`
+- `RF_Map_Viewer-python-1.11.19-full-windows-x64-build11120-setup.exe`
+- `SHA256SUMS-python-1.11.19-full-windows-x64-build11120.txt`
+
+Setup registers RF Map Viewer in File Explorer’s **Open with** menu for RF
+`.rfmap` and `.json` files. Use **Ctrl+Shift+W** to close all viewer windows.
 
 The versioned outputs are written under `dist/windows/`; the builder verifies
 the portable executable and a silent temporary installation with the RF

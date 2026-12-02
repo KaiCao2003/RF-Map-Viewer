@@ -55,6 +55,11 @@ jobs:
             args+=(--tag "$GITHUB_REF_NAME")
           fi
           python3 release/verify_versions.py "${args[@]}"
+      - name: Check the selected Windows candidate
+        if: github.event_name == 'workflow_dispatch' && inputs.component == 'python-stable-windows' && steps.versions.outputs.python_stable_build_windows != 'true'
+        run: |
+          echo "::error::The Windows release is pinned to an older version. Select the matching release revision to build its candidate."
+          exit 1
 
   build-python-stable:
     name: Build Python stable (macOS arm64)
@@ -63,6 +68,13 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: release/updater/go.sum
+      - name: Test desktop updater
+        working-directory: release/updater
+        run: go test ./...
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -117,6 +129,13 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: release/updater/go.sum
+      - name: Test desktop updater
+        working-directory: release/updater
+        run: go test ./...
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -151,11 +170,15 @@ jobs:
 
   build-swift:
     name: Build Swift stable
-    if: (github.event_name == 'workflow_dispatch' && inputs.component == 'swift') || github.ref_name == needs.validate-versions.outputs.swift_tag
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.component == 'swift') || github.ref_name == needs.validate-versions.outputs.swift_tag
     needs: validate-versions
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: release/updater/go.sum
       - name: Test Swift viewer
         timeout-minutes: 10
         working-directory: swift
@@ -178,9 +201,11 @@ jobs:
           path: ${{ runner.temp }}/swift-native-rendering/
           if-no-files-found: ignore
       - name: Build Swift macOS archive
+        if: github.event_name != 'pull_request'
         working-directory: swift
         run: script/build_macos_app.sh
       - uses: actions/upload-artifact@v6
+        if: github.event_name != 'pull_request'
         with:
           name: swift-${{ needs.validate-versions.outputs.swift_release }}
           path: swift/dist/${{ needs.validate-versions.outputs.swift_artifact }}
@@ -189,7 +214,7 @@ jobs:
 
   build-web:
     name: Build Web stable
-    if: (github.event_name == 'workflow_dispatch' && inputs.component == 'web') || github.ref_name == needs.validate-versions.outputs.web_tag
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.component == 'web') || github.ref_name == needs.validate-versions.outputs.web_tag
     needs: validate-versions
     runs-on: ubuntu-24.04
     steps:
@@ -216,9 +241,11 @@ jobs:
           npm test
           npm run build
       - name: Build Web release archive
+        if: github.event_name != 'pull_request'
         working-directory: web
         run: deploy/build_release_archive.sh
       - uses: actions/upload-artifact@v6
+        if: github.event_name != 'pull_request'
         with:
           name: web-${{ needs.validate-versions.outputs.web_release }}
           path: |

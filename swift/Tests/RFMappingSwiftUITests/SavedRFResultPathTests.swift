@@ -38,6 +38,17 @@ final class SavedRFResultPathTests: XCTestCase {
         XCTAssertEqual(try SavedRFResult.resultURL(source: regular, layoutPattern: pattern).lastPathComponent, "regular_261026_2.npz")
     }
 
+    func testSavedSourcesCanMoveMountsButNotSessionsProbesOrStimulusConditions() {
+        let current = URL(fileURLWithPath: "/volume/261026_2/data/rfmapping/ProbeA/map.rfmap")
+        XCTAssertTrue(SavedRFResult.matchesSource("/original/261026_2/data/rfmapping/ProbeA/map.rfmap", current))
+        for other in ["/original/261026_3/data/rfmapping/ProbeA/map.rfmap",
+                      "/original/261026_2/data/rfmapping/ProbeB/map.rfmap",
+                      "/original/261026_2/data/rfmapping_off/ProbeA/map.rfmap",
+                      "/original/other.rfmap"] {
+            XCTAssertFalse(SavedRFResult.matchesSource(other, current))
+        }
+    }
+
     func testInvalidLayoutAndResultInputsAreRejected() {
         for pattern in ["", "   ", "[", #"\k<missing>"#] {
             XCTAssertThrowsError(try SavedRFResult.validateLayoutPattern(pattern))

@@ -6,58 +6,27 @@ generation behind uses `1.10.x`. Patch numbers identify coordinated or
 target-specific releases within that feature generation; supported input
 contracts are stated explicitly rather than inferred from the patch number.
 
-Python 1.11.18 rejects saved RF results whose coordinates differ from the open
-document even when the grid size matches. Swift 1.11.0 aligns the core viewer
-with this release: presentation-based Hz, saved results and statistics, full
-Reload, persistent overlay visibility, and HD-class-aware ADN annotation.
-CCG and the newer Python Figure Studio/PDF features remain outside this update.
-
 The Free-Moving alpha application has been retired from the active source and
 release workflow. Its historical Git tags and published artifacts are retained.
 The Python package and generic launcher now identify the stable viewer.
 
-Python 1.11.16 groups result summaries by dimension and exact analysis window,
-sharing mean/SD only when their origin, provenance, and values match. Thresholds
-and result status remain separate. Per-unit saved baseline statistics are read
-directly and distinguished from computed native RF values. Loading progress
-identifies tuning-curve, probe, waveform, and reload saved-result work after RF
-unit loading completes. macOS build 111016 and Windows build 11117 share the
-viewer source; Swift and Web releases are unchanged.
+Python 1.11.19 (macOS build 111019 and Windows build 11120) and
+Swift 1.11.1 (build 111001) include automatic GitHub updates and an opt-in
+utility catalog. Desktop builders require Go 1.25 or later. The independent
+`addons-v*` tags publish a catalog and a separate archive for each utility.
+Set each changed utility's version in `addons/catalog.json` before publishing
+a new catalog tag. Figure Studio adds compact slides and poster output, and
+exports the current probe region and unit selection.
 
-Python 1.11.14 keeps Inspector above its owning viewer and presents concise
-result summaries with saved threshold multipliers, computed mean/SD, and
-result status. Detailed metadata remains available separately. The scientific
-calculations are unchanged. macOS build 111014 and Windows build 11115 share
-the viewer source; Swift and Web releases are unchanged.
+Python 1.11.18 rejects saved RF detections whose recorded coordinates differ
+from the open RF document, including shifted or reversed grids with unchanged
+dimensions. Legacy results without coordinate metadata remain supported.
+The macOS Apple Silicon build is 111018.
 
-Python 1.11.13 adds saved SD threshold multipliers and computed current-source
-mean-rate mean/SD to **Inspector → Saved results**, separately for 1D and 2D.
-Computed values use the saved time window and recorded spatial reference.
-Original detector numerical statistics and temporal aggregation were not saved;
-these values do not reconstruct them. Missing or unsupported window/reference
-provenance remains unavailable. macOS build 111013 and Windows build 11114
-share the viewer source, with no changes to Swift or Web releases.
-
-Python 1.11.12 adds **Settings → Paths** for RF result path regex rules,
-syntax validation, default restoration, and current-document path previews.
-macOS Apple Silicon build 111012 and Windows x64 build 11113 use the same
-viewer source. Swift and Web retain their existing releases.
-
-Windows 1.11.10 (build 11112) fixes blank Figure Studio previews and retains
-the shared Mac 1.11.10 viewer features on Windows x64, including ADN annotation, configurable RF overlays, Inspector,
-and Ctrl+R document reload. Its installer and portable ZIP are built from the
-same source and tested on Windows.
-
-Python 1.11.5 adds four independent excitatory/inhibitory 2D/1D overlay
-checkboxes and supports multiple saved RF component centers. It targets macOS
-Apple Silicon, build 111005. The published Windows
-release remains 1.11.2, build 11102, from its separate packaging commit.
-
-Python 1.11.2 adds configurable saved RF overlays and aligned RF/Results plots,
-restores native macOS welcome controls, and supports trackpad scrolling in
-Settings and Timeline. Unit and response details move to View → Inspector, and
-missing companion panels start folded. The macOS build is 111002; Windows
-remains at 1.11.1.
+Swift 1.11.0 aligns the core viewer with Python 1.11.18: presentation-based Hz,
+saved results and statistics, full Reload, persistent overlay visibility, and
+HD-class-aware ADN annotation. Its macOS build is 111000. CCG and the newer
+Python Figure Studio/PDF features remain outside this update.
 
 Python 1.11.1 corrects RF Hz to counts divided by saved
 presentation counts and response-window seconds, adds the saved RF Results
@@ -70,9 +39,8 @@ component tag and artifact name:
 
 | Component | Release | Tag | Channel |
 | --- | --- | --- | --- |
-| Python stable (macOS) | `1.11.18` | `python-v1.11.18` | stable |
-| Python stable (Windows x64, build 11115) | `1.11.14` | `python-v1.11.14` | stable |
-| Swift | `1.11.0` | `swift-v1.11.0` | stable |
+| Python stable (macOS and Windows x64) | `1.11.19` | `python-v1.11.19` | stable |
+| Swift stable | `1.11.1` | `swift-v1.11.1` | stable |
 | Web | `1.10.2` | `web-v1.10.2` | stable |
 
 Published downloads and checksums are available from the repository
@@ -144,14 +112,9 @@ selection, the schema-v4 SpikeInterface waveform viewer/exporter, and matching
 rectangle/polar and palette keyboard shortcuts.
 
 Each active component records a `feature_generation_offset` from the Python
-stable reference. Swift 1.11 uses offset `0` for the aligned core viewer;
-Web retains offset `-1` and its `1.10.x` series. The manifest records their
-released versions independently of unreleased source updates.
-
-The Windows 1.11.2 packages were published from commit
-[`2e517d0`](https://github.com/KaiCao2003/RF-Map-Viewer/commit/2e517d05737cf297704c7e3df9ac735d09f42e1c).
-This macOS release branch retains the prior Windows packaging declarations;
-they do not describe those separately published assets.
+stable reference. Swift uses offset `0` for the aligned `1.11.x` core viewer;
+Web retains offset `-1` and its `1.10.x` series. The manifest records released versions
+independently of unreleased source updates.
 
 `versions.json` is the canonical machine-readable manifest. Validate every
 runtime, package, and build declaration from the repository root with:
@@ -182,34 +145,3 @@ installer, and Windows checksum file to that release. Preserve the tag and
 all existing macOS assets; do not replace attachments. Record the Windows
 build commit in the GitHub release body so both platforms' provenance remains
 explicit.
-
-### Windows 1.11.10
-
-Dispatch `python-stable-windows` from the reviewed packaging branch. After the
-Windows tests and portable/installed smoke checks pass, publish the portable
-ZIP, installer, and Windows checksum file under `python-v1.11.10`, recording the
-build commit and workflow URL in the release notes. Preserve existing tags and
-assets. Windows build 11110 fits the 16-bit VERSIONINFO component limit.
-
-### Windows 1.11.11 (historical)
-
-Create the final candidate commit with `[skip ci]` in its message and explicitly
-dispatch `python-stable-windows`. The dispatch runs the Windows tests and
-packaging checks; the commit marker prevents the later tag push from rebuilding
-and replacing the tested packages. Download the successful run artifacts, verify
-their checksums, and test the native Figure Studio preview before publishing.
-Create `python-v1.11.11` at that exact commit, confirm no tag build is running,
-then publish those three Windows artifacts with the commit and workflow URL
-in the release notes. Preserve every `python-v1.11.10` asset.
-
-### Windows 1.11.10, corrected build 11112
-
-Keep application, package, installer, and Windows ProductVersion at 1.11.10;
-Windows FileVersion is 1.11.10.11112. Windows artifact names include `build11112`
-so this revision can be attached alongside the original 1.11.10 downloads.
-Build with an explicit `python-stable-windows` dispatch from the correction
-branch. Validate the exact candidate and record its source commit and workflow.
-Upload only the three uniquely named Windows files to the existing
-`python-v1.11.10` release without clobbering or moving its tag. Preserve its
-macOS and original Windows assets. Point recommended downloads to build 11112,
-mark Windows 1.11.11 superseded in its notes, and mark 1.11.10 latest.

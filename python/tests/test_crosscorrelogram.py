@@ -9,7 +9,7 @@ import pytest
 from matplotlib.colors import to_rgba
 from PIL import Image
 
-from rfmapping_viewer.crosscorrelogram import (
+from addons.ccg.analysis import (
     available_unit_ids,
     compute_crosscorrelograms,
     make_crosscorrelogram_figure,

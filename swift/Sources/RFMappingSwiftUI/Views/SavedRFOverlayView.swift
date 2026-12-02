@@ -48,18 +48,15 @@ func drawSavedRFRectangles(context: inout GraphicsContext, store: RFMappingStore
 
 func drawSavedRFPolar(context: inout GraphicsContext, store: RFMappingStore, layout: PolarLayout, resultOnly: Bool) {
     for cell in store.savedOverlayCells {
-        guard let column = layout.xGroups.firstIndex(where: { $0.start <= cell.x && cell.x <= $0.end }),
+        guard cell.x + 1 < layout.azimuthEdges.count,
               let row = layout.yGroups.firstIndex(where: { $0.start <= cell.y && cell.y <= $0.end }),
               let ring = layout.ringRows.firstIndex(of: row) else { continue }
-        let x = layout.xGroups[column], y = layout.yGroups[row]
-        let xFraction = Double(cell.x - x.start) / Double(x.end - x.start + 1)
-        let xWidth = 1 / Double(x.end - x.start + 1)
+        let y = layout.yGroups[row]
         let reverse = store.polarRadiusMode == .displayBottomInner ? !store.flipY : false
         let yFraction = Double(reverse ? y.end - cell.y : cell.y - y.start) / Double(y.end - y.start + 1)
         let yWidth = 1 / Double(y.end - y.start + 1)
-        let degrees = layout.totalDegrees / Double(layout.xGroups.count)
-        let theta1 = (90 + layout.totalDegrees / 2 - degrees * (Double(column) + xFraction)) * .pi / 180
-        let theta2 = theta1 - degrees * xWidth * .pi / 180
+        let theta1 = layout.theta(at: cell.x)
+        let theta2 = layout.theta(at: cell.x + 1)
         let inner = Double(innerBlankRows) + (Double(ring) + yFraction) * Double(layout.ringSpan)
         let outer = inner + yWidth * Double(layout.ringSpan)
         let path = polarCellPath(center: layout.center, scale: layout.scale, rInner: inner, rOuter: outer,
@@ -78,7 +75,7 @@ func drawSavedRFPolar(context: inout GraphicsContext, store: RFMappingStore, lay
             ), triangle: false)
         }
         if resultOnly && cell.center1D {
-            let angle = cell.oneDAxis == "y" ? (90 + layout.totalDegrees / 2) * .pi / 180 : (theta1 + theta2) / 2
+            let angle = cell.oneDAxis == "y" ? layout.theta(at: 0) : (theta1 + theta2) / 2
             let radius = cell.oneDAxis == "x"
                 ? (Double(innerBlankRows) + Double(layout.yGroups.count) * Double(layout.ringSpan)) * Double(layout.scale) + 7
                 : (inner + outer) / 2 * Double(layout.scale)

@@ -295,6 +295,7 @@ struct FigureExportRenderer {
         let plots = page.plots.map { placement in
             makePlotDescriptor(
                 placement: placement,
+                snapshot: viewerSnapshot,
                 unitID: unitID,
                 originalUnitIndex: originalUnitIndex,
                 companions: companions,
@@ -317,6 +318,7 @@ struct FigureExportRenderer {
 
     private func makePlotDescriptor(
         placement: FigurePlotPlacement,
+        snapshot: ViewerSyncState,
         unitID: Int,
         originalUnitIndex: Int,
         companions: FigureExportCompanions,
@@ -345,11 +347,19 @@ struct FigureExportRenderer {
                 )
             }
             do {
+                let curve = try hdTuning.processedCurve(
+                    unitID: unitID, displayBins: snapshot.tuningBins,
+                    smoothing: snapshot.tuningSmoothing, sigma: snapshot.tuningSigmaInReferenceBins
+                )
+                guard curve.ratesHz.contains(where: \.isFinite) else {
+                    return .init(id: placement.id, kind: placement.kind,
+                                 placeholder: "No sampled head directions for this unit.")
+                }
                 return .init(
                     id: placement.id,
                     kind: placement.kind,
                     placeholder: nil,
-                    hdCurve: try hdTuning.processedCurve(unitID: unitID),
+                    hdCurve: curve,
                     probePayload: nil
                 )
             } catch {
@@ -1173,9 +1183,9 @@ struct FigureExportRenderer {
                 selectedCell: selectedCell,
                 timelineRangeAnchorMS: snapshot.timelineRangeAnchorMS,
                 timelineScrollFraction: snapshot.timelineScrollFraction,
-                hdDisplayBins: HDTuningData.defaultDisplayBins,
-                hdSmoothing: true,
-                hdSmoothSigma: HDTuningData.defaultSmoothSigma,
+                hdDisplayBins: HDTuningData.normalizedDisplayBinCount(snapshot.tuningBins),
+                hdSmoothing: snapshot.tuningSmoothing,
+                hdSmoothSigma: snapshot.tuningSigmaInReferenceBins,
                 waveformChannelMode: companions.waveformChannelMode.rawValue,
                 sharedWaveformAmplitudeLimitMicrovolts: waveformLimit,
                 unitQualityFilter: FigureManifestUnitQualityFilter(
@@ -2195,6 +2205,7 @@ private struct FigureExportPlotView: View {
                     title: plot.kind.label,
                     curve: curve,
                     polar: plot.kind == .hdPolar,
+                    snapshot: descriptor.viewerSnapshot,
                     unitID: descriptor.unitID
                 )
             } else if let probePayload = plot.probePayload {
@@ -2376,12 +2387,8 @@ private struct SharedRFExportPlotView: View {
         context.fill(innerCircle, with: .color(Color.white))
         context.stroke(innerCircle, with: .color(.secondary), lineWidth: 0.5)
 
-        let thetaEdges = (0...layout.xGroups.count).map {
-            Double.pi / 180 * (
-                90 + layout.totalDegrees / 2
-                    - layout.totalDegrees * Double($0) / Double(layout.xGroups.count)
-            )
-        }
+        let thetaEdges = layout.thetaEdges
+        guard !thetaEdges.isEmpty else { return }
         for (ringIndex, displayRow) in layout.ringRows.enumerated() {
             let rInner = CGFloat(innerBlankRows) + CGFloat(ringIndex) * layout.ringSpan
             let rOuter = rInner + layout.ringSpan
@@ -2473,6 +2480,7 @@ private struct HDCurveExportView: View {
     let title: String
     let curve: ProcessedHDCurve
     let polar: Bool
+    let snapshot: ViewerSyncState
     let unitID: Int
 
     var body: some View {
@@ -2481,7 +2489,8 @@ private struct HDCurveExportView: View {
             drawTitle(
                 context: &context,
                 title: title,
-                subtitle: "Unit ID \(unitID); 30 display bins; circular Gaussian smoothing"
+                subtitle: "Unit ID \(unitID); \(curve.ratesHz.count) display bins; "
+                    + (snapshot.tuningSmoothing ? "smoothing σ \(formatPos(snapshot.tuningSigmaDegrees))°" : "unsmoothed")
             )
             if polar {
                 drawPolarCurve(context: &context, size: size)
@@ -2495,21 +2504,12 @@ private struct HDCurveExportView: View {
     private func drawLineCurve(context: inout GraphicsContext, size: CGSize) {
         let rect = CGRect(x: 52, y: 66, width: max(10, size.width - 76), height: max(10, size.height - 102))
         context.stroke(Path(rect), with: .color(.secondary.opacity(0.6)), lineWidth: 1)
-        let high = max(curve.ratesHz.max() ?? 0, 1e-12)
+        let high = max(curve.ratesHz.filter(\.isFinite).max() ?? 0, 1e-12)
         let centered = curve.centeredOnZero()
-        var path = Path()
-        for index in centered.ratesHz.indices {
-            let point = CGPoint(
-                x: rect.minX + rect.width * CGFloat((centered.anglesDegrees[index] + 180) / 360),
-                y: rect.maxY - rect.height * CGFloat(centered.ratesHz[index] / high)
-            )
-            if index == 0 {
-                path.move(to: point)
-            } else {
-                path.addLine(to: point)
-            }
+        drawHDSegments(context: &context, curve: centered, circular: false) { angle, rate in
+            CGPoint(x: rect.minX + rect.width * CGFloat((angle + 180) / 360),
+                    y: rect.maxY - rect.height * CGFloat(rate / high))
         }
-        context.stroke(path, with: .color(.blue), lineWidth: 2)
         for (angle, label) in [(-180, "180°"), (-90, "270°"), (0, "0°"), (90, "90°"), (180, "180°")] {
             let x = rect.minX + rect.width * CGFloat(angle + 180) / 360
             context.draw(
@@ -2528,7 +2528,7 @@ private struct HDCurveExportView: View {
     private func drawPolarCurve(context: inout GraphicsContext, size: CGSize) {
         let center = CGPoint(x: size.width / 2, y: size.height / 2 + 18)
         let radius = max(10, min(size.width, size.height) * 0.34)
-        let high = max(curve.ratesHz.max() ?? 0, 1e-12)
+        let high = max(curve.ratesHz.filter(\.isFinite).max() ?? 0, 1e-12)
         for fraction in [0.25, 0.5, 0.75, 1.0] {
             let r = radius * CGFloat(fraction)
             context.stroke(
@@ -2537,22 +2537,11 @@ private struct HDCurveExportView: View {
                 lineWidth: 1
             )
         }
-        var path = Path()
-        for index in 0...curve.ratesHz.count {
-            let sourceIndex = index % curve.ratesHz.count
-            let vector = hdScreenVector(angleDegrees: curve.anglesDegrees[sourceIndex])
-            let r = radius * CGFloat(curve.ratesHz[sourceIndex] / high)
-            let point = CGPoint(
-                x: center.x + r * CGFloat(vector.x),
-                y: center.y + r * CGFloat(vector.y)
-            )
-            if index == 0 {
-                path.move(to: point)
-            } else {
-                path.addLine(to: point)
-            }
+        drawHDSegments(context: &context, curve: curve, circular: true) { angle, rate in
+            let vector = hdScreenVector(angleDegrees: angle)
+            let r = radius * CGFloat(rate / high)
+            return CGPoint(x: center.x + r * CGFloat(vector.x), y: center.y + r * CGFloat(vector.y))
         }
-        context.stroke(path, with: .color(.blue), lineWidth: 2)
         for angle in [0, 90, 180, 270] {
             let vector = hdScreenVector(angleDegrees: Double(angle))
             context.draw(

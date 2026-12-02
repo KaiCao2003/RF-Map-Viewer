@@ -339,6 +339,8 @@ run_pyinstaller() {
     --workpath "$WORK_DIR/build" \
     --specpath "$WORK_DIR" \
     --additional-hooks-dir "$PYINSTALLER_HOOKS" \
+    --hidden-import pynapple \
+    --hidden-import tkinter.simpledialog \
     --hidden-import matplotlib.backends.backend_tkagg \
     --exclude-module h5py \
     --add-data "$SUPPORT_DOCUMENTATION:." \
@@ -347,6 +349,10 @@ run_pyinstaller() {
 }
 
 run_pyinstaller
+UPDATER="$APP_BUNDLE/Contents/MacOS/RFMapUpdater"
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go -C "$ROOT_DIR/../release/updater" build -trimpath \
+  -ldflags "-s -w -X main.component=python -X main.currentVersion=$APP_VERSION -X main.currentBuild=$APP_BUILD" -o "$UPDATER" .
+[[ "$("$UPDATER" identity)" == "python $APP_VERSION $APP_BUILD" ]] || fail "Incorrect updater identity"
 
 "$PLIST_BUDDY" -c "Set :CFBundleDisplayName $APP_NAME" "$INFO_PLIST"
 "$PLIST_BUDDY" -c "Set :CFBundleShortVersionString $APP_VERSION" "$INFO_PLIST"

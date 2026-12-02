@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from gui_test_support import tk_test_root
-from rfmapping_viewer.adn_annotation_window import ADNAnnotationWindow, HD_CLASS_STYLES
+from addons.roi.window import ROIAnnotationWindow, HD_CLASS_STYLES
 from rfmapping_viewer.adn_selection import load_adn_units, save_adn_units
 from rfmapping_viewer.companions import ProbeGeometry, ProbeUnitPosition
 from rfmapping_viewer.tk_support import ttk
@@ -27,7 +27,7 @@ def annotation(tmp_path):
     output_path = tmp_path / "adn_neuron.npy"
     save_adn_units(output_path, "ProbeA", {13})
     saved = []
-    dialog = ADNAnnotationWindow(
+    dialog = ROIAnnotationWindow(
         root, geometry, output_path, saved.append,
         hd_classes={10: 0, 11: 1, 12: 2, 13: 3, 14: None},
     )
@@ -121,7 +121,7 @@ def test_minimum_window_size_keeps_annotation_actions_visible(annotation):
     dialog.update()
     inspector = dialog.unit_list.master
     buttons = [child for child in inspector.winfo_children() if isinstance(child, ttk.Button)]
-    assert {button.cget("text") for button in buttons} == {"Undo", "Clear selection", "Save ADN", "Close"}
+    assert {button.cget("text") for button in buttons} == {"Undo", "Clear selection", "Save ROI", "Close"}
     for button in buttons:
         top = button.winfo_rooty() - dialog.winfo_rooty()
         assert 0 <= top < top + button.winfo_height() <= dialog.winfo_height()

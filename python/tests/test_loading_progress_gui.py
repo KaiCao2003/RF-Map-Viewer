@@ -49,7 +49,7 @@ def test_startup_phases_and_waveform_remain_visible_after_rf_cache_completes(
         assert release[kind].wait(10), f"Test did not release {kind}"
         return result
 
-    monkeypatch.setattr(gui, "discover_probe_geometry", lambda _path: read("probe", None))
+    monkeypatch.setattr(gui, "discover_probe_geometry_paths", lambda _path: read("probe", None))
     monkeypatch.setattr(gui, "discover_tuning_curve_path", lambda *_args: read("tuning", tuning_path))
     monkeypatch.setattr(app.data, "waveform_plot_payload", lambda unit, _mode: read("waveform", waveform_payload(unit)))
     app.show_waveform_var.set(True)

@@ -59,7 +59,7 @@ class ADNSelectionTests(unittest.TestCase):
         source = Path("/recordings/m21/261006_3/data/rfmapping/good/window/ProbeA/regular.rfmap")
         self.assertEqual(
             adn_selection_path(source),
-            Path("/recordings/m21/261006_3/data/adn_neuron.npy"),
+            Path("/recordings/m21/261006_3/data/ROI_unit.npy"),
         )
         self.assertIsNone(adn_selection_path(Path("/exports/regular_261006_3_A.rfmap")))
 
@@ -97,3 +97,25 @@ class ADNSelectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_named_roi_imports_legacy_adn_for_all_probes_and_preserves_source(tmp_path):
+    from rfmapping_viewer.adn_selection import remembered_roi, remember_roi, roi_name
+    import pytest
+
+    source = tmp_path / "261006_3" / "data" / "regular.rfmap"
+    target = adn_selection_path(source, "adn")
+    legacy = target.with_name("adn_neuron.npy")
+    save_adn_units(legacy, "ProbeA", [9])
+    save_adn_units(legacy, "ProbeB", [42])
+    assert remembered_roi(source, tmp_path / "pref") == "adn"
+    assert load_adn_units(target, "ProbeB") == {42}
+    save_adn_units(target, "ProbeA", [4])
+    assert load_adn_units(legacy, "ProbeA") == {9}
+    assert load_adn_units(target, "ProbeB") == {42}
+    assert load_adn_units(adn_selection_path(source, "LM"), "ProbeA") == set()
+    remember_roi(tmp_path / "pref", " AV ")
+    assert remembered_roi(source, tmp_path / "pref") == "AV"
+    for label in ["", "../data", "a/b", "a\\b", "NUL.v1", "end.", "a\x00b"]:
+        with pytest.raises(ValueError):
+            roi_name(label)

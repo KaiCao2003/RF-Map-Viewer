@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import PurePosixPath
 import re
 import subprocess
@@ -11,7 +12,7 @@ import sys
 
 
 SYNTHETIC_FIXTURE = "python/tests/fixtures/release_smoke_rf.json"
-INPUT_SUFFIXES = {".rfmap", ".tc", ".probe", ".mat", ".h5", ".hdf5", ".nwb", ".csv", ".ipynb"}
+INPUT_SUFFIXES = {".rfmap", ".tc", ".probe", ".mat", ".npy", ".npz", ".h5", ".hdf5", ".nwb", ".csv", ".ipynb"}
 PACKAGE_SUFFIXES = {".zip", ".dmg", ".pkg", ".exe", ".p12", ".pfx", ".pem", ".key"}
 SECRETS = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{50,}|AKIA[0-9A-Z]{16}")
 PRIVATE_HOME = re.compile(rb"/(?:Users|home)/(?!developer(?:/|\b)|tester(?:/|\b)|rfmapping(?:/|\b))[^\s\"'/]+")
@@ -39,6 +40,18 @@ def reason(path: str, data: bytes) -> str | None:
     if parts.suffix.lower() == ".json" and (b'"unitsSpikeCounts"' in data or b'"occupancyTimeSec"' in data):
         if path != SYNTHETIC_FIXTURE or len(data) > 16_384 or b"synthetic release smoke test" not in data:
             return "RF result data; only the small, marked synthetic fixture is permitted"
+    if parts.suffix.lower() == ".json":
+        try:
+            payload = json.loads(data)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return None
+        if isinstance(payload, dict) and payload and (
+            {"unit_id", "firing_rate_hz", "occupancy_time_s"} <= payload.keys()
+            or {"units", "schema_version", "occupancy_time_s"} <= payload.keys()
+            or all(key.lstrip("-").isdigit() and isinstance(values, list) and len(values) == 180
+                   for key, values in payload.items())
+        ):
+            return "HD tuning result data"
     return None
 
 

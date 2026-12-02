@@ -1,0 +1,26 @@
+name: Publish viewer add-ons
+
+on:
+  push:
+    tags: ["addons-v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Build catalog and individual utility downloads
+        run: python release/build_addons.py dist/addons
+      - name: Publish catalog
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/addons/* \
+            --verify-tag --latest=false --title "RF Map Viewer Add-ons ${GITHUB_REF_NAME#addons-v}" \
+            --notes "Open Utilities → Add-ons in RF Map Viewer to install or update individual utilities."

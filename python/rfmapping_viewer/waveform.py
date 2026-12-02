@@ -27,6 +27,8 @@ from typing import Any, Literal, Mapping
 import numpy as np
 from numpy.typing import NDArray
 
+from rfmapping_viewer.export_inputs import FrozenFileIdentity
+
 
 WAVEFORM_SCHEMA_NAME = "rfmapping-spikeinterface-waveforms"
 WAVEFORM_SCHEMA_VERSION = 4
@@ -107,6 +109,7 @@ class WaveformUnitTemplate:
     summary: WaveformUnitSummary
     template_uv: NDArray[np.float64]
     source_path: Path
+    identity: FrozenFileIdentity
 
 
 @dataclass(frozen=True, slots=True)
@@ -508,6 +511,7 @@ class WaveformArtifactStore:
             if not path.is_file():
                 raise WaveformArtifactError(f"Required waveform file not found: {path}")
 
+        manifest_identity = FrozenFileIdentity.capture(self.manifest_path)
         try:
             raw_manifest = json.loads(self.manifest_path.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
@@ -524,6 +528,8 @@ class WaveformArtifactStore:
                 f"Required waveform file not found: {self.units_path}"
             )
 
+        self.source_identities = (manifest_identity, *(FrozenFileIdentity.capture(path)
+                                  for path in (self.channels_path, self.waveform_time_path, self.units_path)))
         channels = self._load_channels()
         self.channels = channels
         self.channel_ids = _readonly_int_array(
@@ -546,6 +552,10 @@ class WaveformArtifactStore:
             summaries
         )
         self.unit_scope = str(_require_mapping(manifest["units"], "manifest.units")["scope"])
+        for identity in self.source_identities:
+            identity.verify_path()
+        # The array LRU may evict a previewed unit before the export hashes it.
+        self._template_identities: dict[int, FrozenFileIdentity] = {}
         self._template_cache_size = template_cache_size
         self._template_cache: OrderedDict[int, WaveformUnitTemplate] = OrderedDict()
         self._template_cache_lock = threading.Lock()
@@ -580,6 +590,11 @@ class WaveformArtifactStore:
             self.waveform_time_path,
             self.units_path,
         )
+
+    @property
+    def loaded_input_identities(self) -> tuple[FrozenFileIdentity, ...]:
+        with self._template_cache_lock:
+            return (*self.source_identities, *self._template_identities.values())
 
     @property
     def cached_unit_ids(self) -> tuple[int, ...]:
@@ -820,8 +835,17 @@ class WaveformArtifactStore:
         summary = self.summary_for(unit_id)
         return (*self.source_paths, self._unit_template_path(summary))
 
+    def template_identity(self, unit_id: int) -> FrozenFileIdentity:
+        summary = self.summary_for(unit_id)
+        with self._template_cache_lock:
+            identity = self._template_identities.get(summary.unit_id)
+        if identity is not None:
+            return identity
+        return FrozenFileIdentity.capture(self._unit_template_path(summary))
+
     def _read_template(self, summary: WaveformUnitSummary) -> WaveformUnitTemplate:
         template_path = self._unit_template_path(summary)
+        identity = FrozenFileIdentity.capture(template_path)
         expected_header = (
             "sample_index",
             *(f"chidx_{index:03d}_uv" for index in range(len(self.channels))),
@@ -871,7 +895,8 @@ class WaveformArtifactStore:
                 f"{template_path.name} row count does not match waveform_time.csv"
             )
         values.setflags(write=False)
-        return WaveformUnitTemplate(summary, values, template_path)
+        identity.verify_path()
+        return WaveformUnitTemplate(summary, values, template_path, identity)
 
     def load_unit_template(self, unit_id: int) -> WaveformUnitTemplate:
         summary = self.summary_for(unit_id)
@@ -888,6 +913,9 @@ class WaveformArtifactStore:
             if cached is not None:
                 self._template_cache.move_to_end(normalized)
                 return cached
+            previous = self._template_identities.setdefault(normalized, loaded.identity)
+            if previous != loaded.identity:
+                raise RuntimeError(f"Waveform template changed after it was loaded: {loaded.source_path}")
             self._template_cache[normalized] = loaded
             self._template_cache.move_to_end(normalized)
             while len(self._template_cache) > self._template_cache_size:

@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 
 from PIL import Image, ImageTk
 
-from rfmapping_viewer.figure_export import DEFAULT_PAGE_SIZE
+from rfmapping_viewer.figure_export import DEFAULT_PAGE_SIZE, FIGURE_CANVAS_OFFSET
 from rfmapping_viewer.figure_layout import (
     FRAME_PRESETS,
     GRID_COLUMNS,
@@ -45,6 +45,7 @@ class FigurePageCanvas(tk.Canvas):
         self.frames: tuple[Frame, ...] = ()
         self.titles: tuple[str, ...] = ()
         self.selected: int | None = None
+        self.include_details = True
         self._image: Image.Image | None = None
         self._photo = None
         self._ghost_photo = None
@@ -62,8 +63,16 @@ class FigurePageCanvas(tk.Canvas):
         self.bind("<Up>", lambda event: self._key_move(event, 0, -1))
         self.bind("<Down>", lambda event: self._key_move(event, 0, 1))
 
-    def set_frames(self, frames: Sequence[Frame], titles: Sequence[str], selected=None):
+    def set_frames(
+        self, frames: Sequence[Frame], titles: Sequence[str], selected=None,
+        *, include_details: bool = True,
+    ):
         self._cancel()
+        if include_details != self.include_details:
+            self.include_details = include_details
+            if self._image is not None:
+                self._image.close()
+                self._image = None
         # Keep the released layout visible while its full-resolution render is
         # in flight. Dragging and window resizing never run the plot renderer.
         if (
@@ -73,14 +82,15 @@ class FigurePageCanvas(tk.Canvas):
             and tuple(frames) != self.frames
         ):
             composed = Image.new("RGB", DEFAULT_PAGE_SIZE, "white")
-            header = self._image.crop(
-                (0, 0, DEFAULT_PAGE_SIZE[0], page_grid_box(DEFAULT_PAGE_SIZE)[1])
-            )
-            composed.paste(header, (0, 0))
-            header.close()
+            if self.include_details:
+                header = self._image.crop(
+                    (0, 0, DEFAULT_PAGE_SIZE[0], page_grid_box(DEFAULT_PAGE_SIZE)[1])
+                )
+                composed.paste(header, (0, 0))
+                header.close()
             for old, new in zip(self.frames, frames):
-                crop = self._image.crop(frame_pixel_box(old, DEFAULT_PAGE_SIZE))
-                left, top, right, bottom = frame_pixel_box(new, DEFAULT_PAGE_SIZE)
+                crop = self._image.crop(self._page_box(old))
+                left, top, right, bottom = self._page_box(new)
                 resized = crop.resize(
                     (right - left, bottom - top), Image.Resampling.BILINEAR
                 )
@@ -97,7 +107,12 @@ class FigurePageCanvas(tk.Canvas):
     def set_image(self, image: Image.Image) -> None:
         if self._image is not None:
             self._image.close()
-        self._image = image.copy()
+        offset = image.info.get(FIGURE_CANVAS_OFFSET)
+        if offset is None:
+            self._image = image.copy()
+        else:
+            self._image = Image.new("RGB", DEFAULT_PAGE_SIZE, "white")
+            self._image.paste(image, offset)
         self._message = ""
         self._draw()
 
@@ -108,9 +123,12 @@ class FigurePageCanvas(tk.Canvas):
         self._message = message
         self._draw()
 
+    def _page_box(self, frame: Frame) -> tuple[int, int, int, int]:
+        return frame_pixel_box(frame, DEFAULT_PAGE_SIZE, include_details=self.include_details)
+
     def _box(self, frame: Frame) -> tuple[float, float, float, float]:
         x0, y0 = self._origin
-        left, top, right, bottom = frame_pixel_box(frame, DEFAULT_PAGE_SIZE)
+        left, top, right, bottom = self._page_box(frame)
         return (
             x0 + left * self._scale,
             y0 + top * self._scale,
@@ -222,7 +240,9 @@ class FigurePageCanvas(tk.Canvas):
             return
         gesture["moved"] = True
         column, row, span_x, span_y = gesture["frame"]
-        grid_left, grid_top, grid_right, grid_bottom = page_grid_box(DEFAULT_PAGE_SIZE)
+        grid_left, grid_top, grid_right, grid_bottom = page_grid_box(
+            DEFAULT_PAGE_SIZE, include_details=self.include_details
+        )
         cell_x = (grid_right - grid_left) / GRID_COLUMNS * self._scale
         cell_y = (grid_bottom - grid_top) / GRID_ROWS * self._scale
         left, top, right, bottom = gesture["box"]
@@ -250,9 +270,7 @@ class FigurePageCanvas(tk.Canvas):
         self.delete("gesture")
         self.create_rectangle(*gesture["box"], fill="white", outline="", tags="gesture")
         if self._image is not None:
-            crop = self._image.crop(
-                frame_pixel_box(gesture["frame"], DEFAULT_PAGE_SIZE)
-            )
+            crop = self._image.crop(self._page_box(gesture["frame"]))
             size = (
                 max(1, round(ghost_box[2] - ghost_box[0])),
                 max(1, round(ghost_box[3] - ghost_box[1])),

@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from rfmapping_gui import RFMViewer
+    from rfmapping_viewer.updates import DesktopUpdates
 
 
 class SettingsValidationError(ValueError):
@@ -51,8 +52,9 @@ class SettingsWindow(tk.Toplevel):
 
     TAB_NAMES = ("General", "RF Map", "Waveform", "Tuning Curve", "Paths")
 
-    def __init__(self, owner: RFMViewer):
+    def __init__(self, owner: RFMViewer, updates: DesktopUpdates | None = None):
         self.owner = owner
+        self.updates = updates
         self._app_root = owner._app_root
         super().__init__(self._app_root)
         self.title("Settings")
@@ -399,6 +401,15 @@ class SettingsWindow(tk.Toplevel):
             tab, 11, "Initial tab", self.default_viewer_tab_var,
             tuple(VIEWER_TABS.values()),
         )
+        updates = self.updates
+        if updates is not None and updates.package:
+            self._section_label(tab, "Software updates", 12)
+            ttk.Checkbutton(tab, text="Auto Update", variable=updates.enabled, command=updates.toggle).grid(
+                row=13, column=0, sticky="w",
+            )
+            ttk.Button(tab, textvariable=updates.check_label, command=lambda: updates.check(manual=True)).grid(
+                row=13, column=1, sticky="w",
+            )
 
     def _labeled_entry(
         self,
@@ -888,6 +899,7 @@ class SettingsWindow(tk.Toplevel):
         except ValueError as exc:
             raise SettingsValidationError("Paths", str(exc)) from exc
         return ViewerSettings(
+            auto_update=self._app_root._rfm_settings.auto_update,
             show_tuning_curve=bool(self.show_tuning_curve_var.get()),
             auto_load_tuning_curve=bool(self.auto_load_tuning_curve_var.get()),
             tuning_curve_session=tuning_curve_session,

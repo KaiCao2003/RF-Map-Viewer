@@ -18,8 +18,9 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 import numpy as np
-from rfmapping_viewer.adn_selection import adn_selection_path, load_adn_units
-from rfmapping_viewer.adn_annotation_window import ADNAnnotationWindow, draw_unit_tooltip
+from rfmapping_viewer.adn_selection import adn_selection_path, load_adn_units, remembered_roi, remember_roi
+from rfmapping_viewer.addons import AddonStore
+from rfmapping_viewer.addons_window import AddonsWindow
 from rfmapping_viewer.inspector import RFInspector
 from rfmapping_viewer.figure_export import (
     ExportPage,
@@ -37,6 +38,7 @@ from rfmapping_viewer.companions import (
     TuningCurveData,
     center_tuning_curve_on_zero,
     discover_probe_geometry,
+    discover_probe_geometry_paths,
     discover_tuning_curve_path,
     head_direction_unit_vector,
     load_probe_geometry,
@@ -74,6 +76,7 @@ from rfmapping_viewer.constants import (
     WAVEFORM_CHANNEL_MODE_LABELS,
     _RECORDING_SESSION_RE,
 )
+from rfmapping_viewer.spatial_geometry import angular_column
 from rfmapping_viewer.display import (
     PreparedSpatialMatrix,
     _nullable_array_list,
@@ -140,9 +143,11 @@ from rfmapping_viewer.settings import (
     viewer_settings_path,
 )
 from rfmapping_viewer.settings_window import SettingsWindow
+from rfmapping_viewer.updates import DesktopUpdates
 from rfmapping_viewer.tk_support import (
     TK_AVAILABLE,
     allow_macos_fullscreen_resize,
+    draw_unit_tooltip,
     filedialog,
     messagebox,
     scroll_canvas_precise,
@@ -159,6 +164,9 @@ class ViewerApplication:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.closing_all = False
+        self.addons = AddonStore(root._rfm_settings_path.parent / "addons")
+        self.addons_window = None
+        self.updates = DesktopUpdates(root, lambda: self.quit(relaunch_update=True), self.quit_if_no_windows)
         for keysym in ("o", "O"):
             root.bind_all(f"<Control-{keysym}>", self.open_json)
         root.bind_all("<Control-comma>", self.show_settings)
@@ -182,6 +190,8 @@ class ViewerApplication:
             self.add_utilities_menu(self.menu)
             self.add_file_menu(self.menu, self.close_active_window)
             root.configure(menu=self.menu)
+        else:
+            root.bind_all("<Control-Shift-W>", self.close_all_windows)
 
     def current_viewer(self) -> RFMViewer | None:
         windows = self.root._rfm_viewer_windows
@@ -223,16 +233,42 @@ class ViewerApplication:
             parent = tk.Menu(menu, name="apple", tearoff=False)
             menu.add_cascade(label="RF Map Viewer", menu=parent)
         utilities = tk.Menu(parent, tearoff=False)
-        utilities.add_command(label="Cross-correlogram…", command=self.open_crosscorrelogram)
-        utilities.add_command(label="Annotate ADN…", command=self.open_adn_annotation)
+        def populate():
+            utilities.delete(0, "end")
+            utilities.add_command(label="Add-ons…", command=self.manage_addons)
+            installed = self.addons.installed()
+            if installed:
+                utilities.add_separator()
+            for item in sorted(installed.values(), key=lambda entry: entry.name):
+                utilities.add_command(label=item.name + "…", command=lambda key=item.id: self.open_addon(key))
+            if sys.platform != "darwin":
+                self.updates.add_menu_items(utilities, refresh_on_post=False)
+        populate()
+        utilities.configure(postcommand=populate)
         parent.add_cascade(label="Utilities", menu=utilities)
+        if sys.platform == "darwin":
+            self.updates.add_menu_items(parent)
 
-    def open_adn_annotation(self) -> None:
+    def manage_addons(self):
+        if self.addons_window is None or not self.addons_window.winfo_exists():
+            self.addons_window = AddonsWindow(self.root, self.addons)
+            self.watch_utility(self.addons_window)
+        self.addons_window.lift()
+
+    def open_addon(self, key):
+        try:
+            window = self.addons.module(key).open_tool(self)
+            if isinstance(window, tk.Toplevel):
+                self.watch_utility(window)
+        except Exception as exc:
+            messagebox.showerror("Open add-on", str(exc), parent=self.current_viewer() or self.root)
+
+    def open_roi_annotation(self, window_type) -> None:
         viewer = self.current_viewer()
         if viewer is None or not viewer._viewer_ready:
-            messagebox.showinfo("Annotate ADN", "Open a recording's RF map to annotate its probe units.", parent=self.root)
+            messagebox.showinfo("Annotate ROI", "Open a recording's RF map to annotate its probe units.", parent=self.root)
             return
-        viewer._open_adn_annotation()
+        viewer._open_adn_annotation(window_type)
 
     def add_file_menu(self, menu: tk.Menu, close: Callable[[], None]) -> None:
         file_menu = tk.Menu(menu, tearoff=False)
@@ -254,7 +290,7 @@ class ViewerApplication:
     def add_close_all_command(self, menu: tk.Menu) -> None:
         menu.add_command(
             label="Close All Windows",
-            accelerator="Option-Command-w" if sys.platform == "darwin" else "",
+            accelerator="Option-Command-w" if sys.platform == "darwin" else "Ctrl+Shift+W",
             command=self.close_all_windows,
         )
 
@@ -285,8 +321,7 @@ class ViewerApplication:
             if window._startup_chooser_frame is not None:
                 window._startup_chooser_frame.refresh_recent_documents([])
 
-    def open_crosscorrelogram(self) -> None:
-        from rfmapping_viewer.crosscorrelogram_window import CrossCorrelogramWindow
+    def open_crosscorrelogram(self, window_type) -> None:
 
         window = self.root._rfm_crosscorrelogram_window
         if window is not None and window.winfo_exists():
@@ -305,7 +340,7 @@ class ViewerApplication:
             selected = viewer._selected_unit_id_value()
             if selected is not None:
                 unit_ids = (selected,)
-        window = CrossCorrelogramWindow(
+        window = window_type(
             self.root, session_dir=session_dir, probe_name=probe_name, unit_ids=unit_ids,
         )
         menu = tk.Menu(window, tearoff=False)
@@ -313,21 +348,27 @@ class ViewerApplication:
         self.add_file_menu(menu, window.destroy)
         window.configure(menu=menu)
         self.root._rfm_crosscorrelogram_window = window
-        window.bind("<Destroy>", self.utility_destroyed, add="+")
+        self.watch_utility(window)
         primary = "Command" if sys.platform == "darwin" else "Control"
         for keysym in ("w", "W"):
             window.bind(f"<{primary}-{keysym}>", lambda _event: window.destroy())
         if sys.platform == "darwin":
             window.bind("<Command-Option-w>", self.close_all_windows)
             window.bind("<Command-Option-KeyPress>", self.close_all_option_key)
+        else:
+            window.bind("<Control-Shift-W>", self.close_all_windows)
         window.lift()
         window.focus_set()
 
-    def utility_destroyed(self, event: tk.Event) -> None:
-        if event.widget is self.root._rfm_crosscorrelogram_window:
-            self.root._rfm_crosscorrelogram_window = None
-            if not self.root._rfm_quitting:
+    def watch_utility(self, window):
+        def destroyed(event):
+            if event.widget is not window:
+                return
+            if window is self.root._rfm_crosscorrelogram_window:
+                self.root._rfm_crosscorrelogram_window = None
+            if not self.root._rfm_quitting and self.root._rfm_utility_close_after is None:
                 self.root._rfm_utility_close_after = self.root.after_idle(self.finish_utility_close)
+        window.bind("<Destroy>", destroyed, add="+")
 
     def finish_utility_close(self) -> None:
         self.root._rfm_utility_close_after = None
@@ -336,7 +377,8 @@ class ViewerApplication:
     def quit_if_no_windows(self) -> None:
         if sys.platform == "darwin" or self.closing_all or self.root._rfm_quitting:
             return
-        if any(isinstance(window, tk.Toplevel) for window in self.root.winfo_children()):
+        if any(isinstance(window, tk.Toplevel) and window is not self.updates.dialog
+               for window in self.root.winfo_children()):
             return
         self.quit()
 
@@ -345,13 +387,23 @@ class ViewerApplication:
         window = focused.winfo_toplevel() if focused is not None else self.current_viewer()
         if isinstance(window, RFInspector):
             window.withdraw()
+        elif window is None:
+            return
+        elif any(window is getattr(viewer, "_adn_window", None) for viewer in self.root._rfm_viewer_windows):
+            window.request_close()
         elif isinstance(window, RFMViewer):
             window._close_window()
-        elif window is not None and window is not self.root:
-            window.destroy()
+        elif window is not self.root:
+            protocol = window.protocol("WM_DELETE_WINDOW")
+            if protocol:
+                window.tk.call(protocol)
+            elif not hasattr(window, "can_close") or window.can_close():
+                window.destroy()
 
     def close_all_windows(self, _event: object | None = None) -> str:
         if self._export_is_running("closing all windows"):
+            return "break"
+        if not self._confirm_windows():
             return "break"
         self.closing_all = True
         try:
@@ -379,9 +431,23 @@ class ViewerApplication:
         )
         return True
 
-    def quit(self, _event: object | None = None) -> None:
+    def _confirm_windows(self) -> bool:
+        for window in self.root.winfo_children():
+            if hasattr(window, "can_close") and not window.can_close():
+                return False
+        return all(window._confirm_adn_close() for window in self.root._rfm_viewer_windows)
+
+    def quit(self, _event: object | None = None, *, relaunch_update: bool = False) -> None:
         if self.root._rfm_quitting or self._export_is_running("quitting RF Map Viewer"):
             return
+        if not self._confirm_windows():
+            return
+        try:
+            self.updates.install_on_exit(relaunch_update)
+        except OSError as exc:
+            messagebox.showerror("Software Update", str(exc), parent=self.root)
+            if relaunch_update:
+                return
         self.root._rfm_quitting = True
         if self.root._rfm_utility_close_after is not None:
             self.root.after_cancel(self.root._rfm_utility_close_after)
@@ -427,7 +493,6 @@ class RFMViewer(tk.Toplevel):
             self._app_root._rfm_crosscorrelogram_window = None
             self._app_root._rfm_utility_close_after = None
             self._app_root._rfm_settings_tab = "General"
-            self._app_root._rfm_tuning_cache = {}
             self._app_root._rfm_viewer_windows = []
             self._app_root._rfm_pairing_enabled = False
             self._app_root._rfm_pairing_state = None
@@ -614,8 +679,9 @@ class RFMViewer(tk.Toplevel):
         self.spatial_region: SpatialRegion | None = None
         self.only_adn_var = tk.BooleanVar(value=False)
         self.adn_unit_ids: set[int] = set()
-        self._adn_path = adn_selection_path(data.path)
-        self._adn_window: ADNAnnotationWindow | None = None
+        self.roi_name = remembered_roi(data.path, self._app_root._rfm_settings_path.with_name("roi-name.json"))
+        self._adn_path = adn_selection_path(data.path, self.roi_name)
+        self._adn_window = None
         self._probe_drag_start: tuple[float, float] | None = None
         self._probe_drag_end: tuple[float, float] | None = None
         self._probe_press_canvas: tuple[float, float] | None = None
@@ -1265,9 +1331,10 @@ class RFMViewer(tk.Toplevel):
         )
         self._unit_filter_menu_index = view_menu.index("end")
         view_menu.add_checkbutton(
-            label="Only ADN", variable=self.only_adn_var,
+            label=f"Only ROI · {self.roi_name}", variable=self.only_adn_var,
             command=self._on_only_adn_toggled,
         )
+        self._roi_menu_index = view_menu.index("end")
         self._view_menu = view_menu
         if sys.platform != "darwin":
             view_menu.add_separator()
@@ -1307,7 +1374,7 @@ class RFMViewer(tk.Toplevel):
         self._app_root._rfm_application.add_recent_menu(file_menu)
 
     def _open_crosscorrelogram(self) -> None:
-        self._app_root._rfm_application.open_crosscorrelogram()
+        self._app_root._rfm_application.open_addon("ccg")
 
     def _build_layout(self) -> None:
         self.columnconfigure(0, weight=0)
@@ -2561,6 +2628,7 @@ class RFMViewer(tk.Toplevel):
 
     def _show_shortcuts(self) -> None:
         primary = "Command" if sys.platform == "darwin" else "Ctrl"
+        close_all = "Command+Option+W" if sys.platform == "darwin" else "Ctrl+Shift+W"
         messagebox.showinfo(
             "Keyboard Shortcuts",
             "← / →   Previous / next unit\n"
@@ -2581,7 +2649,8 @@ class RFMViewer(tk.Toplevel):
             f"{primary}+R   Reload current document and companions\n"
             f"{primary}+E   Open figure exporter\n"
             f"{primary}+Shift+E   Export displayed data CSV\n"
-            f"{primary}+W   Close current window",
+            f"{primary}+W   Close current window\n"
+            f"{close_all}   Close all windows",
             parent=self,
         )
 
@@ -2618,6 +2687,8 @@ class RFMViewer(tk.Toplevel):
         if sys.platform == "darwin":
             self.bind("<Command-Option-w>", self._app_root._rfm_application.close_all_windows)
             self.bind("<Command-Option-KeyPress>", self._app_root._rfm_application.close_all_option_key)
+        else:
+            self.bind("<Control-Shift-W>", self._app_root._rfm_application.close_all_windows)
         self._app_root._rfm_active_viewer = self
 
     def _active_viewer(self) -> RFMViewer:
@@ -2713,9 +2784,9 @@ class RFMViewer(tk.Toplevel):
     def _unit_filter_status(self, unit_id: int | None = None) -> str | None:
         if self.only_adn_var.get():
             if not self.adn_unit_ids:
-                return "No ADN units saved for this probe. Use Annotate ADN… to select and save units."
+                return f"No {self.roi_name} units saved for this probe. Use the Annotate ROI add-on to select units."
             if unit_id is not None and unit_id not in self.adn_unit_ids:
-                return f"Cluster {unit_id} is hidden by Only ADN."
+                return f"Cluster {unit_id} is outside ROI {self.roi_name}."
         if not self.settings.rf_filter_units_with_zero_bins:
             return None
         visible = self._local_quality_visible_unit_ids()
@@ -2772,6 +2843,13 @@ class RFMViewer(tk.Toplevel):
         if self.only_adn_var.get():
             return [unit_id for unit_id in unit_ids if unit_id in self.adn_unit_ids]
         return unit_ids
+
+    def _exportable_unit_ids(self) -> list[int]:
+        units = self._local_visible_unit_ids()
+        if self.spatial_region is None or self.probe_geometry is None:
+            return units
+        in_region = set(self.probe_geometry.unit_ids_in_region(self.spatial_region, units))
+        return [unit_id for unit_id in units if unit_id in in_region]
 
     def _local_unit_is_visible(self, unit_id: int) -> bool:
         if self.only_adn_var.get() and unit_id not in self.adn_unit_ids:
@@ -2871,6 +2949,11 @@ class RFMViewer(tk.Toplevel):
         else:
             status = f"{len(ready)} windows · matching unit lists"
 
+        if active and any(
+            window.data.x_positions != ready[0].data.x_positions or
+            window.data.y_positions != ready[0].data.y_positions for window in ready[1:]
+        ):
+            status += " · Cell selection uses source indices; spatial coordinates differ"
         windows = self._app_root._rfm_viewer_windows
         for window in windows:
             if not hasattr(window, "pair_windows_var"):
@@ -3406,7 +3489,7 @@ class RFMViewer(tk.Toplevel):
                     return
             except tk.TclError:
                 pass
-        window = SettingsWindow(active)
+        window = SettingsWindow(active, self._app_root._rfm_application.updates)
         self._app_root._rfm_settings_window = window
         window.lift()
         window.focus_force()
@@ -3579,6 +3662,10 @@ class RFMViewer(tk.Toplevel):
     def _dispatch_macos_open_application(self) -> None:
         self._app_root._rfm_application.reopen()
 
+    def _confirm_adn_close(self) -> bool:
+        window = getattr(self, "_adn_window", None)
+        return window is None or not window.winfo_exists() or window.confirm_close()
+
     def _close_window(self, _event: object | None = None) -> None:
         if _active_export_jobs(self._app_root, self):
             messagebox.showinfo(
@@ -3587,7 +3674,8 @@ class RFMViewer(tk.Toplevel):
                 parent=self,
             )
             return
-        self.destroy()
+        if self._confirm_adn_close():
+            self.destroy()
 
     def _quit_application(self, _event: object | None = None) -> None:
         self._app_root._rfm_application.quit()
@@ -3814,7 +3902,6 @@ class RFMViewer(tk.Toplevel):
             "probe_geometry": None,
             "tuning_path": None,
             "tuning_identity": None,
-            "tuning_signature": None,
             "tuning_data": None,
             "tuning_error": None,
             "worker_error": None,
@@ -3834,14 +3921,15 @@ class RFMViewer(tk.Toplevel):
                 self._optional_result_queue.put({
                     "generation": snapshot["generation"], "data_path": data_path, "loading": "probe",
                 })
-                geometry = discover_probe_geometry(data_path)
-                if geometry is not None:
-                    geometry = data.attach_probe_geometry(
-                        geometry.positions_path,
-                        geometry.channels_path,
-                        probe_name=geometry.probe_name,
-                    )
-                result["probe_geometry"] = geometry
+                try:
+                    found = discover_probe_geometry_paths(data_path)
+                    if found is not None:
+                        name, positions, channels = found
+                        geometry, identities = data.read_probe_geometry(positions, channels, probe_name=name)
+                        result.update(probe_geometry=geometry, probe_identities=identities)
+                except Exception as exc:
+                    result["probe_error"] = str(exc)
+                    result["worker_error"] = f"{type(exc).__name__}: {exc}"
             if snapshot["load_tuning"]:
                 self._optional_result_queue.put({
                     "generation": snapshot["generation"], "data_path": data_path, "loading": "tuning",
@@ -3861,7 +3949,6 @@ class RFMViewer(tk.Toplevel):
                     tuning_data = TuningCurveData.load(identity.path)
                     identity.verify_path()
                     result["tuning_identity"] = identity
-                    result["tuning_signature"] = (identity.mtime_ns, identity.size)
                     result["tuning_data"] = tuning_data
                     raw_rates = tuning_data.rates_for(int(snapshot["cluster_id"]))
                     if raw_rates is not None:
@@ -3874,7 +3961,7 @@ class RFMViewer(tk.Toplevel):
         except Exception as exc:
             result["worker_error"] = f"{type(exc).__name__}: {exc}"
             if snapshot.get("load_tuning"):
-                if isinstance(exc, (ImportError, OSError, ValueError)):
+                if isinstance(exc, (ImportError, OSError, ValueError, RuntimeError)):
                     result["tuning_error"] = str(exc)
                 else:
                     result["tuning_error"] = "Could not auto-load tuning curves."
@@ -3921,9 +4008,16 @@ class RFMViewer(tk.Toplevel):
             and self.probe_geometry is None
         ):
             geometry = current_result.get("probe_geometry")
-            if geometry is None or isinstance(geometry, ProbeGeometry):
-                self.probe_geometry = geometry
-                self._probe_static_signature = None
+            if isinstance(geometry, ProbeGeometry):
+                try:
+                    self.data._publish_probe_geometry(geometry, current_result["probe_identities"])
+                except (OSError, ValueError, RuntimeError) as exc:
+                    current_result["probe_error"] = str(exc)
+                else:
+                    self.probe_geometry = geometry
+                    self._probe_static_signature = None
+            if current_result.get("probe_error"):
+                self.status_label.configure(text=f"Probe: {current_result['probe_error']}")
 
         if (
             self.show_tuning_curve_var.get()
@@ -3944,23 +4038,13 @@ class RFMViewer(tk.Toplevel):
                 else:
                     try:
                         self.data._publish_hd_tuning(identity, tuning_data)
-                    except (OSError, ValueError) as exc:
+                    except (OSError, ValueError, RuntimeError) as exc:
                         tuning_data = None
                         current_result["tuning_error"] = str(exc)
             if isinstance(tuning_data, TuningCurveData):
                 self.tuning_curve_data = tuning_data
                 self._tuning_curve_error = None
                 self._tuning_scale_cache = None
-                signature = current_result.get("tuning_signature")
-                if (
-                    isinstance(signature, tuple)
-                    and len(signature) == 2
-                    and isinstance(tuning_path, Path)
-                ):
-                    self._app_root._rfm_tuning_cache[str(tuning_path)] = (
-                        *signature,
-                        tuning_data,
-                    )
                 processed = current_result.get("processed")
                 processed_cluster = int(current_result["processed_cluster"])
                 if (
@@ -4021,14 +4105,7 @@ class RFMViewer(tk.Toplevel):
         previous_candidate = self._tuning_curve_candidate
         try:
             data = self.data.attach_hd_tuning(resolved)
-            identity = self.data._hd_tuning_identity
-            if identity is not None:
-                self._app_root._rfm_tuning_cache[str(resolved)] = (
-                    identity.mtime_ns,
-                    identity.size,
-                    data,
-                )
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             if show_error:
                 self.tuning_curve_data = previous_data
                 self._tuning_curve_error = previous_error
@@ -4105,7 +4182,7 @@ class RFMViewer(tk.Toplevel):
                 self._infer_attached_channels_path(positions),
                 probe_name=probe_name_for_json(self.data.path) or positions.parent.name,
             )
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             self.probe_geometry = previous_geometry
             if show_error:
                 messagebox.showerror("Could not attach probe geometry", str(exc), parent=self)
@@ -4797,10 +4874,12 @@ class RFMViewer(tk.Toplevel):
             self.probe_geometry.probe_name if self.probe_geometry is not None else None
         )
 
-    def _open_adn_annotation(self) -> None:
+    def _open_adn_annotation(self, window_type=None) -> None:
+        if window_type is None:
+            window_type = self._app_root._rfm_application.addons.module("roi").ROIAnnotationWindow
         if self._adn_path is None:
             messagebox.showinfo(
-                "No recording session", "Open an RF file inside its recording session to save session/data/adn_neuron.npy.",
+                "No recording session", "Open an RF file inside its recording session to save the named ROI in session/data.",
                 parent=self,
             )
             return
@@ -4824,13 +4903,19 @@ class RFMViewer(tk.Toplevel):
                 tuning_path = discover_tuning_curve_path(self.data.path, self.settings.tuning_curve_session)
                 if tuning_path is not None:
                     tuning = TuningCurveData.load(tuning_path)
-            self._adn_window = ADNAnnotationWindow(
+            self._adn_window = window_type(
                 self, full_geometry, self._adn_path, self._on_adn_saved,
-                hd_classes=tuning.hd_classes if tuning is not None else {},
+                hd_classes=tuning.hd_classes if tuning is not None else {}, on_roi_changed=self._change_roi,
             )
             self._adn_window.bind("<Destroy>", self._on_adn_window_destroyed, add="+")
         except (OSError, ValueError) as exc:
-            messagebox.showerror("Could not open ADN annotation", str(exc), parent=self)
+            messagebox.showerror("Could not open ROI annotation", str(exc), parent=self)
+
+    def _change_roi(self, label: str, path: Path, selected: set[int]) -> None:
+        remember_roi(self._app_root._rfm_settings_path.with_name("roi-name.json"), label)
+        self.roi_name, self._adn_path = label, path
+        self._view_menu.entryconfigure(self._roi_menu_index, label=f"Only ROI · {label}")
+        self._on_adn_saved(selected)
 
     def _on_adn_window_destroyed(self, event: tk.Event) -> None:
         if event.widget is not self._adn_window:
@@ -4846,7 +4931,7 @@ class RFMViewer(tk.Toplevel):
             if self._adn_path is None or probe_name is None:
                 self.only_adn_var.set(False)
                 messagebox.showinfo(
-                    "No recording session", "Open a recording with a known session and probe to use Only ADN.",
+                    "No recording session", "Open a recording with a known session and probe to filter by ROI.",
                     parent=self,
                 )
                 return
@@ -4854,7 +4939,7 @@ class RFMViewer(tk.Toplevel):
                 self.adn_unit_ids = load_adn_units(self._adn_path, probe_name)
             except (OSError, ValueError) as exc:
                 self.only_adn_var.set(False)
-                messagebox.showerror("Could not load ADN units", str(exc), parent=self)
+                messagebox.showerror("Could not load ROI units", str(exc), parent=self)
                 return
         self._reconcile_unit_filter_selection()
         self._update_all()
@@ -6692,6 +6777,44 @@ class RFMViewer(tk.Toplevel):
         )
         return f"{unit_info}\n{spike_time}"
 
+    def _displayed_cell_readout(self, cell):
+        y_start, _, x_start, _ = cell
+        unit = self.unit_idx.get()
+        mode = self.value_mode_var.get()
+        time_groups = self._time_groups()
+        x_groups, y_groups = self._x_groups(), self._display_y_groups()
+        col = next(i for i, (a, b) in enumerate(x_groups) if a <= x_start <= b)
+        row = next(i for i, (a, b) in enumerate(y_groups) if a <= y_start <= b)
+        yg, xg = y_groups[row], x_groups[col]
+        current_range = self._source_bins_for_time_controls()
+        subtract = self._rf_subtraction_range()
+        full_range = (0, self.data.n_bins - 1)
+        ranges = [current_range, full_range, *([subtract] if subtract is not None else []), *time_groups]
+        radius = self._smooth_radius()
+        if radius:
+            # After r smoothing passes only r adjacent displayed bins can
+            # influence this pixel. Pool and smooth that same neighbourhood.
+            first_row, first_col = max(0, row - radius), max(0, col - radius)
+            ys = y_groups[first_row:row + radius + 1]
+            xs = x_groups[first_col:col + radius + 1]
+            iy, ix = row - first_row, col - first_col
+            frames = self.data.spatial_group_response_frames(unit, ranges, mode, ys, xs, smooth_radius=radius)
+            values = [float(v) if math.isfinite(v) else None for v in frames[:, iy, ix]]
+            delay_map, entropy_map = self.data.spatial_group_temporal_arrays(
+                unit, y_groups, x_groups, time_groups, smooth_radius=radius,
+            )
+            delay = float(delay_map[row, col]) if math.isfinite(delay_map[row, col]) else None
+            peak_bin = self._time_group_index_for_ms(delay) if delay is not None else None
+            entropy = float(entropy_map[row, col])
+        else:
+            values = self.data.spatial_group_response_values(unit, yg, xg, ranges, mode)
+            metrics = self.data.spatial_group_temporal_metrics(unit, yg, xg, time_groups)
+            peak_bin, delay, entropy = metrics.peak_group_index, metrics.delay_ms, metrics.entropy
+        response = values[0]
+        if subtract is not None:
+            response = subtract_response_matrices([[response]], [[values[2]]])[0][0]
+        return (*yg, *xg), values[-len(time_groups):], response, values[1], (peak_bin, delay, entropy)
+
     def _cell_inspector_texts(
         self,
         y_start: int,
@@ -6703,33 +6826,17 @@ class RFMViewer(tk.Toplevel):
         unit_idx = self.unit_idx.get()
         value_mode = self.value_mode_var.get()
         unit = value_mode_unit(value_mode)
-        display_values = self._group_response_values(y_start, y_end, x_idx, x_end)
+        (y_start, y_end, x_idx, x_end), display_values, range_value, total_value, temporal = (
+            self._displayed_cell_readout((y_start, y_end, x_idx, x_end))
+        )
         bin_idx = self.bin_var.get() if display_bin is None else int(display_bin)
         bin_idx = max(0, min(len(display_values) - 1, bin_idx))
-        range_start, range_end = self._source_bins_for_time_controls()
-        range_value = self._group_response_value(
-            y_start, y_end, x_idx, x_end, range_start, range_end
-        )
-        range_value = self._subtract_group_response_value(
-            range_value, y_start, y_end, x_idx, x_end
-        )
-        total_value = self._group_response_value(
-            y_start, y_end, x_idx, x_end, 0, self.data.n_bins - 1
-        )
-        temporal = self.data.spatial_group_temporal_metrics(
-            unit_idx,
-            (y_start, y_end),
-            (x_idx, x_end),
-            self._time_groups(),
-        )
-        peak_bin = temporal.peak_group_index
+        peak_bin, delay, ent = temporal
         peak_value = display_values[peak_bin] if peak_bin is not None else None
-        delay = temporal.delay_ms
-        ent = temporal.entropy
         delay_text = f"{delay:.1f} ms" if delay is not None else "n/a"
         peak_text = f"{peak_bin + 1} ({self._time_group_label(peak_bin)})" if peak_bin is not None else "n/a"
         group_note = (
-            (("mean" if value_mode == VALUE_MODE_COUNT else "occupancy-pooled")
+            (("mean" if value_mode == VALUE_MODE_COUNT else "presentation-weighted")
              + " over source pixels")
             if (x_end != x_idx or y_end != y_start)
             else ""
@@ -6799,36 +6906,10 @@ class RFMViewer(tk.Toplevel):
             return "\n".join(lines)
         value_mode = self.value_mode_var.get()
         unit = value_mode_unit(value_mode)
-        display_values = self._group_response_values(y_start, y_end, x_start, x_end)
+        (y_start, y_end, x_start, x_end), display_values, plot_value, total, temporal = self._displayed_cell_readout(cell)
         bin_idx = self.bin_var.get() if display_bin is None else int(display_bin)
         bin_idx = max(0, min(len(display_values) - 1, bin_idx))
-        temporal = self.data.spatial_group_temporal_metrics(
-            self.unit_idx.get(),
-            (y_start, y_end),
-            (x_start, x_end),
-            self._time_groups(),
-        )
-        delay = temporal.delay_ms
-        total = self._group_response_value(
-            y_start,
-            y_end,
-            x_start,
-            x_end,
-            0,
-            self.data.n_bins - 1,
-        )
-        plot_start, plot_end = self._source_bins_for_time_controls()
-        plot_value = self._group_response_value(
-            y_start,
-            y_end,
-            x_start,
-            x_end,
-            plot_start,
-            plot_end,
-        )
-        plot_value = self._subtract_group_response_value(
-            plot_value, y_start, y_end, x_start, x_end
-        )
+        _, delay, _ = temporal
         return "\n".join(
             [
                 self._y_group_text(y_start, y_end),
@@ -6839,20 +6920,6 @@ class RFMViewer(tk.Toplevel):
                 f"delay {delay:.1f} ms" if delay is not None else "delay n/a",
             ]
         )
-
-    def _subtract_group_response_value(
-        self, value: float | None, y_start: int, y_end: int, x_start: int, x_end: int,
-    ) -> float | None:
-        subtract_range = self._rf_subtraction_range()
-        if subtract_range is None:
-            return value
-        baseline = self._group_response_value(
-            y_start, y_end, x_start, x_end, *subtract_range
-        )
-        if value is None or baseline is None:
-            return None
-        difference = value - baseline
-        return difference if difference >= 0.0 else None
 
     def _draw_rf(self) -> None:
         if self._active_tab_key() == "results":
@@ -7083,8 +7150,8 @@ class RFMViewer(tk.Toplevel):
                             row = source_y - ys if ascending else ye - source_y
                             inner = INNER_BLANK_ROWS + (ring + row / (ye - ys + 1)) * layout["ring_span"]
                             outer = inner + layout["ring_span"] / (ye - ys + 1)
-                            theta0 = math.radians(90 + layout["total_deg"] / 2 - layout["total_deg"] * (display_x + fx) / len(x_groups))
-                            theta1 = math.radians(90 + layout["total_deg"] / 2 - layout["total_deg"] * (display_x + fx + dx) / len(x_groups))
+                            theta0 = math.radians(90 - self.data.spatial_axes.angular_edges[source_x])
+                            theta1 = math.radians(90 - self.data.spatial_axes.angular_edges[source_x + 1])
                             points = self._polar_cell_points(layout["cx"], layout["cy"], layout["scale"], inner, outer, theta0, theta1)
                             canvas.create_polygon(points, **options)
         if result_only:
@@ -7111,7 +7178,8 @@ class RFMViewer(tk.Toplevel):
         ascending = self.polar_radius_var.get() == POLAR_RADIUS_MODES[0] or self.flip_y_var.get()
         offset = source_y - ys if ascending else ye - source_y
         radius = (INNER_BLANK_ROWS + (layout["ring_rows"].index(row) + (offset + .5) / (ye - ys + 1)) * layout["ring_span"]) * layout["scale"]
-        theta = math.radians(90 + layout["total_deg"] / 2 - layout["total_deg"] * (column + x_fraction) / len(layout["x_groups"]))
+        edges = self.data.spatial_axes.angular_edges
+        theta = math.radians(90 - (edges[source_x] + edges[source_x + 1]) / 2)
         return layout["cx"] + radius * math.cos(theta), layout["cy"] - radius * math.sin(theta)
 
     def _draw_saved_rf_centers(self, layout, mode, polarity, unit_id):
@@ -7145,7 +7213,7 @@ class RFMViewer(tk.Toplevel):
                         if result.axis == "x":
                             radius = (INNER_BLANK_ROWS + len(layout["y_groups"]) * layout["ring_span"]) * layout["scale"] + 7
                         else:
-                            theta = math.radians(90 + layout["total_deg"] / 2)
+                            theta = math.radians(90 - layout["angular_edges_deg"][0])
                         x, y = layout["cx"] + radius * math.cos(theta), layout["cy"] - radius * math.sin(theta)
                     canvas.create_polygon(x, y - 4, x - 4, y + 3, x + 4, y + 3,
                                           fill="white", outline="#1d1d1f", width=2, tags="rf-center-1d")
@@ -7363,7 +7431,12 @@ class RFMViewer(tk.Toplevel):
             if fixed_range is not None
             else palette_response_range(disp, palette)
         )
-        total_deg = self.data.infer_total_deg()
+        angular_edges = self.data.spatial_axes.grouped_edges(x_groups)
+        if not angular_edges:
+            self._canvas_layouts.pop(key, None)
+            canvas.create_text(w / 2, h / 2, text="Polar view needs angular coordinates", fill="#475467")
+            return
+        total_deg = abs(angular_edges[-1] - angular_edges[0])
         n_rows = len(y_groups)
         ring_span = polar_ring_span(n_rows)
         radius_units = INNER_BLANK_ROWS + n_rows * ring_span + POLAR_PAD_ROWS
@@ -7407,10 +7480,7 @@ class RFMViewer(tk.Toplevel):
             outline="#e5e7eb",
         )
 
-        theta_edges = [
-            math.radians(90.0 + total_deg / 2.0 - total_deg * i / len(x_groups))
-            for i in range(len(x_groups) + 1)
-        ]
+        theta_edges = [math.radians(90 - angle) for angle in angular_edges]
         if self.polar_radius_var.get() == POLAR_RADIUS_MODES[0]:
             ring_rows = sorted(range(n_rows), key=lambda idx: y_groups[idx][0])
         else:
@@ -7435,7 +7505,7 @@ class RFMViewer(tk.Toplevel):
 
         self._canvas_layouts[key] = {
             "geometry": "polar", "cx": cx, "cy": cy, "scale": scale,
-            "total_deg": total_deg, "x_groups": x_groups, "y_groups": y_groups,
+            "angular_edges_deg": angular_edges, "x_groups": x_groups, "y_groups": y_groups,
             "ring_rows": ring_rows, "ring_span": ring_span,
         }
         if key == "rf":
@@ -7679,7 +7749,11 @@ class RFMViewer(tk.Toplevel):
         canvas = self.canvases["delay"]
         canvas.delete("all")
         w, h = max(canvas.winfo_width(), 200), max(canvas.winfo_height(), 160)
-        total_deg = self.data.infer_total_deg()
+        angular_edges = self.data.spatial_axes.grouped_edges(x_groups)
+        if not angular_edges:
+            self._canvas_layouts.pop("delay", None)
+            canvas.create_text(w / 2, h / 2, text="Polar view needs angular coordinates", fill="#475467")
+            return
         n_rows = len(y_groups)
         ring_span = polar_ring_span(n_rows)
         radius_units = INNER_BLANK_ROWS + n_rows * ring_span + POLAR_PAD_ROWS
@@ -7705,10 +7779,7 @@ class RFMViewer(tk.Toplevel):
             fill="#f8fafc",
             outline="#e5e7eb",
         )
-        theta_edges = [
-            math.radians(90.0 + total_deg / 2.0 - total_deg * index / len(x_groups))
-            for index in range(len(x_groups) + 1)
-        ]
+        theta_edges = [math.radians(90 - angle) for angle in angular_edges]
         if self.polar_radius_var.get() == POLAR_RADIUS_MODES[0]:
             ring_rows = sorted(range(n_rows), key=lambda index: y_groups[index][0])
         else:
@@ -7793,7 +7864,7 @@ class RFMViewer(tk.Toplevel):
             "cx": cx,
             "cy": cy,
             "scale": scale,
-            "total_deg": total_deg,
+            "angular_edges_deg": angular_edges,
             "x_groups": x_groups,
             "y_groups": y_groups,
             "ring_rows": ring_rows,
@@ -7867,7 +7938,7 @@ class RFMViewer(tk.Toplevel):
         palette = self.palette_var.get()
         color_for_value = lambda value, high=high, palette=palette: palette_color(value, 0.0, high, palette)
         if self.polar_layout_var.get():
-            total_deg = self.data.infer_total_deg()
+            angular_edges = self.data.spatial_axes.grouped_edges(x_groups)
             if self.polar_radius_var.get() == POLAR_RADIUS_MODES[0]:
                 ring_rows = sorted(range(len(y_groups)), key=lambda index: y_groups[index][0])
             else:
@@ -7878,7 +7949,7 @@ class RFMViewer(tk.Toplevel):
                     prepared_by_bin[bin_idx],
                     *tile_positions[bin_idx],
                     cell_width,
-                    total_deg,
+                    angular_edges,
                     ring_rows,
                     ring_span,
                 )
@@ -8188,6 +8259,14 @@ class RFMViewer(tk.Toplevel):
         mini_top = chart_y + chart_h + 54
         preview_x_groups = self._x_groups()
         preview_y_groups = self._display_y_groups()
+        polar_edges = self.data.spatial_axes.grouped_edges(preview_x_groups)
+        if self.polar_layout_var.get() and not polar_edges:
+            self._canvas_layouts.pop("timeline", None)
+            self._timeline_cells.clear()
+            self._timeline_cells_by_bin.clear()
+            canvas.create_text(20, mini_top, anchor="w", text="Polar view needs angular coordinates", fill="#475467")
+            canvas.configure(scrollregion=(0, 0, w, mini_top + 30))
+            return
         smooth_radius = self._smooth_radius()
         preview_ring_span = polar_ring_span(len(preview_y_groups))
         if self.polar_layout_var.get():
@@ -8317,7 +8396,7 @@ class RFMViewer(tk.Toplevel):
                         "cx": x0 + grid_w / 2.0,
                         "cy": y0 + grid_h / 2.0,
                         "scale": cell_x,
-                        "total_deg": self.data.infer_total_deg(),
+                        "angular_edges_deg": polar_edges,
                         "ring_span": preview_ring_span,
                         "ring_rows": (
                             sorted(
@@ -8521,7 +8600,9 @@ class RFMViewer(tk.Toplevel):
         cx = layout["cx"]
         cy = layout["cy"]
         scale = layout["scale"]
-        total_deg = layout["total_deg"]
+        edges = layout["angular_edges_deg"]
+        if not edges:
+            return None
         x_groups = layout.get("x_groups") or self._x_groups()
         y_groups = layout.get("y_groups") or self._display_y_groups()
         ring_rows = layout.get("ring_rows")
@@ -8542,20 +8623,9 @@ class RFMViewer(tk.Toplevel):
             return None
         display_row = int(ring_rows[ring_idx])
         theta_deg = math.degrees(math.atan2(dy, dx))
-        start = 90.0 + total_deg / 2.0
-        if total_deg >= 359.999:
-            rel = (start - theta_deg) % 360.0
-            col = int(rel / (total_deg / len(x_groups)))
-        else:
-            end = 90.0 - total_deg / 2.0
-            while theta_deg > start:
-                theta_deg -= 360.0
-            while theta_deg < end:
-                theta_deg += 360.0
-            if not (end <= theta_deg <= start):
-                return None
-            col = int((start - theta_deg) / (total_deg / len(x_groups)))
-        col = max(0, min(len(x_groups) - 1, col))
+        col = angular_column(edges, 90 - theta_deg)
+        if col is None:
+            return None
         y_start, y_end = y_groups[display_row]
         x_start, x_end = x_groups[col]
         return ring_idx, (y_start, y_end, x_start, x_end)
@@ -8777,11 +8847,7 @@ class RFMViewer(tk.Toplevel):
                 _y_start, _y_end, x_start, _x_end = polar_cell
                 x_groups = layout.get("x_groups") or self._x_groups()
                 col = next((idx for idx, (start, end) in enumerate(x_groups) if start <= x_start <= end), 0)
-                total_deg = layout["total_deg"]
-                theta_edges = [
-                    math.radians(90.0 + total_deg / 2.0 - total_deg * i / len(x_groups))
-                    for i in range(len(x_groups) + 1)
-                ]
+                theta_edges = [math.radians(90 - angle) for angle in layout["angular_edges_deg"]]
                 points = self._polar_cell_points(
                     layout["cx"],
                     layout["cy"],
@@ -8826,13 +8892,7 @@ class RFMViewer(tk.Toplevel):
                             ),
                             0,
                         )
-                        total_deg = float(layout["total_deg"])
-                        theta_edges = [
-                            math.radians(
-                                90.0 + total_deg / 2.0 - total_deg * index / len(x_groups)
-                            )
-                            for index in range(len(x_groups) + 1)
-                        ]
+                        theta_edges = [math.radians(90 - angle) for angle in layout["angular_edges_deg"]]
                         points = self._polar_cell_points(
                             float(layout["cx"]),
                             float(layout["cy"]),
@@ -9034,7 +9094,7 @@ class RFMViewer(tk.Toplevel):
                 getattr(source, field) == getattr(previous, field)
                 for field in ("x_positions", "y_positions", "time_bin_edges")
             )
-            if "results" in result.loaded or not same_grid:
+            if "results" in result.loaded or "results" in result.missing or not same_grid:
                 self.results_pane.source = source
                 self.results_pane.cache = result.result_cache
         elif result.result_cache is not None:
@@ -9100,10 +9160,13 @@ class RFMViewer(tk.Toplevel):
             self._reload_loading_stage = None
             self._sync_loading_progress()
             self.export_toolbar_button.state(["!disabled"])
-            self.status_label.configure(text=(
-                "Reloaded; kept previous companion data: " + "; ".join(complete.errors.values())
-                if complete.errors else "Reloaded current document and companions."
-            ))
+            notes = []
+            if complete.errors:
+                notes.append("kept previous companion data: " + "; ".join(complete.errors.values()))
+            if complete.missing:
+                notes.append("missing: " + ", ".join(sorted(complete.missing)))
+            self.status_label.configure(text="Reloaded; " + "; ".join(notes) if notes
+                                        else "Reloaded current document and companions.")
             self._pair_ready_viewer_set_changed(adopt_viewer=self)
             return
         # Companion files are replaced together only after their full read.
@@ -9120,13 +9183,18 @@ class RFMViewer(tk.Toplevel):
         except Exception as exc:
             messagebox.showerror("Could not load RF map", str(exc))
             return
+        if not self._confirm_adn_close():
+            data.close()
+            return
         self._cancel_document_reload()
         if self._adn_window is not None and self._adn_window.winfo_exists():
             self._adn_window.destroy()
         self._adn_window = None
         self.only_adn_var.set(False)
         self.adn_unit_ids = set()
-        self._adn_path = adn_selection_path(data.path)
+        self.roi_name = remembered_roi(data.path, self._app_root._rfm_settings_path.with_name("roi-name.json"))
+        self._adn_path = adn_selection_path(data.path, self.roi_name)
+        self._view_menu.entryconfigure(self._roi_menu_index, label=f"Only ROI · {self.roi_name}")
         self._stop_unit_cache()
         self.data.close()
         self.data = data
@@ -9246,10 +9314,10 @@ class RFMViewer(tk.Toplevel):
                     return
             except tk.TclError:
                 pass
-        if not self._local_visible_unit_ids():
+        if not self._exportable_unit_ids():
             messagebox.showinfo(
                 "No visible units",
-                "No units pass the current unit filters. Adjust Only ADN or the RF-bin filter before exporting.",
+                "No units pass the current unit filters. Adjust the probe region, ROI selection, or the RF-bin filter before exporting.",
                 parent=self,
             )
             return
@@ -9405,7 +9473,26 @@ class RFMViewer(tk.Toplevel):
                             ]
                         )
 
-            _atomic_write_csv(path, write_export)
+            def protect_inputs() -> None:
+                target = Path(path).expanduser()
+                try:
+                    info = target.stat()
+                except FileNotFoundError:
+                    info = None
+                store = self.data._waveform_store
+                identities = (
+                    self.data.source_identity, self.data._hd_tuning_identity,
+                    *self.data._probe_file_identities, *self.data._waveform_file_identities,
+                    *(store.loaded_input_identities if store is not None else ()),
+                )
+                resolved_target = target.resolve()
+                if any(item is not None and (
+                    item.path == resolved_target or (info is not None and (item.device, item.inode) == (info.st_dev, info.st_ino))
+                ) for item in identities):
+                    raise ValueError("Choose a CSV destination different from the loaded recording inputs.")
+
+            protect_inputs()
+            _atomic_write_csv(path, write_export, before_publish=protect_inputs)
         except Exception as exc:
             messagebox.showerror("Export failed", str(exc))
             return
@@ -9463,7 +9550,7 @@ def run_self_test(path: Path, *, isolated: bool = False) -> None:
             assert abs(firing_rate - expected_rate) < 1e-9
     assert 0.0 <= metrics.entropy[y_idx][x_idx] <= 1.0
     inferred_total_deg = data.infer_total_deg()
-    assert math.isfinite(inferred_total_deg) and inferred_total_deg > 0
+    assert inferred_total_deg is None or 0 < inferred_total_deg <= 360
     hd_angles, hd_rates = processed_tuning_curve(
         tuple(float(index % 17) for index in range(HD_RAW_BIN_COUNT)),
         DEFAULT_HD_DISPLAY_BINS,
@@ -9657,6 +9744,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="Path to an RF .rfmap or JSON file. Omit it to open the file chooser.",
     )
+    parser.add_argument("--utility", choices=("ccg", "roi", "companions"), help="Open an installed utility.")
+    parser.add_argument("--rf", type=Path, help="RF document to use with the selected utility.")
     parser.add_argument("--self-test", action="store_true", help="Run data/model tests and exit.")
     parser.add_argument(
         "--self-test-isolated",
@@ -9681,6 +9770,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.self_test_dnd:
         try:
+            from rfmapping_viewer.addons import github_tls_context
+            github_tls_context()
             run_tkdnd_self_test()
         except Exception as exc:
             _cli_print(f"TkDND self-test failed: {exc}", error=True)
@@ -9694,8 +9785,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0
     path: Path | None
-    if args.json_path is not None:
-        path = Path(args.json_path).expanduser()
+    if args.rf is not None and (args.utility is None or args.json_path is not None):
+        _cli_print("Use --rf with --utility and one RF document.", error=True)
+        return 2
+    if args.rf is not None or args.json_path is not None:
+        path = Path(args.rf or args.json_path).expanduser()
         if not path.exists():
             _cli_print(f"RF mapping file not found: {path}", error=True)
             return 2
@@ -9724,7 +9818,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    app = RFMViewer(startup_path=path) if path is not None else RFMViewer()
+    if args.utility:
+        app = RFMViewer(RFMappingData(path)) if path else RFMViewer()
+        application = app._app_root._rfm_application
+        app.after_idle(lambda: application.open_addon(args.utility))
+    else:
+        app = RFMViewer(startup_path=path) if path is not None else RFMViewer()
     app.mainloop()
     return 0
 

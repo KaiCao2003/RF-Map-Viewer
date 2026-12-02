@@ -146,6 +146,8 @@ class ResultStatistics:
     def threshold_text(self) -> str | None:
         if self.threshold_hz is None:
             return self.threshold
+        if self.origin == "computed":
+            return f"{self.threshold} (estimated cutoff {self.threshold_hz:.6g} Hz)"
         return f"{self.threshold} = {self.threshold_hz:.6g} Hz"
 
 
@@ -259,7 +261,8 @@ def result_statistics_text(result: SavedRFResult, data, unit_id: int, *,
     """Full provenance remains available behind the Inspector's compact summary."""
     statistics = result_statistics(result, data, unit_id) if statistics is None else statistics
     label = "Saved candidate threshold" if statistics.candidate_threshold else "Saved threshold"
-    lines = [f"{label}: " + (statistics.threshold_text or "unavailable (no valid saved SD multiplier)")]
+    formula = statistics.threshold if statistics.origin == "computed" else statistics.threshold_text
+    lines = [f"{label}: " + (formula or "unavailable (no valid saved SD multiplier)")]
     if statistics.surround_decay is not None:
         lines.append(f"Saved surround decay: {statistics.surround_decay:g} × SD (one-step seed neighbors)")
     if statistics.error is None and statistics.origin == "saved":
@@ -269,6 +272,8 @@ def result_statistics_text(result: SavedRFResult, data, unit_id: int, *,
             "Mean/SD read from the saved baseline for this unit; not recomputed from the current RF source.",
         ))
     elif statistics.error is None:
+        if statistics.threshold_hz is not None:
+            lines.append(f"Estimated cutoff from the current RF source: {statistics.threshold_hz:.6g} Hz")
         lines.extend((
             "Current-source mean-rate statistics:",
             f"Computed mean: {statistics.mean_hz:.6g} Hz; SD: {statistics.sd_hz:.6g} Hz (population, ddof=0)",

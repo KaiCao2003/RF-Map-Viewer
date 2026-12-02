@@ -85,6 +85,9 @@ struct ProbeSidebarSection: View {
                 .background(.white)
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(.secondary.opacity(0.45)))
 
+                if let error = store.probeGeometryError {
+                    staleCompanionNotice(geometry.positionsURL, error: error)
+                }
                 Text(probeStatus(geometry))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -316,6 +319,9 @@ struct WaveformSidebarSection: View {
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { store.isWaveformZoomed = true }
                     .help("Double-click to enlarge")
+                    if let error = store.waveformReloadError {
+                        staleCompanionNotice(payload.sourceDirectory, error: error)
+                    }
                     Text(waveformSummary(payload))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -358,6 +364,9 @@ struct WaveformZoomOverlay: View {
                         .keyboardShortcut(.cancelAction)
                 }
                 if let payload = store.waveformPayload {
+                    if let error = store.waveformReloadError {
+                        staleCompanionNotice(payload.sourceDirectory, error: error)
+                    }
                     WaveformHeatmapCanvas(
                         payload: payload,
                         amplitudeLimitMicrovolts: payload.amplitudeLimitMicrovolts,
@@ -542,6 +551,9 @@ struct HDTuningCompanionView: View {
             .padding(10)
             Divider()
             if let curve = store.selectedHDTuningCurve {
+                if let error = store.hdTuningError, let source = store.hdTuning?.sourceURL {
+                    staleCompanionNotice(source, error: error)
+                }
                 GeometryReader { _ in
                     Canvas { context, size in
                         drawHDTuning(context: &context, size: size, curve: curve)
@@ -583,17 +595,10 @@ struct HDTuningCompanionView: View {
             let rect = CGRect(x: 46, y: 38, width: max(10, size.width - 64), height: max(10, size.height - 84))
             context.stroke(Path(rect), with: .color(.gray), lineWidth: 1)
             let centered = curve.centeredOnZero()
-            var path = Path()
-            var connected = false
-            for index in centered.ratesHz.indices {
-                let rate = centered.ratesHz[index]
-                guard rate.isFinite else { connected = false; continue }
-                let point = CGPoint(x: rect.minX + rect.width * CGFloat((centered.anglesDegrees[index] + 180) / 360),
-                                    y: rect.maxY - rect.height * CGFloat(rate / high))
-                if connected { path.addLine(to: point) } else { path.move(to: point) }
-                connected = true
+            drawHDSegments(context: &context, curve: centered, circular: false) { angle, rate in
+                CGPoint(x: rect.minX + rect.width * CGFloat((angle + 180) / 360),
+                        y: rect.maxY - rect.height * CGFloat(rate / high))
             }
-            context.stroke(path, with: .color(.blue), lineWidth: 2)
             for (angle, label) in [(-180, "180°"), (-90, "270°"), (0, "0°"), (90, "90°"), (180, "180°")] {
                 context.draw(Text(label).font(.system(size: 9)).foregroundStyle(.black),
                              at: CGPoint(x: rect.minX + rect.width * CGFloat(angle + 180) / 360, y: rect.maxY + 14))
@@ -613,20 +618,11 @@ struct HDTuningCompanionView: View {
             context.stroke(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)),
                            with: .color(.gray.opacity(0.4)), lineWidth: 1)
         }
-        var path = Path()
-        var connected = false
-        guard !curve.ratesHz.isEmpty else { return }
-        for index in 0...curve.ratesHz.count {
-            let source = index % curve.ratesHz.count
-            let rate = curve.ratesHz[source]
-            guard rate.isFinite else { connected = false; continue }
-            let vector = hdScreenVector(angleDegrees: curve.anglesDegrees[source])
+        drawHDSegments(context: &context, curve: curve, circular: true) { angle, rate in
+            let vector = hdScreenVector(angleDegrees: angle)
             let r = radius * CGFloat(rate / high)
-            let point = CGPoint(x: center.x + r * CGFloat(vector.x), y: center.y + r * CGFloat(vector.y))
-            if connected { path.addLine(to: point) } else { path.move(to: point) }
-            connected = true
+            return CGPoint(x: center.x + r * CGFloat(vector.x), y: center.y + r * CGFloat(vector.y))
         }
-        context.stroke(path, with: .color(.blue), lineWidth: 2)
         for angle in [0, 90, 180, 270] {
             let vector = hdScreenVector(angleDegrees: Double(angle))
             context.draw(Text("\(angle)°").font(.system(size: 9)).foregroundStyle(.black),
@@ -707,4 +703,32 @@ private func normalizedRect(from start: CGPoint, to end: CGPoint) -> CGRect {
 
 private func distance(_ left: CGPoint, _ right: CGPoint) -> CGFloat {
     hypot(left.x - right.x, left.y - right.y)
+}
+
+// Missing directions break the outline; a single sampled direction still has a mark.
+func drawHDSegments(context: inout GraphicsContext, curve: ProcessedHDCurve, circular: Bool,
+                    point: (Double, Double) -> CGPoint) {
+    let count = curve.ratesHz.count
+    guard count > 0 else { return }
+    var path = Path()
+    for index in 0..<count where curve.ratesHz[index].isFinite {
+        let current = point(curve.anglesDegrees[index], curve.ratesHz[index])
+        let previous = (index + count - 1) % count
+        let next = (index + 1) % count
+        let connectsBack = count > 1 && (index > 0 || circular) && curve.ratesHz[previous].isFinite
+        if connectsBack {
+            path.move(to: point(curve.anglesDegrees[previous], curve.ratesHz[previous]))
+            path.addLine(to: current)
+        } else if count == 1 || !(index + 1 < count || circular) || !curve.ratesHz[next].isFinite {
+            context.fill(Path(ellipseIn: CGRect(x: current.x - 2, y: current.y - 2, width: 4, height: 4)), with: .color(.blue))
+        }
+    }
+    context.stroke(path, with: .color(.blue), lineWidth: 2)
+}
+
+
+private func staleCompanionNotice(_ url: URL, error: String) -> some View {
+    Text("Showing previously loaded data from \(url.path). \(error)")
+        .font(.caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+        .accessibilityLabel("Reload warning: \(error). Previous data from \(url.path)")
 }

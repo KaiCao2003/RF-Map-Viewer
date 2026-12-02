@@ -49,7 +49,7 @@ enum ResponseValueMode: String, CaseIterable, Identifiable, Hashable, Codable, S
     func format(_ value: Double?) -> String {
         guard let value, value.isFinite else { return "n/a" }
         if self == .spikeCount {
-            return String(format: "%.0f", value)
+            return String(format: value == value.rounded() ? "%.0f" : "%.4g", value)
         }
         var text = String(format: "%.2f", value)
         while text.last == "0" { text.removeLast() }

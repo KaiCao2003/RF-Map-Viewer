@@ -501,12 +501,19 @@ private struct WindowCloseObserver: NSViewRepresentable {
 
 @MainActor
 private struct RFMappingCommands: Commands {
+    @ObservedObject private var updates = DesktopUpdates.shared
     @FocusedValue(\.rfMappingCommands) private var actions
     @FocusedValue(\.rfMappingOpenActions) private var openActions
     @Environment(\.openWindow) private var openWindow
     @State private var recents = RecentDocuments.shared
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if updates.available {
+                Toggle("Auto Update", isOn: $updates.enabled)
+                Button(updates.checkLabel) { updates.check(manual: true) }
+            }
+        }
         CommandGroup(replacing: .newItem) {
             Button("Open RF Map…") { openActions?.openRFMap() }
                 .keyboardShortcut("o", modifiers: [.command])
@@ -630,6 +637,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        DesktopUpdates.shared.check()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DesktopUpdates.shared.willTerminate()
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {

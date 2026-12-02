@@ -1,4 +1,10 @@
-RF Map Viewer Swift 1.11.0 · macOS 15 or later · Apple Silicon.
+RF Map Viewer Swift 1.11.1 · macOS 15 or later · Apple Silicon · build 111001.
+
+- Auto Update checks GitHub for new Swift releases, downloads the app in the background and installs on quit. The app menu also provides manual checks and the update prompt can skip a version.
+
+- Install utilities from **Utilities → Add-ons…**. ROI labels persist and selections save to `<name>_unit.npy`. The CCG and probe/waveform tools use the Python viewer runtime on demand.
+
+Previous release, Swift 1.11.0 (build 111000).
 
 - Align RF/HD display and presentation-based Hz with Python 1.11.18.
 - Add current RF result directories, saved baseline statistics and numerical thresholds in Inspector; reject results with mismatched coordinates.

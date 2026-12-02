@@ -4,10 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rfmapping-viewer-python"
-version = "1.11.18"
+version = "1.11.19"
 description = "Native Python/Tk RF Map Viewer"
 requires-python = ">=3.11"
 dependencies = [
+  "certifi",
   "numpy>=2,<3",
   "matplotlib>=3.11,<4",
   "pandas>=2,<4",
@@ -27,6 +28,9 @@ rfmapping-viewer = "rfmapping_gui:main"
 
 [tool.setuptools]
 py-modules = ["rfmapping_gui"]
+
+[tool.setuptools.data-files]
+"share/rfmapping-viewer" = ["README.md"]
 
 [tool.setuptools.packages.find]
 where = ["."]

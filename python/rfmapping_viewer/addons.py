@@ -1,0 +1,154 @@
+"""Discover official release assets and load only utilities the user installed."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import sys
+import ssl
+import tempfile
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from urllib.request import Request, urlopen
+from zipfile import ZipFile
+
+import certifi
+
+REPO = "KaiCao2003/RF-Map-Viewer"
+RELEASES = f"https://api.github.com/repos/{REPO}/releases"
+DOWNLOAD = f"https://github.com/{REPO}/releases/download"
+VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+
+
+@dataclass(frozen=True)
+class Addon:
+    id: str
+    name: str
+    description: str
+    version: str
+    asset: str
+    sha256: str
+
+    @classmethod
+    def parse(cls, value: dict) -> Addon:
+        item = cls(**{key: value[key] for key in cls.__dataclass_fields__})
+        if not (all(isinstance(v, str) for v in asdict(item).values())
+                and re.fullmatch(r"[a-z][a-z0-9_]*", item.id)
+                and re.fullmatch(VERSION, item.version)
+                and item.asset == f"{item.id}-{item.version}.zip"
+                and re.fullmatch(r"[0-9a-f]{64}", item.sha256)):
+            raise ValueError("Invalid add-on release metadata.")
+        return item
+
+    @property
+    def version_parts(self):
+        return tuple(map(int, self.version.split(".")))
+
+
+def github_tls_context():
+    # Frozen macOS Python's compiled-in CA path can point at the build machine.
+    context = ssl.create_default_context()
+    context.load_verify_locations(cafile=certifi.where())
+    return context
+
+
+def fetch(url: str) -> bytes:
+    request = Request(url, headers={"User-Agent": "RF-Map-Viewer-Addons"})
+    with urlopen(request, timeout=30, context=github_tls_context()) as response:
+        return response.read()
+
+
+def catalog() -> tuple[str, dict[str, Addon]]:
+    tags = []
+    page = 1
+    while True:
+        releases = json.loads(fetch(f"{RELEASES}?per_page=100&page={page}"))
+        for release in releases:
+            tag = release["tag_name"]
+            if (not release["draft"] and not release["prerelease"]
+                    and re.fullmatch("addons-v" + VERSION, tag)
+                    and any(asset["name"] == "addons.json" for asset in release["assets"])):
+                tags.append(tag)
+        if len(releases) < 100:
+            break
+        page += 1
+    if not tags:
+        raise ValueError("No published add-on catalog is available.")
+    tag = max(tags, key=lambda name: tuple(map(int, name.removeprefix("addons-v").split("."))))
+    payload = json.loads(fetch(f"{DOWNLOAD}/{tag}/addons.json"))
+    if payload["schema"] != 1:
+        raise ValueError("This catalog needs a newer RF Map Viewer.")
+    entries = [Addon.parse(item) for item in payload["addons"]]
+    return tag, {item.id: item for item in entries}
+
+
+class AddonStore:
+    def __init__(self, root: Path):
+        self.root = root
+        self._loaded = {}
+        self._runtime = None
+
+    def installed(self) -> dict[str, Addon]:
+        result = {}
+        for path in sorted(self.root.glob("*/installed.json")):
+            try:
+                item = Addon.parse(json.loads(path.read_text(encoding="utf-8")))
+                if path.parent.name == item.id and (path.parent / item.asset).is_file():
+                    result[item.id] = item
+            except (KeyError, ValueError, TypeError, OSError):
+                continue
+        return result
+
+    def install(self, item: Addon, content: bytes) -> None:
+        if hashlib.sha256(content).hexdigest() != item.sha256:
+            raise ValueError(f"Downloaded file failed SHA-256 verification: {item.name}")
+        directory = self.root / item.id
+        directory.mkdir(parents=True, exist_ok=True)
+        # Publish the receipt last. A failed update leaves the previous version usable.
+        with tempfile.TemporaryDirectory(dir=directory) as scratch:
+            package = Path(scratch) / item.asset
+            package.write_bytes(content)
+            with ZipFile(package) as archive:
+                archive.getinfo("__init__.py")
+            receipt = Path(scratch) / "installed.json"
+            receipt.write_text(json.dumps(asdict(item)), encoding="utf-8")
+            os.replace(package, directory / item.asset)
+            os.replace(receipt, directory / receipt.name)
+
+    def remove(self, item: Addon) -> None:
+        directory = self.root / item.id
+        (directory / "installed.json").unlink(missing_ok=True)
+        for path in directory.glob(f"{item.id}-*.zip"):
+            path.unlink(missing_ok=True)
+
+    def module(self, key: str):
+        item = self.installed().get(key)
+        if item is None:
+            raise ValueError("Install this utility in Utilities → Add-ons first.")
+        name = f"_rfmap_addon_{item.id}_{item.sha256}"
+        if name in self._loaded:
+            return self._loaded[name]
+        archive_path = self.root / key / item.asset
+        # Swift and Python share receipts. Verify again before importing installed code.
+        with archive_path.open("rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != item.sha256:
+                raise ValueError(f"Installed package failed verification: {item.name}")
+            handle.seek(0)
+            if self._runtime is None:
+                self._runtime = tempfile.TemporaryDirectory(prefix="rfmap-addons-")
+            package = Path(self._runtime.name) / name
+            with ZipFile(handle) as archive:
+                archive.extractall(package)
+        spec = importlib.util.spec_from_file_location(name, package / "__init__.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            sys.modules.pop(name, None)
+            raise
+        self._loaded[name] = module
+        return module

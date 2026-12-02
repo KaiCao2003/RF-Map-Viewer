@@ -153,6 +153,12 @@ enum ProbeGeometryDiscovery {
         _ paths: ProbeGeometryPaths,
         rfUnitIDs: [Int]? = nil
     ) throws -> ProbeGeometry {
+        for file in [paths.positionsURL, paths.channelsURL].compactMap({ $0 }) {
+            if let namedProbe = HDTuningDiscovery.probeName(forRFURL: file),
+               paths.probeName != "Probe", namedProbe != paths.probeName {
+                throw ProbeGeometryError.invalidCSV("\(file.lastPathComponent) is for \(namedProbe), expected \(paths.probeName).")
+            }
+        }
         let positions = try ProbeCSVTable(
             url: paths.positionsURL,
             requiredColumns: ["unit_index", "unit_id", "x_um", "y_um"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import sysconfig
 from pathlib import Path
 
 from rfmapping_viewer.constants import (
@@ -103,6 +104,9 @@ def support_documentation_path(
         if bundle_root:
             candidates.append(Path(bundle_root) / "README.md")
     candidates.append(module_path.expanduser().resolve().parent / "README.md")
+
+    installed_help = Path("share/rfmapping-viewer/README.md")
+    candidates.extend((module_path.resolve().parent / installed_help, Path(sysconfig.get_path("data")) / installed_help))
 
     for candidate in candidates:
         resolved = _resolve_existing_file(candidate)

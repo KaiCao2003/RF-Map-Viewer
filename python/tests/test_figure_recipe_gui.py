@@ -58,9 +58,18 @@ def test_layout_dialog_round_trip_recreates_sum_and_timeline(
     original._refresh_current_plots()
     original.normalize_per_unit_var.set(False)
     original.format_var.set("PNG")
+    detailed_image = rendered_preview(original)
+    detailed_raw = original._export_pages()
+    detailed_pages, *_ = original._freeze_context((17, 42), detailed_raw)
+    assert all(page.include_details for page in detailed_pages)
+    original.figure_style_combo.set("Slides / poster")
+    original.figure_style_combo.event_generate("<<ComboboxSelected>>")
+    clean_pages, *_ = original._freeze_context((17, 42), original._export_pages())
+    assert all(not page.include_details for page in clean_pages)
     expected_snapshot = original.snapshot
     expected_pages = original.pages
     expected_image = rendered_preview(original)
+    assert expected_image != detailed_image
     layout_path = tmp_path / "custom.rfmlayout"
     source_before = viewer.data.path.read_bytes()
     save_dialogs = []
@@ -100,6 +109,8 @@ def test_layout_dialog_round_trip_recreates_sum_and_timeline(
         tuning_curve_session=restored.snapshot.tuning_curve_session,
     )
     assert restored.pages == expected_pages
+    assert not restored.snapshot.include_details
+    assert restored.figure_style_combo.get() == "Slides / poster"
     assert restored.current_unit_id == 42
     assert restored._selected_unit_ids() == (17, 42)
     assert restored.format_var.get() == "PNG"
@@ -111,7 +122,8 @@ def test_layout_dialog_round_trip_recreates_sum_and_timeline(
     assert not restored._context_cache
     assert rendered_preview(restored) == expected_image
     assert restored._preview_data_provider is not old_provider
-    _pages, metadata, _provider = restored._freeze_context((17, 42), restored._export_pages())
+    final_pages, metadata, _provider = restored._freeze_context((17, 42), restored._export_pages())
+    assert all(not page.include_details for page in final_pages)
     snapshot_metadata = metadata["snapshot"]
     assert snapshot_metadata["rfTimeRangeMs"] == [0.0, 200.0]
     assert snapshot_metadata["timeGroups"] == [[0, 1], [2, 3]]

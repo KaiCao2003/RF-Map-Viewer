@@ -342,3 +342,15 @@ def test_singleton_2d_and_one_dimensional_render(source):
     figure.canvas.draw()
     assert figure.axes[0].get_ylim() == (-.5, .5)
     assert figure.axes[0].get_box_aspect() == pytest.approx(7 / 30)
+
+
+def test_saved_mask_provenance_tracks_session_probe_and_remount(source, tmp_path):
+    path = tmp_path / "261001_2" / "data" / "ProbeA" / "regular.rfmap"
+    path.parent.mkdir(parents=True)
+    current = replace(source, path=path)
+    for recording in ("261002_2/data/ProbeA", "261001_2/data/ProbeB"):
+        write_result(current, manifest_changes={"source_path": f"/mnt/recordings/{recording}/regular.rfmap"})
+        with pytest.raises(ValueError, match="source_path"):
+            load_saved_rf_result(current)
+    write_result(current, manifest_changes={"source_path": "/Volumes/Lab/261001_2/data/ProbeA/regular.rfmap"})
+    assert load_saved_rf_result(current).unit_ids == (42, 17)

@@ -294,7 +294,7 @@ func drawAxes(context: inout GraphicsContext, store: RFMappingStore, layout: Hea
     }
 
     context.draw(
-        Text("x position").font(.system(size: 11)).foregroundStyle(.secondary),
+        Text(data.xPositionsArePixels ? "x position (px)" : "x position").font(.system(size: 11)).foregroundStyle(.secondary),
         at: CGPoint(x: layout.x0 + layout.gridWidth / 2.0, y: layout.y0 + layout.gridHeight + 44),
         anchor: .center
     )

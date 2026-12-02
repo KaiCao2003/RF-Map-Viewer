@@ -135,6 +135,28 @@ def _ids(value, label: str) -> tuple[int, ...]:
     return result
 
 
+def _check_source_path(saved: object, current: Path) -> None:
+    if not isinstance(saved, str) or not saved:
+        raise ValueError("Invalid source_path for this RF document")
+    old = Path(saved.replace("\\", "/"))
+    if old.name != current.name:
+        raise ValueError("Saved source_path filename does not match this RF document")
+    # Session-relative locations survive remounts and distinguish ON/OFF data,
+    # probes and sessions with otherwise identical filenames and dimensions.
+    def session_tail(path):
+        for i, part in enumerate(path.parts):
+            if re.fullmatch(r"\d{6,8}_\d+", part):
+                return path.parts[i:]
+    old_session, current_session = session_tail(old), session_tail(current)
+    if old_session and current_session and old_session != current_session:
+        raise ValueError("Saved source_path session or recording location does not match this RF document")
+    def probe(path):
+        return next((part.casefold() for part in path.parts if re.fullmatch(r"probe[a-z]+", part, re.I)), None)
+    old_probe, current_probe = probe(old), probe(current)
+    if old_probe and current_probe and old_probe != current_probe:
+        raise ValueError("Saved source_path probe does not match this RF document")
+
+
 def _summary(source: RFResultSource, path: Path, ids: tuple[int, ...], manifest, dimension, rf_type):
     if _uses_kind_directory(source.path, source.layout_pattern):
         polarity = "inh" if rf_type == "inhibitory" else "ext"
@@ -147,8 +169,9 @@ def _summary(source: RFResultSource, path: Path, ids: tuple[int, ...], manifest,
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     # A recording and its sidecars may be copied from /mnt to /Volumes. The
     # saved path is provenance, not an instruction to read the original root.
-    if not isinstance(summary, dict) or Path(summary.get("source_path", "")).name != source.path.name:
-        raise ValueError("Analysis summary source_path filename does not match this RF document")
+    if not isinstance(summary, dict):
+        raise ValueError("Analysis summary must be an object")
+    _check_source_path(summary.get("source_path"), source.path)
     parameters = summary.get("parameters", {})
     if not isinstance(parameters, dict):
         raise ValueError("Analysis summary parameters must be an object")
@@ -232,6 +255,8 @@ def load_saved_rf_result(source: RFResultSource, *, dimension="2d", rf_type="exc
         raise ValueError("Each nonempty RF needs a center inside its mask")
     if not set(ids).issubset(source.unit_ids):
         raise ValueError("Saved unit IDs are absent from this RF document")
+    if "source_path" in manifest:
+        _check_source_path(manifest["source_path"], source.path)
     if manifest.get("schema_name") != "rfmapping-rf-result":
         raise ValueError("Unknown saved RF result manifest")
     if manifest.get("grid_shape") != list(mask.shape[1:]) or manifest.get("storage_shape") != list(mask.shape):

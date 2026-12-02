@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from decimal import Decimal, InvalidOperation
 import json
 import math
 import os
@@ -896,9 +897,16 @@ def _probe_unit_coordinates(
 
 
 def _csv_integer(value: str | None, label: str) -> int:
-    parsed = _finite_csv_float(value, label)
-    if not parsed.is_integer():
+    try:
+        parsed = Decimal(value)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be numeric") from exc
+    if not parsed.is_finite():
+        raise ValueError(f"{label} must be finite")
+    if parsed != parsed.to_integral_value():
         raise ValueError(f"{label} must be an integer")
+    if not -(1 << 63) <= parsed < (1 << 63):
+        raise ValueError(f"{label} must fit in a signed 64-bit integer")
     return int(parsed)
 
 
@@ -1043,10 +1051,13 @@ def discover_probe_geometry_paths(
             resolved_positions = _resolve_existing_file(positions_path)
             if resolved_positions is None:
                 continue
+            resolved_channels = _resolve_existing_file(channels_path) if channels_path else None
+            if resolved_channels is None:
+                resolved_channels = _resolve_existing_file(resolved_positions.with_name("channels.csv"))
             candidate = (
                 probe_name,
                 resolved_positions,
-                _resolve_existing_file(channels_path) if channels_path else None,
+                resolved_channels,
             )
             try:
                 _read_probe_csv(

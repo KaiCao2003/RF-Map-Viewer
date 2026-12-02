@@ -84,26 +84,29 @@ def test_export_page_rejects_overlap_or_partially_positioned_plots():
         ExportPage("Missing position", (positioned, PlotSpec(PlotKind.HD_LINE)))
 
 
-def test_renderer_uses_exact_widget_bounds_and_opaque_white_canvas(monkeypatch):
+@pytest.mark.parametrize("details", (True, False))
+def test_renderer_uses_exact_widget_bounds_and_opaque_white_canvas(monkeypatch, details):
     page_size = (1200, 900)
     frames = ((0, 0, 4, 2), (4, 0, 2, 4), (0, 2, 4, 4))
-    page = ExportPage("Widgets", tuple(PlotSpec(PlotKind.RF_CARTESIAN, [[1]], options={"frame": frame}) for frame in frames))
+    plots = tuple(PlotSpec(PlotKind.RF_CARTESIAN, [[1]], options={"frame": frame}) for frame in frames)
+    page = ExportPage("Widgets", plots, include_details=details)
     panels = []
     colors = ("red", "green", "blue")
 
-    def draw_panel(draw, panel, spec):
+    def draw_panel(draw, panel, spec, *, include_details):
+        assert include_details is details
         panels.append(panel)
         draw.rectangle(panel, fill=colors[len(panels) - 1])
 
     monkeypatch.setattr(PillowFigureRenderer, "_draw_plot", staticmethod(draw_panel))
     image = PillowFigureRenderer(page_size).render_page(7, page)
-    assert panels == [frame_pixel_box(frame, page_size) for frame in frames]
+    assert panels == [frame_pixel_box(frame, page_size, include_details=details) for frame in frames]
     assert image.mode == "RGB"
     assert image.getpixel((0, 0)) == (255, 255, 255)
     assert image.getpixel((panels[0][0] + 1, panels[0][1] + 1)) == (255, 0, 0)
     assert image.getpixel((panels[1][0] + 1, panels[1][1] + 1)) == (0, 128, 0)
     assert image.getpixel((panels[2][0] + 1, panels[2][1] + 1)) == (0, 0, 255)
-    grid = page_grid_box(page_size)
+    grid = page_grid_box(page_size, include_details=details)
     assert all(grid[0] < box[0] < box[2] < grid[2] for box in panels)
     assert all(grid[1] < box[1] < box[3] < grid[3] for box in panels)
 

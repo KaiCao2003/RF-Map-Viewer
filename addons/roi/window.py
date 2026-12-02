@@ -1,48 +1,28 @@
-"""Probe-space lasso UI for a session's saved ADN unit selection."""
+"""Probe-space lasso UI for a session's saved ROI unit selection."""
 
 from __future__ import annotations
 
+import json
+from tkinter import simpledialog
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from rfmapping_viewer.adn_selection import (
     load_adn_units,
+    roi_name,
     save_adn_units,
     unit_ids_in_polygon,
 )
 from rfmapping_viewer.companions import ProbeGeometry, ProbeUnitPosition
-from rfmapping_viewer.tk_support import messagebox, scroll_canvas_precise, tk, ttk
+from rfmapping_viewer.tk_support import draw_unit_tooltip, messagebox, scroll_canvas_precise, tk, ttk
 
 
-HD_CLASS_STYLES = {
-    0: ("Class 0", "#475467"),
-    1: ("Class 1", "#805b00"),
-    2: ("Class 2", "#08783f"),
-    3: ("Class 3", "#185da8"),
-    None: ("Unknown", "#8064a2"),
-}
+_STYLE = json.loads(Path(__file__).with_name("roi.json").read_text(encoding="utf-8"))
+HD_CLASS_STYLES = {index: (f"Class {index}", color) for index, color in enumerate(_STYLE["classColors"])}
+HD_CLASS_STYLES[None] = ("Unknown", _STYLE["unknownColor"])
 
 
-def draw_unit_tooltip(canvas: tk.Canvas, event: tk.Event, unit: ProbeUnitPosition) -> None:
-    pointer_x, pointer_y = canvas.canvasx(event.x), canvas.canvasy(event.y)
-    text = canvas.create_text(
-        pointer_x + 12, pointer_y + 12, anchor="nw", tags=("hover",),
-        text=f"Unit ID: {unit.unit_id}\nx: {unit.x_um:g} µm\ny: {unit.y_um:g} µm",
-        fill="#1d1d1f", font=("TkDefaultFont", 11),
-    )
-    left, top, right, bottom = canvas.bbox(text)
-    dx = min(0, canvas.canvasx(canvas.winfo_width()) - right - 8)
-    dy = min(0, canvas.canvasy(canvas.winfo_height()) - bottom - 8)
-    canvas.move(text, dx, dy)
-    left, top, right, bottom = canvas.bbox(text)
-    background = canvas.create_rectangle(
-        left - 5, top - 4, right + 5, bottom + 4,
-        fill="white", outline="#98a2b3", tags=("hover",),
-    )
-    canvas.tag_lower(background, text)
-
-
-class ADNAnnotationWindow(tk.Toplevel):
+class ROIAnnotationWindow(tk.Toplevel):
     def __init__(
         self,
         parent: tk.Misc,
@@ -51,10 +31,13 @@ class ADNAnnotationWindow(tk.Toplevel):
         on_saved: Callable[[set[int]], None],
         *,
         hd_classes: Mapping[int, int | None],
+        on_roi_changed=None,
     ) -> None:
         selected = load_adn_units(output_path, geometry.probe_name)
         super().__init__(parent)
-        self.title(f"Annotate ADN · {geometry.probe_name}")
+        self.on_roi_changed = on_roi_changed
+        self.roi_name = output_path.stem.removesuffix("_unit")
+        self.title(f"Annotate ROI · {self.roi_name} · {geometry.probe_name}")
         self.geometry("1000x800")
         self.minsize(740, 500)
         self.configure(background="white")
@@ -62,6 +45,7 @@ class ADNAnnotationWindow(tk.Toplevel):
         self.output_path = output_path
         self.on_saved = on_saved
         self.hd_classes = hd_classes
+        self._saved_ids = selected.copy()
         self.selected_ids = selected
         self._contours: list[list[tuple[float, float]]] = []
         self._history: list[tuple[set[int], list[list[tuple[float, float]]]]] = []
@@ -79,6 +63,7 @@ class ADNAnnotationWindow(tk.Toplevel):
             hd_class: tk.BooleanVar(self, value=True)
             for hd_class in HD_CLASS_STYLES
         }
+        self.protocol("WM_DELETE_WINDOW", self.request_close)
         self._build()
         self._update_selection()
 
@@ -89,9 +74,11 @@ class ADNAnnotationWindow(tk.Toplevel):
         toolbar.grid(row=0, column=0, columnspan=2, sticky="ew")
         tk.Label(
             toolbar,
-            text="Draw a closed loop to add ADN units. Hover a dot for its position.",
+            text="Draw a closed loop to add units to the ROI. Hover a dot for its position.",
             background="white", foreground="#1d1d1f",
         ).pack(side="left")
+        if self.on_roi_changed is not None:
+            ttk.Button(toolbar, text="Choose ROI name…", command=self._change_roi).pack(side="left", padx=8)
         ttk.Button(toolbar, text="−", width=3, command=lambda: self._set_zoom(self._zoom / 1.5)).pack(side="right")
         tk.Label(toolbar, textvariable=self.zoom_var, background="white", foreground="#1d1d1f").pack(side="right", padx=8)
         ttk.Button(toolbar, text="+", width=3, command=lambda: self._set_zoom(self._zoom * 1.5)).pack(side="right")
@@ -138,16 +125,48 @@ class ADNAnnotationWindow(tk.Toplevel):
             background="white", foreground="#1d1d1f", relief="solid", borderwidth=1,
         )
         self.unit_list.grid(row=2, column=0, sticky="nsew")
-        tk.Label(inspector, text="Orange ring = selected ADN", background="white", foreground="#1d1d1f").grid(row=3, column=0, sticky="w", pady=8)
+        unit_picker = tk.Frame(inspector, background="white")
+        unit_picker.grid(row=3, column=0, sticky="ew", pady=4)
+        tk.Label(unit_picker, text="Toggle unit ID (Enter)", background="white").pack(anchor="w")
+        self.unit_id_entry = ttk.Entry(unit_picker, width=18)
+        self.unit_id_entry.pack(fill="x")
+        self.unit_id_entry.bind("<Return>", self._toggle_unit_id)
         self.undo_button = ttk.Button(inspector, text="Undo", command=self._undo)
         self.undo_button.grid(row=4, column=0, sticky="ew", pady=(8, 4))
         ttk.Button(inspector, text="Clear selection", command=self._clear).grid(row=5, column=0, sticky="ew", pady=4)
-        ttk.Button(inspector, text="Save ADN", command=self._save).grid(row=6, column=0, sticky="ew", pady=(12, 4))
-        ttk.Button(inspector, text="Close", command=self.destroy).grid(row=7, column=0, sticky="ew", pady=(4, 12))
+        ttk.Button(inspector, text="Save ROI", command=self._save).grid(row=6, column=0, sticky="ew", pady=(12, 4))
+        ttk.Button(inspector, text="Close", command=self.request_close).grid(row=7, column=0, sticky="ew", pady=(4, 12))
         tk.Label(
             self, textvariable=self.status_var, background="white", foreground="#475467",
             anchor="w", justify="left", wraplength=900,
         ).grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=12)
+
+    def _change_roi(self) -> None:
+        value = simpledialog.askstring("ROI name", "Name for <name>_unit.npy", initialvalue=self.roi_name, parent=self)
+        if value is None:
+            return
+        try:
+            label = roi_name(value)
+            if label == self.roi_name:
+                return
+            path = self.output_path.with_name(f"{label}_unit.npy")
+            selected = load_adn_units(path, self.probe_geometry.probe_name)
+            if not self.confirm_close():
+                return
+            self.on_roi_changed(label, path, selected)
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("ROI name", str(exc), parent=self)
+            return
+        self.roi_name, self.output_path = label, path
+        self._saved_ids = selected.copy()
+        self.selected_ids = selected
+        self._contours.clear()
+        self._history.clear()
+        self._lasso.clear()
+        self.title(f"Annotate ROI · {label} · {self.probe_geometry.probe_name}")
+        self.status_var.set(str(path))
+        self._update_selection()
+        self._draw()
 
     def _set_zoom(self, zoom: float) -> None:
         self._zoom = min(8.0, max(1.0, zoom))
@@ -232,7 +251,7 @@ class ADNAnnotationWindow(tk.Toplevel):
             self._unit_points.append((x, y, unit))
             if unit.unit_id in self.selected_ids:
                 canvas.create_oval(
-                    x - 7, y - 7, x + 7, y + 7, outline="#f79009", width=2,
+                    x - 7, y - 7, x + 7, y + 7, outline=_STYLE["selectionColor"], width=2,
                     tags=("selection-ring",),
                 )
             fill = HD_CLASS_STYLES[self.hd_classes.get(unit.unit_id)][1]
@@ -284,7 +303,7 @@ class ADNAnnotationWindow(tk.Toplevel):
         visible_count = len(self._visible_unit_ids())
         total_count = len(self.probe_geometry.positioned_units)
         self.selection_var.set(
-            f"{len(self.selected_ids)} ADN units · {self.probe_geometry.probe_name}\n"
+            f"{len(self.selected_ids)} {self.roi_name} units · {self.probe_geometry.probe_name}\n"
             f"Showing {visible_count} / {total_count} units"
         )
         self.unit_list.configure(state="normal")
@@ -309,14 +328,44 @@ class ADNAnnotationWindow(tk.Toplevel):
         self._update_selection()
         self._draw()
 
-    def _save(self) -> None:
+    def _toggle_unit_id(self, _event=None):
+        try:
+            unit_id = int(self.unit_id_entry.get())
+        except ValueError:
+            unit_id = None
+        if unit_id not in self._visible_unit_ids():
+            self.status_var.set("Enter a visible unit ID from this probe.")
+            return "break"
+        self._history.append((self.selected_ids.copy(), self._contours.copy()))
+        self.selected_ids.symmetric_difference_update({unit_id})
+        self.unit_id_entry.selection_range(0, "end")
+        self.status_var.set(f"Unit {unit_id} selection updated")
+        self._update_selection()
+        self._draw()
+        return "break"
+
+    def confirm_close(self) -> bool:
+        if self.selected_ids == self._saved_ids:
+            return True
+        save = messagebox.askyesnocancel("ROI annotation", f"Save changes to {self.roi_name} units?", parent=self)
+        if save is None:
+            return False
+        return self._save() if save else True
+
+    def request_close(self):
+        if self.confirm_close():
+            self.destroy()
+
+    def _save(self) -> bool:
         try:
             save_adn_units(self.output_path, self.probe_geometry.probe_name, self.selected_ids)
         except (OSError, ValueError) as error:
-            messagebox.showerror("Save ADN", str(error), parent=self)
-            return
+            messagebox.showerror("Save ROI", str(error), parent=self)
+            return False
+        self._saved_ids = self.selected_ids.copy()
         self.on_saved(self.selected_ids.copy())
-        self.status_var.set(f"Saved {len(self.selected_ids)} ADN units · {self.output_path}")
+        self.status_var.set(f"Saved {len(self.selected_ids)} {self.roi_name} units · {self.output_path}")
+        return True
 
     def _hover(self, event: tk.Event) -> None:
         self.canvas.delete("hover")

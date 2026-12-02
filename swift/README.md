@@ -1,4 +1,9 @@
-# SwiftUI Viewer 1.11.0
+# SwiftUI Viewer 1.11.1
+
+The packaged app enables **Auto Update** by default. In the app menu or in
+**Settings → General**, turn it off or choose **Check for Updates…**. A newer
+Swift release downloads in the background. Choose **Update Now**, **Update
+on Quit**, or **Skip This Version**. The package builder requires Go 1.25 or later.
 
 This is the native SwiftUI implementation for macOS 15 on Apple silicon. It
 parses RF/HD/probe files itself and has no Python dependency. RF mapping files

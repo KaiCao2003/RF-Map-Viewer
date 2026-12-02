@@ -295,7 +295,7 @@ struct SidebarView: View {
     private var actionSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             Button("Export Figures…", action: openFigureExporter)
-                .disabled(!store.isUnitCacheComplete || store.localVisibleUnitIDs.isEmpty)
+                .disabled(!store.isUnitCacheComplete || store.locallyNavigableUnitIDs.isEmpty)
             HStack {
                 Button("Export displayed CSV") { store.prepareExport() }
                     .disabled(!store.hasSelectedUnit)

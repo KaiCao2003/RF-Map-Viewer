@@ -180,20 +180,22 @@ def arrange_frames(
     raise ValueError("This frame cannot fit here. Move it to a free grid position or choose a smaller size.")
 
 
-def page_grid_box(page_size: tuple[int, int]) -> tuple[int, int, int, int]:
-    """Return the page's drawable grid after its title and outside margins."""
+def page_grid_box(
+    page_size: tuple[int, int], *, include_details: bool = True
+) -> tuple[int, int, int, int]:
+    """Reserve header space only on pages that print a document title."""
     width, height = page_size
     margin = max(18, round(min(width, height) * 0.025))
-    header_height = max(50, round(height * 0.07))
+    header_height = max(50, round(height * 0.07)) if include_details else 0
     return margin, margin + header_height, width - margin, height - margin
 
 
 def frame_pixel_box(
-    frame: Sequence[int], page_size: tuple[int, int]
+    frame: Sequence[int], page_size: tuple[int, int], *, include_details: bool = True
 ) -> tuple[int, int, int, int]:
     """Map one grid frame to the exact panel bounds used in preview and export."""
     column, row, width, height = _frame(frame)
-    left, top, right, bottom = page_grid_box(page_size)
+    left, top, right, bottom = page_grid_box(page_size, include_details=include_details)
     gap = max(10, round(min(page_size) * 0.014))
     return (
         left + round((right - left) * column / GRID_COLUMNS) + gap // 2,

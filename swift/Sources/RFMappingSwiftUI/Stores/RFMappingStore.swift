@@ -301,6 +301,7 @@ final class RFMappingStore {
     private(set) var waveformArtifact: WaveformArtifactStore?
     private(set) var waveformPayload: WaveformPayload?
     private(set) var waveformError: String?
+    private(set) var waveformReloadError: String?
     private(set) var probeFilteredUnitIDs: Set<Int>?
     private(set) var onlyADN = false
     private(set) var adnUnitIDs: Set<Int> = []
@@ -572,7 +573,7 @@ final class RFMappingStore {
         )
     }
 
-    private var locallyNavigableUnitIDs: [Int] {
+    var locallyNavigableUnitIDs: [Int] {
         let unitIDs = localVisibleUnitIDs
         guard let probeFilteredUnitIDs else { return unitIDs }
         return unitIDs.filter(probeFilteredUnitIDs.contains)
@@ -1042,14 +1043,20 @@ final class RFMappingStore {
             case .success(let value):
                 if let (artifact, payload) = value {
                     waveformArtifact = artifact
+                    waveformReloadError = nil
                     waveformError = nil
                     if showWaveform && selectedUnitID == requestedUnit && waveformChannelMode == mode {
                         pendingWaveformRequest = nil
                         waveformRequestID = nil
                         waveformPayload = payload
                     } else if showWaveform { refreshWaveformPayload() }
-                } else { waveformError = "No companion waveform was found." }
-            case .failure(let error): waveformError = error.localizedDescription
+                } else {
+                    waveformError = "No companion waveform was found."
+                    waveformReloadError = waveformError
+                }
+            case .failure(let error):
+                waveformError = error.localizedDescription
+                waveformReloadError = waveformError
             }
         }
         loadingStage = "Saved RF results"
@@ -1556,6 +1563,7 @@ final class RFMappingStore {
         probeGeometry = nil
         probeGeometryError = nil
         waveformArtifact = nil
+        waveformReloadError = nil
         waveformPayload = nil
         pendingWaveformRequest = nil
         waveformRequestID = nil

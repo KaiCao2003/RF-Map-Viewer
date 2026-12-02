@@ -5,8 +5,8 @@ APP_NAME="RF Map Viewer"
 PRODUCT_NAME="RFMappingSwiftUI"
 EXECUTABLE_NAME="$PRODUCT_NAME"
 BUNDLE_ID="org.local.rfmapping.viewer.swift"
-APP_VERSION="1.11.0"
-APP_BUILD="111000"
+APP_VERSION="1.11.1"
+APP_BUILD="111001"
 MIN_SYSTEM_VERSION="15.0"
 
 # Compatibility marker for the Python bundle lifecycle regression test. The
@@ -115,6 +115,10 @@ mkdir -p "$DIST_DIR" "$WORK_DIR" "$APP_MACOS" "$APP_RESOURCES" "$ICONSET_DIR"
 ARM64_BINARY="$(build_architecture arm64)"
 cp "$ARM64_BINARY" "$APP_BINARY"
 chmod +x "$APP_BINARY"
+UPDATER="$APP_MACOS/RFMapUpdater"
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go -C "$ROOT_DIR/../release/updater" build -trimpath \
+  -ldflags "-s -w -X main.component=swift -X main.currentVersion=$APP_VERSION -X main.currentBuild=$APP_BUILD" -o "$UPDATER" .
+[[ "$("$UPDATER" identity)" == "swift $APP_VERSION $APP_BUILD" ]] || fail "Incorrect updater identity"
 
 if [[ -n "$PREBUILT_ICON_ICNS" ]]; then
   require_nonempty_file "$PREBUILT_ICON_ICNS"
@@ -294,6 +298,7 @@ if [[ "$SIGNING_IDENTITY" != "-" ]]; then
   SIGN_ARGUMENTS+=(--options runtime --timestamp)
 fi
 codesign "${SIGN_ARGUMENTS[@]}" "$APP_BINARY"
+codesign "${SIGN_ARGUMENTS[@]}" "$UPDATER"
 codesign "${SIGN_ARGUMENTS[@]}" "$APP_BUNDLE"
 codesign --verify --deep --strict --verbose=2 "$APP_BUNDLE"
 

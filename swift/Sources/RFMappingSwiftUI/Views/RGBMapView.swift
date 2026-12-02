@@ -156,11 +156,8 @@ private func drawPolarRGB(
     context.fill(innerCircle, with: .color(Color.white))
     context.stroke(innerCircle, with: .color(.secondary), lineWidth: 0.5)
 
-    let thetaEdges = (0...layout.xGroups.count).map {
-        Double.pi / 180.0
-            * (90.0 + layout.totalDegrees / 2.0
-                - layout.totalDegrees * Double($0) / Double(layout.xGroups.count))
-    }
+    let thetaEdges = layout.thetaEdges
+    guard !thetaEdges.isEmpty else { return }
     for (ringIndex, displayRow) in layout.ringRows.enumerated() {
         let rInner = CGFloat(innerBlankRows) + CGFloat(ringIndex) * layout.ringSpan
         let rOuter = rInner + layout.ringSpan

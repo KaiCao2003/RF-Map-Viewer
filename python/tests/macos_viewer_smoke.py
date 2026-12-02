@@ -13,6 +13,7 @@ from PIL import Image, ImageChops
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import rfmapping_gui as gui
+from addon_test_support import install_test_tools
 from macos_key_events import (
     close_window, fullscreen_state, fullscreen_transition_notifications,
     send_click, send_double_click, send_key,
@@ -183,7 +184,7 @@ def check_native_adn_close(app, utilities) -> None:
                 for index, unit_id in enumerate(unit_ids)
             ), encoding="utf-8",
         )
-        output = Path(directory) / "adn_neuron.npy"
+        output = Path(directory) / "ROI_unit.npy"
         geometry = gui.load_probe_geometry("ProbeA", positions, None)
         with (
             mock.patch.object(app, "probe_geometry", geometry),
@@ -203,7 +204,7 @@ def check_native_adn_close(app, utilities) -> None:
                             "before_unit": before, "before_focus": str(app.focus_get()),
                         }
                         states.append(state)
-                        utilities.invoke("Annotate ADN…")
+                        utilities.invoke("Annotate ROI…")
                         settle(app)
                         dialog = app._adn_window
                         assert dialog is not None and dialog.winfo_exists()
@@ -340,6 +341,7 @@ def check_native_keys(path: Path) -> None:
     with tempfile.TemporaryDirectory() as directory, mock.patch.object(
         gui, "viewer_settings_path", return_value=Path(directory) / "settings.json",
     ):
+        install_test_tools(Path(directory), "roi", "ccg")
         app = gui.RFMViewer(RFMappingData(path))
         root = app._app_root
         root.report_callback_exception = mock.Mock()

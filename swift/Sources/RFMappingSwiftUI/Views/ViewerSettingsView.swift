@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ViewerSettingsView: View {
     @Bindable var store: RFMappingStore
+    @ObservedObject private var updates = DesktopUpdates.shared
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -34,6 +35,12 @@ struct ViewerSettingsView: View {
 
     private var general: some View {
         Form {
+            if updates.available {
+                Section("Software updates") {
+                    Toggle("Auto Update", isOn: $updates.enabled)
+                    Button(updates.checkLabel) { updates.check(manual: true) }
+                }
+            }
             Section("Companion views") {
                 Toggle("Probe layout", isOn: $store.displayDefaults.showProbe)
                 Toggle("Unit info on hover", isOn: $store.displayDefaults.showProbeUnitInfo)

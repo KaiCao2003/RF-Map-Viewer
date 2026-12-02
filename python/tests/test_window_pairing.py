@@ -38,7 +38,7 @@ class WindowPairingTests(unittest.TestCase):
     def window(cls, units: list[int], *, ready: bool = True):
         return viewer_stub(
             _viewer_ready=ready,
-            data=unit_data(unit_pool=list(units)),
+            data=unit_data(unit_pool=list(units), x_positions=[0.0], y_positions=[0.0]),
             pair_windows_var=Variable(False),
             pair_windows_toggle=cls.FakeToggle(),
             pair_status_label=cls.FakeLabel(),
@@ -115,6 +115,10 @@ class WindowPairingTests(unittest.TestCase):
             "2 windows synced",
         )
 
+        second.data.x_positions = [20.0]
+        gui.RFMViewer._refresh_pairing_controls(first)
+        self.assertIn("Cell selection uses source indices", first.pair_status_label.text)
+        second.data.x_positions = [0.0]
         second.data.unit_pool = [20, 30]
         gui.RFMViewer._refresh_pairing_controls(first)
         self.assertEqual(

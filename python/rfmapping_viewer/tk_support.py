@@ -146,3 +146,22 @@ def allow_macos_fullscreen_resize(window: tk.Misc) -> bool:
     except (AttributeError, OSError, TypeError, tk.TclError):
         return False
     return True
+
+
+def draw_unit_tooltip(canvas: tk.Canvas, event: tk.Event, unit) -> None:
+    pointer_x, pointer_y = canvas.canvasx(event.x), canvas.canvasy(event.y)
+    text = canvas.create_text(
+        pointer_x + 12, pointer_y + 12, anchor="nw", tags=("hover",),
+        text=f"Unit ID: {unit.unit_id}\nx: {unit.x_um:g} µm\ny: {unit.y_um:g} µm",
+        fill="#1d1d1f", font=("TkDefaultFont", 11),
+    )
+    left, top, right, bottom = canvas.bbox(text)
+    dx = min(0, canvas.canvasx(canvas.winfo_width()) - right - 8)
+    dy = min(0, canvas.canvasy(canvas.winfo_height()) - bottom - 8)
+    canvas.move(text, dx, dy)
+    left, top, right, bottom = canvas.bbox(text)
+    background = canvas.create_rectangle(
+        left - 5, top - 4, right + 5, bottom + 4,
+        fill="white", outline="#98a2b3", tags=("hover",),
+    )
+    canvas.tag_lower(background, text)
