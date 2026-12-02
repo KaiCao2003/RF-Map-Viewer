@@ -3,7 +3,7 @@
 from rfmapping_viewer.tk_support import tk
 
 
-def system_symbol(master, name: str, height: int):
+def system_symbol(master, name: str, size: int):
     from AppKit import NSImage
 
     # Tk 9's nsimage resolves -as name through +[NSImage imageNamed:].
@@ -13,8 +13,11 @@ def system_symbol(master, name: str, height: int):
     if image is None:
         image = NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, None).copy()
         image.setName_(alias)
-    size = image.size()
-    width = max(1, round(height * size.width / size.height))
+    artwork = image.size()
+    # Size both axes to the icon slot. A minus sign must stay as wide as a plus sign.
+    scale = size / max(artwork.width, artwork.height)
+    width = max(1, round(artwork.width * scale))
+    height = max(1, round(artwork.height * scale))
     if "nsimage" in master.tk.call("image", "types"):
         return tk.Image("nsimage", master=master, cnf={
             "as": "name", "source": alias, "width": width, "height": height, "template": True,

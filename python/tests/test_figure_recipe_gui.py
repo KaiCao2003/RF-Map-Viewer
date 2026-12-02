@@ -53,6 +53,11 @@ def test_auxiliary_window_symbols_and_primary_keyboard_actions(viewer):
     calls = []
     window.export_button.configure(command=lambda: calls.append(True))
     assert window.export_button.cget("image")
+    add, remove = window.page_buttons.winfo_children()
+    images = [window.tk.splitlist(button.cget("image"))[0] for button in (add, remove)]
+    widths = [int(window.tk.call("image", "width", name)) for name in images]
+    assert widths == [13, 13]
+    assert int(window.tk.call("image", "height", images[1])) < widths[1]
     window.focus_force()
     window.update()
     window.event_generate("<Command-Return>")
