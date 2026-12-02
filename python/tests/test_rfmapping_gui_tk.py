@@ -2985,6 +2985,22 @@ class TkViewerTests(unittest.TestCase):
         self.assertTrue(saved["tuning_compare_scale"])
         self.assertTrue(saved["rf_polar_layout"])
 
+    @unittest.skipUnless(sys.platform == "darwin", "requires native macOS window rendering")
+    def test_macos_settings_tabs_and_inspector_accept_their_status_colors(self) -> None:
+        self.app._show_settings()
+        settings = self.app._app_root._rfm_settings_window
+        self.addCleanup(settings._close)
+        for tab in settings.notebook.tabs():
+            settings.notebook.select(tab)
+            settings.update_idletasks()
+            self.assertTrue(settings.nametowidget(tab).winfo_ismapped())
+        self.app._show_inspector()
+        inspector = self.app.inspector_window
+        inspector.update_idletasks()
+        self.assertTrue(inspector.winfo_ismapped())
+        color = tk_support_module.ttk.Style(inspector).lookup("InspectorDetection.TLabel", "foreground")
+        self.assertTrue(inspector.winfo_rgb(color))
+
     def test_aqua_document_commands_remain_available_with_sidebar_folded(self) -> None:
         if not self.app._mac_workspace:
             self.skipTest("Requires the native macOS document toolbar")
