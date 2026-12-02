@@ -11,6 +11,7 @@ from objc import super
 
 from rfmapping_viewer.app_icon import app_icon_path
 from rfmapping_viewer.constants import APP_DISPLAY_VERSION
+from rfmapping_viewer.native_actions import TkActionQueue
 from rfmapping_viewer.tk_support import macos_window, tk
 
 
@@ -21,7 +22,8 @@ def _app_image():
 class RFUpdateActions(NSObject):
     @objc.IBAction
     def choose_(self, sender):
-        self.panel().callbacks[str(sender.identifier())]()
+        panel = self.panel()
+        panel.events.submit(panel.callbacks[str(sender.identifier())])
 
 
 class RFUpdateContentView(A.NSView):
@@ -30,7 +32,8 @@ class RFUpdateContentView(A.NSView):
         A.NSRectFill(rect)
 
     def cancelOperation_(self, sender):
-        self.panel().close_offer()
+        panel = self.panel()
+        panel.events.submit(panel.close_offer)
 
     def performKeyEquivalent_(self, event):
         flags = event.modifierFlags()
@@ -41,7 +44,8 @@ class RFUpdateContentView(A.NSView):
             return True
         if event.keyCode() == 48 and not flags & (A.NSEventModifierFlagCommand | A.NSEventModifierFlagControl
                                                    | A.NSEventModifierFlagOption):
-            self.panel().cycle_focus(-1 if flags & A.NSEventModifierFlagShift else 1)
+            panel = self.panel()
+            panel.events.submit(panel.cycle_focus, -1 if flags & A.NSEventModifierFlagShift else 1)
             return True
         return super().performKeyEquivalent_(event)
 
@@ -59,6 +63,7 @@ class MacUpdatePanel(tk.Toplevel):
         self.close_offer = close
         self.protocol("WM_DELETE_WINDOW", close)
         self.callbacks = {"now": update_now, "quit": on_quit, "skip": skip}
+        self.events = TkActionQueue(self)
         self.actions = RFUpdateActions.alloc().init()
         self.actions.panel = weakref.ref(self)
         self.buttons = {}
@@ -170,6 +175,7 @@ class MacUpdatePanel(tk.Toplevel):
         return "break"
 
     def destroy(self):
+        self.events.close()
         self.native_window.setDefaultButtonCell_(None)
         self.content.removeFromSuperview()
         super().destroy()

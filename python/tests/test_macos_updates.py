@@ -74,3 +74,35 @@ class MacUpdatePanelTests(unittest.TestCase):
         self.wait_for(lambda: self.calls == ["now", "skip", "quit"])
         send_key("\x1b", 53)
         self.wait_for(lambda: self.calls == ["now", "skip", "quit", "close"])
+
+    def test_cocoa_timer_press_returns_before_tk_action_and_next_timer(self):
+        from Foundation import NSRunLoop, NSRunLoopCommonModes, NSTimer
+
+        panel = self.panel
+        events = []
+
+        def completed():
+            events.append("next Tk timer")
+            panel.quit()
+
+        def update_now():
+            events.append("update action")
+            panel.title("Update action delivered")
+            panel.after(1, completed)
+
+        def cocoa_timer(_timer):
+            events.append("AppKit entered")
+            panel.buttons["now"].accessibilityPerformPress()
+            events.append("AppKit returned")
+
+        panel.callbacks["now"] = update_now
+        timer = NSTimer.timerWithTimeInterval_repeats_block_(0.1, False, cocoa_timer)
+        NSRunLoop.currentRunLoop().addTimer_forMode_(timer, NSRunLoopCommonModes)
+        timeout = panel.after(4000, panel.quit)
+        try:
+            panel.mainloop()
+        finally:
+            timer.invalidate()
+            panel.after_cancel(timeout)
+        self.assertEqual(events, ["AppKit entered", "AppKit returned", "update action", "next Tk timer"])
+        self.assertEqual(panel.title(), "Update action delivered")

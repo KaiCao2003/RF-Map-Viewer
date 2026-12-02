@@ -1,5 +1,6 @@
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -27,12 +28,20 @@ class DesktopUpdateTests(unittest.TestCase):
         self.start.return_value.returncode = 0
         self.start.return_value.communicate.return_value = ("1.12.0\n", None)
 
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 3
+        while not condition() and time.monotonic() < deadline:
+            self.root.update()
+            time.sleep(.01)
+        self.assertTrue(condition())
+
     def press(self, text):
         dialog = self.updates.dialog
         if hasattr(dialog, "buttons"):
             control = next(button for button in dialog.buttons.values() if button.title() == text)
             dialog.update_idletasks()
             control.performClick_(None)
+            self.wait_for(lambda: not dialog.events.pending)
             return
         def walk(widget):
             for child in widget.winfo_children():
@@ -46,7 +55,7 @@ class DesktopUpdateTests(unittest.TestCase):
         self.assertTrue(self.updates.enabled.get())
         self.root.update_idletasks()
         self.start.assert_called_once_with("check", capture=True)
-        self.updates._poll(False)
+        self.wait_for(lambda: self.updates.worker is None)
         self.updates.install_on_exit(False)
         self.start.assert_called_with("install", "1.12.0", str(os.getpid()), "quit")
         self.press("Skip This Version")
@@ -56,7 +65,7 @@ class DesktopUpdateTests(unittest.TestCase):
 
     def test_another_instance_can_disable_an_automatic_install(self):
         self.root.update_idletasks()
-        self.updates._poll(False)
+        self.wait_for(lambda: self.updates.worker is None)
         save_viewer_settings(ViewerSettings(auto_update=False), self.root._rfm_settings_path)
         self.updates.install_on_exit(False)
         self.start.assert_called_once_with("check", capture=True)
@@ -65,14 +74,14 @@ class DesktopUpdateTests(unittest.TestCase):
         self.root.update_idletasks()
         self.updates.enabled.set(False)
         self.updates.toggle()
-        self.updates._poll(False)
+        self.wait_for(lambda: self.updates.worker is None)
         self.assertIsNone(self.updates.dialog)
         self.assertFalse(load_viewer_settings(self.root._rfm_settings_path).auto_update)
         self.updates.check()
         self.start.assert_called_once_with("check", capture=True)
         self.updates.check(manual=True)
         self.start.assert_called_with("manual", capture=True)
-        self.updates._poll(True)
+        self.wait_for(lambda: self.updates.worker is None)
         self.updates.install_on_exit(False)
         self.start.assert_called_with("manual", capture=True)
         self.press("Update Now")
@@ -82,7 +91,7 @@ class DesktopUpdateTests(unittest.TestCase):
 
     def test_disabling_after_download_disarms_install(self):
         self.root.update_idletasks()
-        self.updates._poll(False)
+        self.wait_for(lambda: self.updates.worker is None)
         self.press("Update on Quit")
         self.updates.enabled.set(False)
         self.updates.toggle()
@@ -94,7 +103,7 @@ class DesktopUpdateTests(unittest.TestCase):
 
     def test_close_preserves_same_version_choice_and_new_version_is_independent(self):
         self.root.update_idletasks()
-        self.updates._poll(False)
+        self.wait_for(lambda: self.updates.worker is None)
         self.press("Update on Quit")
         self.updates._offer("1.12.0", automatic=False)
         self.updates._dismiss()
