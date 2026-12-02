@@ -2943,6 +2943,10 @@ class TkViewerTests(unittest.TestCase):
             icon = self.app._pane_icons[key]
             self.assertGreater(icon.width(), 0)
             self.assertGreaterEqual(button.winfo_reqwidth(), icon.width())
+            if key == "leading":
+                self.assertGreater(icon.width(), icon.height())
+            else:
+                self.assertLess(icon.width(), icon.height())
             if "nsimage" in self.app.tk.call("image", "types"):
                 self.assertEqual(self.app.tk.call("image", "type", str(icon)), "nsimage")
         for collapsed in (False, True):
