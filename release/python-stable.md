@@ -4,6 +4,7 @@ Full edition, macOS Apple Silicon build **111019** and Windows x64 build **11120
 
 - Auto Update checks GitHub for the matching package, downloads it in the background and installs on quit. Choose Update Now or Skip This Version from the update prompt.
 
+- Windows Setup registers the viewer in Explorer’s **Open with** menu for RF maps and JSON. **Ctrl+Shift+W** closes all viewer windows. Both the portable ZIP and installer identify build **11120**.
 - Install optional utilities from **Utilities → Add-ons…** on Windows and macOS. The catalog includes Cross-correlogram, Annotate ROI, and Generate probe and waveforms. Installed tools can be updated individually.
 - Name an ROI and save its selected units for each probe in `<name>_unit.npy`. The viewer remembers the chosen label and reads existing ADN annotations.
 - Generate probe positions from Kilosort spike locations and waveform companions from calibrated, aligned int16 AP data.

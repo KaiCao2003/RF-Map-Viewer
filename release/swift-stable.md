@@ -2,7 +2,7 @@ RF Map Viewer Swift 1.11.1 · macOS 15 or later · Apple Silicon · build 111001
 
 - Auto Update checks GitHub for new Swift releases, downloads the app in the background and installs on quit. The app menu also provides manual checks and the update prompt can skip a version.
 
-- Install utilities from **Utilities → Add-ons…**. ROI labels persist and selections save to `<name>_unit.npy`. The CCG and probe/waveform tools use the Python viewer runtime on demand.
+- Install utilities from **Utilities → Add-ons…**. ROI labels persist and selections save to `<name>_unit.npy`. Utilities run in the shared Python viewer runtime. If it is missing, the app shows the download size and asks before installing it.
 
 Previous release, Swift 1.11.0 (build 111000).
 
