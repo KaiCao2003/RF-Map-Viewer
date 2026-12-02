@@ -119,10 +119,12 @@ def test_minimum_window_size_keeps_annotation_actions_visible(annotation):
     dialog, _saved = annotation
     dialog.geometry("740x500")
     dialog.update()
-    inspector = dialog.unit_list.master
-    buttons = [child for child in inspector.winfo_children() if isinstance(child, ttk.Button)]
+    buttons = [child for row in (dialog.undo_button.master, dialog.save_button.master)
+               for child in row.winfo_children() if isinstance(child, ttk.Button)]
     assert {button.cget("text") for button in buttons} == {"Undo", "Clear selection", "Save ROI", "Close"}
     for button in buttons:
+        left = button.winfo_rootx() - dialog.winfo_rootx()
+        assert 0 <= left < left + button.winfo_width() <= dialog.winfo_width()
         top = button.winfo_rooty() - dialog.winfo_rooty()
         assert 0 <= top < top + button.winfo_height() <= dialog.winfo_height()
     assert dialog.unit_list.winfo_height() > 0
