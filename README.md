@@ -17,22 +17,22 @@ through versioned file contracts, principally the RF formats described in
 
 ## Component versions
 
-Python 1.11.20 runs on macOS Apple Silicon (build 111020) and Windows x64
-(build 11121). Swift 1.11.1 runs natively on macOS. Both
+Python 1.11.21 runs on macOS Apple Silicon (build 111021) and Windows x64
+(build 11122). Swift 1.11.1 runs natively on macOS. Both
 desktop viewers can check GitHub for application updates. Open **Utilities →
 Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
 and generating probe and waveform companions. The latest Web package is
-1.10.2. See [component versioning](release/README.md).
+1.10.3. See [component versioning](release/README.md).
 
 ## Downloads
 
 GitHub Actions builds the stable packages published on the
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases):
 
-- [Python 1.11.20 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.20/RF_Map_Viewer-python-1.11.20-full-macos-arm64.zip)
-- Python 1.11.20 for Windows x64 · [Installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.20/RF_Map_Viewer-python-1.11.20-full-windows-x64-build11121-setup.exe) · [Portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.20/RF_Map_Viewer-python-1.11.20-full-windows-x64-build11121-portable.zip)
+- [Python 1.11.21 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-macos-arm64.zip)
+- Python 1.11.21 for Windows x64 · [Installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-setup.exe) · [Portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-portable.zip)
 - [Swift 1.11.1 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.11.1)
-- [Web 1.10.2 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.2)
+- [Web 1.10.3 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.3)
 
 The Windows 1.11.1 packages use a packaging follow-up commit identified in the
 release notes. The original `python-v1.11.1` tag and macOS assets are preserved.

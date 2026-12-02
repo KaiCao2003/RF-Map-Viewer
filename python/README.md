@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.11.20`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.11.21`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -770,7 +770,7 @@ Opening the app without a path shows the native file chooser. Release packages
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.11.20` / `111020`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.11.21` / `111021`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh
@@ -783,8 +783,8 @@ immediately with **Update Now**. **Skip This Version** suppresses that release.
 Windows Setup uses the normal Windows elevation prompt. Portable updates
 preserve the extraction location and personal files. Both builders require Go 1.25 or later.
 
-Version 1.11.20 targets Windows x64 as a portable ZIP and an Inno Setup installer
-(Windows build 11121). On a Windows build host with Python 3.14, PyInstaller,
+Version 1.11.21 targets Windows x64 as a portable ZIP and an Inno Setup installer
+(Windows build 11122). On a Windows build host with Python 3.14, PyInstaller,
 and Inno Setup 6 installed, build and smoke-test both artifacts with:
 
 ```powershell
@@ -793,9 +793,9 @@ script/build_python_stable_windows_app.ps1
 
 The Windows artifacts are:
 
-- `RF_Map_Viewer-python-1.11.20-full-windows-x64-build11121-portable.zip`
-- `RF_Map_Viewer-python-1.11.20-full-windows-x64-build11121-setup.exe`
-- `SHA256SUMS-python-1.11.20-full-windows-x64-build11121.txt`
+- `RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-portable.zip`
+- `RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-setup.exe`
+- `SHA256SUMS-python-1.11.21-full-windows-x64-build11122.txt`
 
 Setup registers RF Map Viewer in File Explorer’s **Open with** menu for RF
 `.rfmap` and `.json` files. Use **Ctrl+Shift+W** to close all viewer windows.

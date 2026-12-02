@@ -2,7 +2,7 @@
   "schema_version": 1,
   "reference": {
     "component": "python_stable",
-    "version": "1.11.20",
+    "version": "1.11.21",
     "stable_series": "1.11"
   },
   "policy": {
@@ -11,22 +11,22 @@
   },
   "components": {
     "python_stable": {
-      "release_version": "1.11.20",
-      "marketing_version": "1.11.20",
-      "package_version": "1.11.20",
-      "build": "111020",
+      "release_version": "1.11.21",
+      "marketing_version": "1.11.21",
+      "package_version": "1.11.21",
+      "build": "111021",
       "channel": "stable",
       "feature_generation_offset": 0,
       "edition": "Full",
       "artifact_flavor": "full",
-      "artifact": "RF_Map_Viewer-python-1.11.20-full-macos-arm64.zip",
-      "checksum": "SHA256SUMS-python-1.11.20-full.txt",
-      "windows_portable_artifact": "RF_Map_Viewer-python-1.11.20-full-windows-x64-build11121-portable.zip",
-      "windows_installer_artifact": "RF_Map_Viewer-python-1.11.20-full-windows-x64-build11121-setup.exe",
-      "windows_checksum": "SHA256SUMS-python-1.11.20-full-windows-x64-build11121.txt",
-      "tag": "python-v1.11.20",
-      "windows_release_version": "1.11.20",
-      "windows_build": "11121"
+      "artifact": "RF_Map_Viewer-python-1.11.21-full-macos-arm64.zip",
+      "checksum": "SHA256SUMS-python-1.11.21-full.txt",
+      "windows_portable_artifact": "RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-portable.zip",
+      "windows_installer_artifact": "RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-setup.exe",
+      "windows_checksum": "SHA256SUMS-python-1.11.21-full-windows-x64-build11122.txt",
+      "tag": "python-v1.11.21",
+      "windows_release_version": "1.11.21",
+      "windows_build": "11122"
     },
     "swift": {
       "release_version": "1.11.1",
@@ -38,14 +38,14 @@
       "tag": "swift-v1.11.1"
     },
     "web": {
-      "release_version": "1.10.2",
-      "package_version": "1.10.2",
+      "release_version": "1.10.3",
+      "package_version": "1.10.3",
       "channel": "stable",
       "feature_generation_offset": -1,
       "artifact_flavor": "web",
-      "artifact": "RF_Map_Viewer-1.10.2-web.tar.gz",
-      "checksum": "SHA256SUMS-web-1.10.2.txt",
-      "tag": "web-v1.10.2"
+      "artifact": "RF_Map_Viewer-1.10.3-web.tar.gz",
+      "checksum": "SHA256SUMS-web-1.10.3.txt",
+      "tag": "web-v1.10.3"
     }
   }
 }

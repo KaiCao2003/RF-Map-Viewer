@@ -11,9 +11,9 @@ $ProgressPreference = "SilentlyContinue"
 
 $AppName = "RF Map Viewer"
 $ExecutableName = "RF Map Viewer.exe"
-$AppVersion = "1.11.20"
+$AppVersion = "1.11.21"
 # Windows VERSIONINFO components are 16-bit.
-$AppBuild = "11121"
+$AppBuild = "11122"
 $ReleaseEdition = "Full"
 $ReleaseFlavor = "full"
 $Architecture = "x64"

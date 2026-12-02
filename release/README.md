@@ -39,10 +39,10 @@ component tag and artifact name:
 
 | Component | Release | Tag | Channel |
 | --- | --- | --- | --- |
-| Python stable (macOS Apple Silicon) | `1.11.20` | `python-v1.11.20` | stable |
-| Python stable (Windows x64) | `1.11.20` | `python-v1.11.20` | stable |
+| Python stable (macOS Apple Silicon) | `1.11.21` | `python-v1.11.21` | stable |
+| Python stable (Windows x64) | `1.11.21` | `python-v1.11.21` | stable |
 | Swift stable | `1.11.1` | `swift-v1.11.1` | stable |
-| Web | `1.10.2` | `web-v1.10.2` | stable |
+| Web | `1.10.3` | `web-v1.10.3` | stable |
 
 Published downloads and checksums are available from the repository
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases). The root
@@ -51,8 +51,8 @@ Published downloads and checksums are available from the repository
 Python stable 1.11.0 adds Figure Studio with draggable/resizable preset frames,
 saved `.rfmlayout` compositions, current-unit previews, and per-unit export
 scaling. It also updates saved settings, HD Class 3 compatibility, and the
-Close All/Welcome lifecycle. The Web source ports the non-export viewer updates;
-its published package remains at 1.10.2 until a separate Web release.
+Close All/Welcome lifecycle. Web 1.10.3 includes the non-export viewer updates and keeps editing and dialog
+keyboard commands scoped to the focused control.
 
 Python stable 1.10.4, Swift 1.10.3, and Web 1.10.2 align HD tuning and RF azimuth
 as clockwise angles: RF −90° corresponds to HD 270°, RF 90° to HD 90°, and 0° to 0°.

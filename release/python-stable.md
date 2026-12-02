@@ -1,3 +1,12 @@
+## Python 1.11.21
+
+Full edition, macOS Apple Silicon build **111021** and Windows x64 build **11122**.
+
+- The macOS welcome window uses the original RF icon, Open, and the recent recording list.
+- Software Update on macOS uses native controls with a default Update Now action and explicit keyboard focus.
+- Settings, Inspector and Figure Studio share system text and controls. Save Settings with Command-S on Mac or Ctrl-S on Windows. Export from Figure Studio with Command-Return or Ctrl-Enter.
+- Add-on rows place install and update actions beside their descriptions. Utility releases supply their own system symbol and support independent updates.
+
 ## Python 1.11.20
 
 Full edition, macOS Apple Silicon build **111020** and Windows x64 build **11121**.
