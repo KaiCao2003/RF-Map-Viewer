@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,58 @@ func TestSelectPackage(t *testing.T) {
 	current := update{Version: "1.10.2", Build: 10105}
 	if got := selectLatest(current, assets, "python", "setup.exe"); got != current {
 		t.Fatal("attempted a downgrade")
+	}
+}
+
+func TestDiscoverPublishedPackagesWhenReleaseListIsStale(t *testing.T) {
+	const component = "python"
+	const currentVersion = "1.11.9"
+	const newVersion = "1.11.20"
+	windows := windowsAsset(newVersion, "build11122-portable.zip")
+	releases := map[string]release{
+		"2.0.0":    {Tag: "python-v2.0.0", Draft: true, Assets: []asset{windowsAsset("2.0.0", "build20000-portable.zip")}},
+		"1.20.0":   {Tag: "python-v1.20.0", Prerelease: true, Assets: []asset{windowsAsset("1.20.0", "build12000-portable.zip")}},
+		"1.12.0":   {Tag: "python-v1.12.0", Assets: []asset{{Name: "RF_Map_Viewer-python-1.12.0-full-macos-arm64.zip"}}},
+		newVersion: {Tag: "python-v" + newVersion, Assets: []asset{windows}},
+	}
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/git/matching-refs/tags/python-v":
+			fmt.Fprint(w, `[{"ref":"refs/tags/python-v1.11.20"},{"ref":"refs/tags/python-v1.11.9"},{"ref":"refs/tags/python-v1.12.0"},
+				{"ref":"refs/tags/python-v1.20.0"},{"ref":"refs/tags/python-v3.0.0"},{"ref":"refs/tags/python-v2.0.0"},
+				{"ref":"refs/tags/swift-v9.0.0"},{"ref":"refs/tags/python-v8.0.0-rc1"}]`)
+		case r.URL.Path == "/releases":
+			json.NewEncoder(w).Encode([]release{{Tag: "python-v" + currentVersion}})
+		case strings.HasPrefix(r.URL.Path, "/releases/tags/python-v"):
+			version := strings.TrimPrefix(r.URL.Path, "/releases/tags/python-v")
+			requests = append(requests, version)
+			if release, ok := releases[version]; ok {
+				json.NewEncoder(w).Encode(release)
+			} else {
+				http.NotFound(w, r)
+			}
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	for _, test := range []struct {
+		flavor        string
+		current, want update
+		lookup        []string
+	}{
+		{"portable.zip", update{Version: currentVersion}, update{newVersion, 11122, windows}, []string{"3.0.0", "2.0.0", "1.20.0", "1.12.0", newVersion}},
+		{"portable.zip", update{Version: newVersion, Build: 11121}, update{newVersion, 11122, windows}, []string{"3.0.0", "2.0.0", "1.20.0", "1.12.0", newVersion}},
+		{"macos", update{Version: currentVersion}, update{Version: "1.12.0", Asset: releases["1.12.0"].Assets[0]}, []string{"3.0.0", "2.0.0", "1.20.0", "1.12.0"}},
+		{"macos", update{Version: "1.12.0"}, update{Version: "1.12.0"}, []string{"3.0.0", "2.0.0", "1.20.0"}},
+	} {
+		requests = nil
+		result, err := latestRelease(server.URL+"/releases", component, test.flavor, test.current)
+		if err != nil || result != test.want || !slices.Equal(requests, test.lookup) {
+			t.Errorf("%s from %s: got %#v, %v, checked %v", test.flavor, test.current.id(), result, err, requests)
+		}
 	}
 }
 
@@ -85,17 +138,17 @@ func TestCheckDownloadSkipAndRetry(t *testing.T) {
 	bad := false
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/releases") {
+		if strings.HasSuffix(r.URL.Path, "/git/matching-refs/tags/python-v") {
 			requests++
-			if r.URL.Query().Get("page") == "1" {
-				w.Header().Set("Link", `<https://api.github.com/unused>; rel="next"`)
-				json.NewEncoder(w).Encode([]release{{Tag: "web-v9.9.9"}})
-				return
-			}
+			fmt.Fprintf(w, `[{"ref":"refs/tags/python-v%s"}]`, version)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/releases/tags/python-v"+version) {
+			requests++
 			a := windowsAsset(version, flavor)
 			a.Size = int64(len(payload))
 			a.Digest = fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(payload)))
-			json.NewEncoder(w).Encode([]release{{Tag: "python-v" + version, Assets: []asset{a}}})
+			json.NewEncoder(w).Encode(release{Tag: "python-v" + version, Assets: []asset{a}})
 			return
 		}
 		if bad {

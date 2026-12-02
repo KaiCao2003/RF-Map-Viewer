@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +19,8 @@ import (
 
 const releasesAPI = "https://api.github.com/repos/KaiCao2003/RF-Map-Viewer/releases"
 const downloads = "https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/"
+
+var errGitHubNotFound = errors.New("GitHub returned 404 Not Found")
 
 type asset struct {
 	Name   string
@@ -125,42 +129,73 @@ func get(client *http.Client, url string) (*http.Response, error) {
 	}
 	if response.StatusCode != http.StatusOK {
 		response.Body.Close()
+		if response.StatusCode == http.StatusNotFound {
+			return nil, errGitHubNotFound
+		}
 		return nil, fmt.Errorf("GitHub returned %s", response.Status)
 	}
 	return response, nil
 }
 
+func getJSON(client *http.Client, endpoint string, destination any) error {
+	response, err := get(client, endpoint)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	return json.NewDecoder(response.Body).Decode(destination)
+}
+
+func releaseByTag(client *http.Client, endpoint, tag string) (release, error) {
+	var r release
+	if err := getJSON(client, endpoint+"/tags/"+tag, &r); err != nil {
+		return release{}, err
+	}
+	if r.Tag != tag {
+		return release{}, fmt.Errorf("expected GitHub release %s, received %s", tag, r.Tag)
+	}
+	return r, nil
+}
+
 func latestRelease(endpoint, component, flavor string, current update) (update, error) {
 	client := &http.Client{Timeout: 20 * time.Second}
-	best := current
-	for page := 1; ; page++ {
-		response, err := get(client, fmt.Sprintf("%s?per_page=100&page=%d", endpoint, page))
+	// GitHub's releases list can lag behind an already published component tag.
+	prefix := component + "-v"
+	var refs []struct{ Ref string }
+	refsURL := strings.TrimSuffix(endpoint, "/releases") + "/git/matching-refs/tags/" + prefix
+	if err := getJSON(client, refsURL, &refs); err != nil {
+		return update{}, err
+	}
+	var candidates []update
+	for _, ref := range refs {
+		version, matches := strings.CutPrefix(ref.Ref, "refs/tags/"+prefix)
+		candidate := update{Version: version}
+		// A new Windows build can be added to the currently installed version.
+		if matches && (candidate.newer(current) || (flavor != "macos" && version == current.Version)) {
+			candidates = append(candidates, candidate)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].newer(candidates[j]) })
+	for _, candidate := range candidates {
+		r, err := releaseByTag(client, endpoint, prefix+candidate.Version)
+		if errors.Is(err, errGitHubNotFound) {
+			continue // A tag can precede its published release.
+		}
 		if err != nil {
 			return update{}, err
 		}
-		var releases []release
-		err = json.NewDecoder(response.Body).Decode(&releases)
-		response.Body.Close()
-		if err != nil {
-			return update{}, err
-		}
-		best = selectLatest(best, releases, component, flavor)
-		if !strings.Contains(response.Header.Get("Link"), `rel="next"`) {
+		if best := selectLatest(current, []release{r}, component, flavor); best.newer(current) {
 			return best, nil
 		}
 	}
+	return current, nil
 }
 
 // A Windows Setup package crosses an elevation boundary. Confirm its digest
 // against the published tag even when the staged metadata is already cached.
 func publishedInstaller(endpoint string, pending update) (asset, error) {
-	response, err := get(&http.Client{Timeout: 20 * time.Second}, endpoint+"/tags/python-v"+pending.Version)
+	r, err := releaseByTag(&http.Client{Timeout: 20 * time.Second}, endpoint, "python-v"+pending.Version)
 	if err != nil {
-		return asset{}, err
-	}
-	defer response.Body.Close()
-	var r release
-	if err := json.NewDecoder(response.Body).Decode(&r); err != nil {
 		return asset{}, err
 	}
 	published := selectLatest(update{}, []release{r}, "python", "setup.exe")
