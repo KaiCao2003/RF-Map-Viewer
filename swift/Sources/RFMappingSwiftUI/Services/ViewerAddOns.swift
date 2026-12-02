@@ -34,12 +34,16 @@ struct AddOnRepository {
         let assets: [Asset]
     }
 
+    private struct TagReference: Decodable {
+        let ref: String
+    }
+
     struct Catalog: Decodable {
         let schema: Int
         let addons: [ViewerAddOn]
     }
 
-    static let api = URL(string: "https://api.github.com/repos/KaiCao2003/RF-Map-Viewer/releases")!
+    static let api = URL(string: "https://api.github.com/repos/KaiCao2003/RF-Map-Viewer")!
     static let downloads = URL(string: "https://github.com/KaiCao2003/RF-Map-Viewer/releases/download")!
     static let minimumRuntime = "1.11.19"
 
@@ -61,26 +65,39 @@ struct AddOnRepository {
         }
     }
 
-    static func latest(prefix: String, accepting: (Release, String) -> Bool) async throws -> Release {
-        var best: Release?
-        var page = 1
-        while true {
-            var components = URLComponents(url: api, resolvingAgainstBaseURL: false)!
-            components.queryItems = [URLQueryItem(name: "per_page", value: "100"),
-                                     URLQueryItem(name: "page", value: String(page))]
-            let releases = try JSONDecoder().decode([Release].self, from: try await data(components.url!))
-            for release in releases where !release.draft && !release.prerelease && release.tag_name.hasPrefix(prefix) {
-                let version = String(release.tag_name.dropFirst(prefix.count))
-                if isVersion(version), accepting(release, version),
-                   best.map({ $0.tag_name.compare(release.tag_name, options: .numeric) == .orderedAscending }) ?? true {
-                    best = release
-                }
+    static func latest(
+        prefix: String, minimumVersion: String? = nil,
+        fetch: (URL) async throws -> (Data, URLResponse) = { url in
+            try await URLSession.shared.data(for: URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
+        },
+        accepting: (Release, String) -> Bool
+    ) async throws -> Release {
+        let refPrefix = "refs/tags/" + prefix
+        let (refsData, refsResponse) = try await fetch(api.appendingPathComponent("git/matching-refs/tags/" + prefix))
+        try check(refsResponse)
+        let refs = try JSONDecoder().decode([TagReference].self, from: refsData)
+        let versions = refs.compactMap { item -> String? in
+            guard item.ref.hasPrefix(refPrefix) else { return nil }
+            let version = String(item.ref.dropFirst(refPrefix.count))
+            guard isVersion(version) else { return nil }
+            if let minimumVersion, version.compare(minimumVersion, options: .numeric) == .orderedAscending {
+                return nil
             }
-            if releases.count < 100 { break }
-            page += 1
+            return version
+        }.sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+
+        for version in versions {
+            let tag = prefix + version
+            let (bytes, response) = try await fetch(api.appendingPathComponent("releases/tags/" + tag))
+            // A git tag can precede the public release while its builds are running.
+            if (response as? HTTPURLResponse)?.statusCode == 404 { continue }
+            try check(response)
+            let release = try JSONDecoder().decode(Release.self, from: bytes)
+            if release.tag_name == tag, !release.draft, !release.prerelease, accepting(release, version) {
+                return release
+            }
         }
-        guard let best else { throw addOnError("No compatible \(prefix.dropLast(2)) release is available on GitHub.") }
-        return best
+        throw addOnError("No compatible \(prefix.dropLast(2)) release is available on GitHub.")
     }
 
     static func catalog() async throws -> (String, [ViewerAddOn]) {
@@ -100,9 +117,8 @@ struct AddOnRepository {
 
     static func runtimeAsset() async throws -> (Release, Release.Asset) {
         func archive(_ version: String) -> String { "RF_Map_Viewer-python-\(version)-full-macos-arm64.zip" }
-        let release = try await latest(prefix: "python-v") { release, version in
-            version.compare(minimumRuntime, options: .numeric) != .orderedAscending
-                && release.assets.contains { $0.name == archive(version) }
+        let release = try await latest(prefix: "python-v", minimumVersion: minimumRuntime) { release, version in
+            release.assets.contains { $0.name == archive(version) }
         }
         let version = String(release.tag_name.dropFirst("python-v".count))
         guard let asset = release.assets.first(where: { $0.name == archive(version) }),

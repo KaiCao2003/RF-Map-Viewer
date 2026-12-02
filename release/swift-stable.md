@@ -1,4 +1,9 @@
-RF Map Viewer Swift 1.11.1 · macOS 15 or later · Apple Silicon · build 111001.
+RF Map Viewer Swift 1.11.2 · macOS 15 or later · Apple Silicon · build 111002.
+
+- The app checks GitHub’s Swift, add-on catalog, and Python runtime tags independently. A newly published stable release can appear as soon as its assets are ready.
+- Checking the catalog keeps the current utility selection. Use **Utilities → Manage Add-ons…** to install or update individual tools.
+
+Previous release, Swift 1.11.1 (build 111001).
 
 - Auto Update checks GitHub for new Swift releases, downloads the app in the background and installs on quit. The app menu also provides manual checks and the update prompt can skip a version.
 

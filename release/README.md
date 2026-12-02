@@ -41,7 +41,7 @@ component tag and artifact name:
 | --- | --- | --- | --- |
 | Python stable (macOS Apple Silicon) | `1.11.21` | `python-v1.11.21` | stable |
 | Python stable (Windows x64) | `1.11.21` | `python-v1.11.21` | stable |
-| Swift stable | `1.11.1` | `swift-v1.11.1` | stable |
+| Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
 | Web | `1.10.3` | `web-v1.10.3` | stable |
 
 Published downloads and checksums are available from the repository

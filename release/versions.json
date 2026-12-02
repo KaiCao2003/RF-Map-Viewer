@@ -29,13 +29,13 @@
       "windows_build": "11122"
     },
     "swift": {
-      "release_version": "1.11.1",
-      "marketing_version": "1.11.1",
-      "build": "111001",
+      "release_version": "1.11.2",
+      "marketing_version": "1.11.2",
+      "build": "111002",
       "channel": "stable",
       "feature_generation_offset": 0,
-      "artifact": "RF_Map_Viewer-1.11.1-swift-macos-arm64.zip",
-      "tag": "swift-v1.11.1"
+      "artifact": "RF_Map_Viewer-1.11.2-swift-macos-arm64.zip",
+      "tag": "swift-v1.11.2"
     },
     "web": {
       "release_version": "1.10.3",

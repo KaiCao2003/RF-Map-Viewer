@@ -1,4 +1,4 @@
-# SwiftUI Viewer 1.11.1
+# SwiftUI Viewer 1.11.2
 
 The packaged app enables **Auto Update** by default. In the app menu or in
 **Settings → General**, turn it off or choose **Check for Updates…**. A newer
@@ -18,7 +18,7 @@ to a loaded RF map in the figure composer so recorded unit IDs can be matched.
 Open **Utilities → Manage Add-ons…** to see the GitHub catalog, install an
 individual utility, check for newer versions, or remove an installed utility.
 Fresh installations have no utilities selected. Swift and Python for macOS share
-the installed add-ons. Downloaded tools run using the full Python viewer runtime.
+the installed add-ons. The viewer checks published GitHub tags for the latest stable catalog and compatible runtime. Downloaded tools run using the full Python viewer runtime.
 If needed, Swift shows the download size and offers to install that runtime in Application Support.
 The selected utility then runs offline.
 
