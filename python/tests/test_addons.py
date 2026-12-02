@@ -65,3 +65,74 @@ def test_tampered_installation_is_rejected_before_import(tmp_path):
     (tmp_path / item.id / item.asset).write_bytes(b"changed")
     with pytest.raises(ValueError, match="verification"):
         store.module("roi")
+
+
+def test_manager_lists_available_tools_and_only_adds_an_installed_command(tmp_path):
+    import time
+    import rfmapping_gui as gui
+    from gui_test_support import tk_test_root
+
+    tk_test_root()
+    item, payload = release_package("ccg")
+    with mock.patch.object(gui, "viewer_settings_path", return_value=tmp_path / "settings.json"):
+        viewer = gui.RFMViewer()
+    application = viewer._app_root._rfm_application
+    parent = viewer._menu
+    if gui.sys.platform == "darwin":
+        parent = parent.nametowidget(parent.entrycget("RF Map Viewer", "menu"))
+    menu = parent.nametowidget(parent.entrycget("Utilities", "menu"))
+
+    def labels():
+        menu.tk.call(menu.cget("postcommand"))
+        return [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)
+                if menu.type(i) == "command"]
+
+    def settled(window):
+        deadline = time.monotonic() + 4
+        while window.busy and time.monotonic() < deadline:
+            viewer.update()
+            time.sleep(.01)
+        assert not window.busy
+
+    try:
+        assert labels() == ["Add-ons…"]
+        with mock.patch.object(addons, "catalog", return_value=("addons-v1.0.0", {item.id: item})):
+            menu.invoke("Add-ons…")
+            window = application.addons_window
+            settled(window)
+        assert window.list.item(item.id, "values") == ("Available 1.0.0",)
+        with mock.patch.object(addons, "fetch", return_value=payload):
+            window.install.invoke()
+            settled(window)
+        assert "Cross-correlogram…" in labels()
+        with mock.patch.object(application, "open_crosscorrelogram") as open_tool:
+            menu.invoke("Cross-correlogram…")
+            open_tool.assert_called_once()
+        window.remove.invoke()
+        assert labels() == ["Add-ons…"]
+    finally:
+        application.quit()
+
+
+def test_standalone_utility_exits_and_does_not_load_rf_without_request(tmp_path):
+    import rfmapping_gui as gui
+
+    rf = tmp_path / "context.rfmap"
+    rf.write_bytes(b"unused context")
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr("__init__.py", """
+import tkinter as tk
+def open_tool(application):
+    assert application.utility_source.name == "context.rfmap"
+    window = tk.Toplevel(application.root)
+    window.after(50, window.destroy)
+    return window
+""")
+    blob = buffer.getvalue()
+    item = addons.Addon("custom", "Custom", "Test", "1.0.0", "custom-1.0.0.zip", hashlib.sha256(blob).hexdigest())
+    addons.AddonStore(tmp_path / "addons").install(item, blob)
+    with (mock.patch.object(gui, "viewer_settings_path", return_value=tmp_path / "settings.json"),
+          mock.patch.object(gui, "RFMappingData", side_effect=AssertionError("read RF data"))):
+        assert gui.main(["--utility", "custom", "--rf", str(rf)]) == 0
+        assert gui.main(["--utility", "missing"]) == 2

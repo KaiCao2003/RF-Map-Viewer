@@ -18,7 +18,7 @@ def test_generate_and_open_both_companions(tmp_path):
     source.mkdir()
     np.save(source / "channel_map.npy", [2, 0])
     np.save(source / "channel_positions.npy", [[100, 40], [0, 20]])
-    np.save(source / "channel_shanks.npy", [1, 0])
+    np.save(source / "channel_shanks.npy", np.array([1, 0], dtype=np.float32))
     np.save(source / "spike_clusters.npy", [17, 4, 17, 17, 17])
     np.save(source / "spike_times.npy", [20, 30, 40, 60, 0])
     np.save(source / "spike_positions.npy", [[100, 40], [0, 20], [101, 42], [0, 20], [102, 38]])

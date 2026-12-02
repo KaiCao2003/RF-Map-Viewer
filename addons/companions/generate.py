@@ -15,6 +15,11 @@ def _array(source, name):
 
 def _ids(source, name):
     data = _array(source, name)
+    # Kilosort also writes physical shank IDs in float32 geometry arrays.
+    if name == "channel_shanks" and data.dtype.kind == "f":
+        if (np.isfinite(data).all() and (data == np.trunc(data)).all()
+                and (data >= 0).all() and (data < 2**63).all()):
+            data = data.astype(np.int64)
     if data.dtype.kind not in "iu" or not (data.ndim == 1 or (data.ndim == 2 and 1 in data.shape)):
         raise ValueError(f"{name}.npy must contain one integer per entry.")
     return data.reshape(-1)
@@ -157,7 +162,7 @@ def generate(source, destination, probe, *, positions=True, waveforms=True, good
             idx = order[start:start + count]
             if positions:
                 coords = _unit_position(points[idx], shank_ids[sorted_centers], boundaries)
-                unit_positions.append([i, unit, *coords])
+                unit_positions.append([i, unit, float(coords[0]), float(coords[1])])
             if waveforms:
                 used, coverage, best, peak = _write_wave_unit(staging / "waveform", unit, raw,
                                                               times[idx], channels, offsets, gain, rng)

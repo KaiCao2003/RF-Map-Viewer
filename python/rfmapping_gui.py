@@ -166,6 +166,7 @@ class ViewerApplication:
         self.closing_all = False
         self.addons = AddonStore(root._rfm_settings_path.parent / "addons")
         self.addons_window = None
+        self.utility_source = None
         self.updates = DesktopUpdates(root, lambda: self.quit(relaunch_update=True), self.quit_if_no_windows)
         for keysym in ("o", "O"):
             root.bind_all(f"<Control-{keysym}>", self.open_json)
@@ -260,15 +261,17 @@ class ViewerApplication:
             window = self.addons.module(key).open_tool(self)
             if isinstance(window, tk.Toplevel):
                 self.watch_utility(window)
+            return window
         except Exception as exc:
             messagebox.showerror("Open add-on", str(exc), parent=self.current_viewer() or self.root)
 
-    def open_roi_annotation(self, window_type) -> None:
+    def open_roi_annotation(self, window_type):
         viewer = self.current_viewer()
         if viewer is None or not viewer._viewer_ready:
             messagebox.showinfo("Annotate ROI", "Open a recording's RF map to annotate its probe units.", parent=self.root)
             return
         viewer._open_adn_annotation(window_type)
+        return viewer._adn_window
 
     def add_file_menu(self, menu: tk.Menu, close: Callable[[], None]) -> None:
         file_menu = tk.Menu(menu, tearoff=False)
@@ -321,22 +324,23 @@ class ViewerApplication:
             if window._startup_chooser_frame is not None:
                 window._startup_chooser_frame.refresh_recent_documents([])
 
-    def open_crosscorrelogram(self, window_type) -> None:
-
+    def open_crosscorrelogram(self, window_type):
         window = self.root._rfm_crosscorrelogram_window
         if window is not None and window.winfo_exists():
             window.deiconify()
             window.lift()
             window.focus_set()
-            return
+            return window
         viewer = self.current_viewer()
         session_dir, probe_name, unit_ids = None, "A", ()
-        if viewer is not None and viewer._viewer_ready:
+        source = viewer.data.path if viewer is not None and viewer._viewer_ready else self.utility_source
+        if source is not None:
             session_dir = next(
-                (path for path in viewer.data.path.parents if _RECORDING_SESSION_RE.fullmatch(path.name)),
+                (path for path in source.parents if _RECORDING_SESSION_RE.fullmatch(path.name)),
                 None,
             )
-            probe_name = (probe_name_for_json(viewer.data.path) or "ProbeA")[-1]
+            probe_name = (probe_name_for_json(source) or "ProbeA")[-1]
+        if viewer is not None and viewer._viewer_ready:
             selected = viewer._selected_unit_id_value()
             if selected is not None:
                 unit_ids = (selected,)
@@ -348,7 +352,6 @@ class ViewerApplication:
         self.add_file_menu(menu, window.destroy)
         window.configure(menu=menu)
         self.root._rfm_crosscorrelogram_window = window
-        self.watch_utility(window)
         primary = "Command" if sys.platform == "darwin" else "Control"
         for keysym in ("w", "W"):
             window.bind(f"<{primary}-{keysym}>", lambda _event: window.destroy())
@@ -359,6 +362,7 @@ class ViewerApplication:
             window.bind("<Control-Shift-W>", self.close_all_windows)
         window.lift()
         window.focus_set()
+        return window
 
     def watch_utility(self, window):
         def destroyed(event):
@@ -4172,6 +4176,7 @@ class RFMViewer(tk.Toplevel):
         self,
         positions: Path,
         *,
+        channels: Path | None = None,
         show_error: bool = True,
         redraw: bool = True,
     ) -> bool:
@@ -4179,7 +4184,7 @@ class RFMViewer(tk.Toplevel):
         try:
             geometry = self.data.attach_probe_geometry(
                 positions,
-                self._infer_attached_channels_path(positions),
+                channels or self._infer_attached_channels_path(positions),
                 probe_name=probe_name_for_json(self.data.path) or positions.parent.name,
             )
         except (OSError, ValueError, RuntimeError) as exc:
@@ -9597,6 +9602,34 @@ def run_tkdnd_self_test() -> None:
     _cli_print("RF Results TkAgg self-test passed")
 
 
+def run_addon_self_test(catalog_dir: Path) -> None:
+    """Load the separate release archives with the frozen viewer's import machinery."""
+    from tempfile import TemporaryDirectory
+    from rfmapping_viewer.addons import Addon
+
+    catalog = json.loads((catalog_dir / "addons.json").read_text(encoding="utf-8"))
+    with TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        store = AddonStore(root / "addons")
+        for entry in catalog["addons"]:
+            item = Addon.parse(entry)
+            store.install(item, (catalog_dir / item.asset).read_bytes())
+            if not callable(store.module(item.id).open_tool):
+                raise RuntimeError(f"Missing entry point in {item.name}")
+
+        # Pynapple loads parts of its runtime lazily. Exercise a real pair on the frozen build.
+        session = root / "synthetic_1"
+        data = session / "data" / "probeA"
+        sorting = session / "kilosort" / "ProbeA" / "kilosort_1"
+        data.mkdir(parents=True)
+        sorting.mkdir(parents=True)
+        np.save(data / "adc_spike_time.npy", [0.10, 0.105, 0.20, 0.205, 0.30, 0.305])
+        np.save(sorting / "spike_clusters.npy", [1, 2, 1, 2, 1, 2])
+        curve = store.module("ccg").analysis.compute_crosscorrelograms(session, "A", [1, 2])
+        if not np.isclose(curve[(1, 2)].idxmax(), 0.005):
+            raise RuntimeError("The packaged CCG returned an incorrect lag.")
+
+
 def run_figure_export_self_test(output_root: Path) -> None:
     """Exercise packaged PDF, directory-figure, and CSV publication paths."""
 
@@ -9744,9 +9777,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="Path to an RF .rfmap or JSON file. Omit it to open the file chooser.",
     )
-    parser.add_argument("--utility", choices=("ccg", "roi", "companions"), help="Open an installed utility.")
+    parser.add_argument("--utility", metavar="ID", help="Open an installed utility.")
     parser.add_argument("--rf", type=Path, help="RF document to use with the selected utility.")
+    parser.add_argument("--probe", type=Path, help="Probe positions attached to the ROI utility.")
+    parser.add_argument("--channels", type=Path, help="Channel geometry for --probe.")
+    parser.add_argument("--tuning", type=Path, help="HD tuning curves attached to the ROI utility.")
     parser.add_argument("--self-test", action="store_true", help="Run data/model tests and exit.")
+    parser.add_argument("--self-test-addons", type=Path, metavar="CATALOG_DIR",
+                        help="Verify separately packaged release utilities in a temporary profile.")
     parser.add_argument(
         "--self-test-isolated",
         action="store_true",
@@ -9768,6 +9806,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.self_test_addons is not None:
+        run_addon_self_test(args.self_test_addons)
+        return 0
     if args.self_test_dnd:
         try:
             from rfmapping_viewer.addons import github_tls_context
@@ -9818,12 +9859,36 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
+    if any((args.probe, args.channels, args.tuning)) and (args.utility != "roi" or path is None):
+        _cli_print("ROI companion arguments require --utility roi --rf PATH.", error=True)
+        return 2
+    if args.channels and not args.probe:
+        _cli_print("--channels needs a --probe file.", error=True)
+        return 2
     if args.utility:
-        app = RFMViewer(RFMappingData(path)) if path else RFMViewer()
+        if args.utility not in AddonStore(viewer_settings_path().parent / "addons").installed():
+            _cli_print(f"Install the {args.utility} add-on before launching it.", error=True)
+            return 2
+        if args.utility == "roi" and path is None:
+            _cli_print("ROI annotation needs an RF document.", error=True)
+            return 2
+        app = RFMViewer(RFMappingData(path)) if args.utility == "roi" else RFMViewer()
         application = app._app_root._rfm_application
-        app.after_idle(lambda: application.open_addon(args.utility))
-    else:
-        app = RFMViewer(startup_path=path) if path is not None else RFMViewer()
+        application.utility_source = path
+        app.withdraw()
+        try:
+            if args.probe and not app._load_probe_geometry_path(args.probe, channels=args.channels, redraw=False):
+                return 1
+            if args.tuning and not app._load_tuning_curve_path(args.tuning, redraw=False):
+                return 1
+            window = application.open_addon(args.utility)
+            if window is None:
+                return 1
+            app.wait_window(window)
+        finally:
+            application.quit()
+        return 0
+    app = RFMViewer(startup_path=path) if path is not None else RFMViewer()
     app.mainloop()
     return 0
 

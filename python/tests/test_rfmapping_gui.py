@@ -167,7 +167,7 @@ class MacOSLifecycleTests(unittest.TestCase):
     def test_quit_is_idempotent_and_destroys_root(self) -> None:
         root = SimpleNamespace(
             _rfm_quitting=False, _rfm_utility_close_after=None,
-            _rfm_viewer_windows=[], destroy=mock.Mock(),
+            _rfm_viewer_windows=[], winfo_children=lambda: [], destroy=mock.Mock(),
         )
         application = gui.ViewerApplication.__new__(gui.ViewerApplication)
         application.root = root

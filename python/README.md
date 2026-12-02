@@ -357,7 +357,9 @@ an output folder (normally the session's `data` directory) and one or both outpu
 
 - **Probe positions** writes `spike_position/ProbeA/positions.probe` (or
   `ProbeB`) and channel geometry. Positions use the median x/y of spikes
-  on the unit's most frequent shank. The default selection uses curated
+  on the unit's most frequent shank in the chosen sorting. A session-specific
+  sorting produces session-local positions. Use the concatenated sorting
+  for positions across sessions. The default selection uses curated
   good units. Choose all units to include unlabeled clusters.
 - **Waveforms** reads the corresponding interleaved little-endian int16 AP
   recording. Enter its actual sampling rate, channel count including sync

@@ -437,6 +437,8 @@ verify_arm64_macho_files
 "$APP_BINARY" --self-test "$SMOKE_JSON"
 "$APP_BINARY" --self-test-isolated "$SMOKE_JSON"
 "$APP_BINARY" --self-test-dnd
+"$BUILD_VENV/bin/python" "$ROOT_DIR/../release/build_addons.py" "$WORK_DIR/addon-smoke"
+"$APP_BINARY" --self-test-addons "$WORK_DIR/addon-smoke"
 INDEXED_SMOKE="$WORK_DIR/release-smoke.rfmap"
 OPTIONAL_METADATA_SMOKE="$WORK_DIR/release-smoke-optional-metadata.json"
 "$BUILD_VENV/bin/python" - "$SMOKE_JSON" "$INDEXED_SMOKE" "$OPTIONAL_METADATA_SMOKE" <<'PYTHON'
