@@ -17,19 +17,20 @@ through versioned file contracts, principally the RF formats described in
 
 ## Component versions
 
-Python 1.11.21 runs on macOS Apple Silicon (build 111021) and Windows x64
-(build 11122). Swift 1.11.2 runs natively on macOS. Both
+Python 1.11.22 runs on macOS Apple Silicon (build 111022). The Windows x64
+release is Python 1.11.21 (build 11122). Swift 1.11.2 runs natively on macOS. Both
 desktop viewers can check GitHub for application updates. Open **Utilities →
 Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
-and generating probe and waveform companions. The latest Web package is
-1.10.4 and offers the same three tools through **Add-ons…**. See [component versioning](release/README.md).
+and generating probe and waveform companions. Python 1.11.22 also supports
+**File Labels** for labeling RF files and displaying probe and shank IDs. Web 1.10.4
+offers cross-correlograms, ROI annotation, and companion generation through **Add-ons…**. See [component versioning](release/README.md).
 
 ## Downloads
 
 GitHub Actions builds the stable packages published on the
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases):
 
-- [Python 1.11.21 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-macos-arm64.zip)
+- [Python 1.11.22 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.22/RF_Map_Viewer-python-1.11.22-full-macos-arm64.zip)
 - Python 1.11.21 for Windows x64 · [Installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-setup.exe) · [Portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-portable.zip)
 - [Swift 1.11.2 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.11.2)
 - [Web 1.10.4 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.4)

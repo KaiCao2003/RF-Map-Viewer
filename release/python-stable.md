@@ -1,3 +1,12 @@
+## Python 1.11.22
+
+Full edition for macOS Apple Silicon, build **111022**.
+
+- Open **Utilities → Add-ons…** and install **File Labels**. It displays probe and shank IDs and saves custom labels in JSON or indexed RF files after a compatibility warning.
+- Choose **Settings → General → Open RF maps in → Tab** to keep recordings in one window. Drag tabs to reorder them or place them in a named color group. Click the group name to collapse it.
+- In **Sync…**, Command-click the documents to synchronize. Multiple groups can navigate independently across windows and tabs.
+- Add-ons declare their commands and file-label contributions in a versioned manifest. The viewer checks the online catalog independently of app updates.
+
 ## Python 1.11.21
 
 Full edition, macOS Apple Silicon build **111021** and Windows x64 build **11122**.
