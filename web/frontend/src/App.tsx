@@ -49,7 +49,7 @@ import {
   unitMetrics,
   valueModeUnit,
 } from "./math";
-import { exportShortcutAction, steppedTimeResolutionMs } from "./appShortcuts";
+import { viewerShortcut, steppedTimeResolutionMs } from "./appShortcuts";
 import { nearestProbeUnitToRegionCenter, probeUnitsInRegion } from "./probeSelection";
 import { resolutionChangePatch, timelineSelectionPatch } from "./viewStateMath";
 import { VIEWER_TABS } from "./viewTabs";
@@ -928,6 +928,23 @@ export default function App() {
     setSourceOpen(true);
   }, []);
 
+  const closeSourceChooser = useCallback(() => {
+    cancelSourceLoad();
+    setSourceOpen(false);
+  }, [cancelSourceLoad]);
+
+  const closeProbeChooser = useCallback(() => {
+    if (!probeBusy) setProbeChooserOpen(false);
+  }, [probeBusy]);
+
+  const closeHdChooser = useCallback(() => {
+    if (!hdLoading) setHdChooserOpen(false);
+  }, [hdLoading]);
+
+  const closeExportDialog = useCallback(() => {
+    setExportDialog((current) => current?.busy ? current : null);
+  }, []);
+
   const handleRemoteChoice = useCallback((path: string) => {
     void openRemote(path);
   }, [openRemote]);
@@ -967,61 +984,63 @@ export default function App() {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      if (settingsOpen || sourceOpen || probeChooserOpen || hdChooserOpen || figureComposerOpen) return;
-      if ((event.metaKey || event.ctrlKey) && event.key === ",") {
-        event.preventDefault(); setSettingsOpen(true); return;
-      }
-      const target = event.target as HTMLElement | null;
-      const editing = target?.closest("input, textarea, [contenteditable='true']");
-      const picker = target?.tagName === "SELECT";
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o") {
+      if (event.defaultPrevented || event.isComposing) return;
+      const action = viewerShortcut(event);
+      if (!action) return;
+      // Dialog shortcuts belong to the topmost dialog, including when its opening
+      // button still has focus. Figure Composer and Settings handle their own keys.
+      if (helpOpen || messageDialog || exportDialog || sourceOpen || probeChooserOpen || hdChooserOpen || settingsOpen || figureComposerOpen) {
+        if (action !== "clear-selection") return;
+        if (messageDialog) setMessageDialog(null);
+        else if (helpOpen) setHelpOpen(false);
+        else if (exportDialog) closeExportDialog();
+        else if (sourceOpen) closeSourceChooser();
+        else if (probeChooserOpen) closeProbeChooser();
+        else if (hdChooserOpen) closeHdChooser();
+        else return;
         event.preventDefault();
-        openChooser();
         return;
       }
-      const exportAction = exportShortcutAction(event);
-      if (exportAction) {
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, textarea, select, [role='textbox'], [role='combobox']"))) return;
+      const navigation = action === "next-unit" || action === "previous-unit" || action === "next-bin" || action === "previous-bin";
+      if (event.repeat && !navigation) return;
+      if (action === "settings" || action === "open") {
         event.preventDefault();
-        if (exportAction === "displayed-csv") openExportDialog();
-        else openFigureComposer();
+        if (action === "settings") setSettingsOpen(true);
+        else openChooser();
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && (event.key === "." || event.key === ">") && !event.altKey) {
-        if (editing) return;
-        event.preventDefault(); setUnitFilterEnabled((enabled) => !enabled); return;
-      }
-      if (editing || event.metaKey || event.ctrlKey || event.altKey || !meta || !viewState) return;
-      if (picker && (target?.matches(":open") || event.key.toLowerCase() !== "p")) return;
-      if (event.key === "-") { event.preventDefault(); updateState(toggleRfMode(meta, viewState)); return; }
-      if (event.key.toLowerCase() === "d") { event.preventDefault(); setDisplayOptions((value) => !value); return; }
-      if (event.key === "ArrowLeft" || event.key === "[") { event.preventDefault(); stepUnit(-1); }
-      else if (event.key === "ArrowRight" || event.key === "]") { event.preventDefault(); stepUnit(1); }
-      else if (event.key === "ArrowUp") { event.preventDefault(); stepTimeline(-1); }
-      else if (event.key === "ArrowDown") { event.preventDefault(); stepTimeline(1); }
-      else if (event.shiftKey && (event.key === "<" || event.key === ",")) { event.preventDefault(); stepResolution(1); }
-      else if (event.shiftKey && (event.key === ">" || event.key === ".")) { event.preventDefault(); stepResolution(-1); }
-      else if (event.key.toLowerCase() === "f") updateState({ flipY: !viewState.flipY });
-      else if (event.key.toLowerCase() === "p" && event.shiftKey) {
-        event.preventDefault();
-        updateState({ palette: PALETTES[(PALETTES.indexOf(viewState.palette) + 1) % PALETTES.length] });
-      }
-      else if (event.key.toLowerCase() === "p") { event.preventDefault(); updateState({ polarLayout: !viewState.polarLayout }); }
-      else if (event.key === "Escape") {
-        if (probeSelection) {
-          setProbeSelection(null);
-        } else {
-          showFullTimeline();
-        }
-      }
-      else if (event.key === "?") setHelpOpen(true);
-      else if (/^[1-3]$/.test(event.key)) {
-        const tab = VIEWER_TABS[Number(event.key) - 1].key;
-        updateState({ selectedTab: tab });
+      if (!meta || !viewState) return;
+      event.preventDefault();
+      switch (action) {
+        case "export-csv": openExportDialog(); break;
+        case "export-figures": openFigureComposer(); break;
+        case "filter-units": setUnitFilterEnabled((enabled) => !enabled); break;
+        case "subtract": updateState(toggleRfMode(meta, viewState)); break;
+        case "display": setDisplayOptions((value) => !value); break;
+        case "previous-unit": stepUnit(-1); break;
+        case "next-unit": stepUnit(1); break;
+        case "previous-bin": stepTimeline(-1); break;
+        case "next-bin": stepTimeline(1); break;
+        case "coarser": stepResolution(1); break;
+        case "finer": stepResolution(-1); break;
+        case "invert": updateState({ flipY: !viewState.flipY }); break;
+        case "palette": updateState({ palette: PALETTES[(PALETTES.indexOf(viewState.palette) + 1) % PALETTES.length] }); break;
+        case "polar": updateState({ polarLayout: !viewState.polarLayout }); break;
+        case "clear-selection":
+          if (probeSelection) setProbeSelection(null);
+          else showFullTimeline();
+          break;
+        case "help": setHelpOpen(true); break;
+        case "rf": case "delay": case "timeline": updateState({ selectedTab: action }); break;
       }
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [settingsOpen, sourceOpen, probeChooserOpen, hdChooserOpen, figureComposerOpen, meta, openChooser, openExportDialog, openFigureComposer, probeSelection, showFullTimeline, stepResolution, stepTimeline, stepUnit, updateState, viewState]);
+  }, [closeExportDialog, closeHdChooser, closeProbeChooser, closeSourceChooser, exportDialog, figureComposerOpen,
+    hdChooserOpen, helpOpen, messageDialog, meta, openChooser, openExportDialog, openFigureComposer, probeChooserOpen, probeSelection, settingsOpen,
+    showFullTimeline, sourceOpen, stepResolution, stepTimeline, stepUnit, updateState, viewState]);
 
   if (!meta || !viewState) {
     return (
@@ -1391,7 +1410,7 @@ export default function App() {
           error={error}
           initialPath={parentDirectory(meta.sourcePath)}
           onCancel={cancelSourceLoad}
-          onClose={() => { cancelSourceLoad(); setSourceOpen(false); }}
+          onClose={closeSourceChooser}
           onRemote={handleRemoteChoice}
         />
       )}
@@ -1404,7 +1423,7 @@ export default function App() {
           busy={probeBusy}
           error={probeError}
           initialPath={parentDirectory(probePositionsPath ?? meta.sourcePath)}
-          onClose={() => { if (!probeBusy) setProbeChooserOpen(false); }}
+          onClose={closeProbeChooser}
           onRemote={(path) => void handleProbePath(path)}
         />
       )}
@@ -1417,7 +1436,7 @@ export default function App() {
           busy={hdLoading}
           error={hdError}
           initialPath={parentDirectory(hdPath ?? meta.sourcePath)}
-          onClose={() => { if (!hdLoading) setHdChooserOpen(false); }}
+          onClose={closeHdChooser}
           onRemote={handleHdPath}
         />
       )}
@@ -1436,7 +1455,7 @@ export default function App() {
             error: "",
             overwritePending: false,
           } : current)}
-          onClose={() => { if (!exportDialog.busy) setExportDialog(null); }}
+          onClose={closeExportDialog}
           onSubmit={(overwrite) => void exportCsv(overwrite)}
         />
       )}
@@ -1472,7 +1491,7 @@ export default function App() {
         <div className="modal-backdrop" onMouseDown={(event) => { if (event.currentTarget === event.target) setHelpOpen(false); }}>
           <div className="info-dialog" role="dialog" aria-modal="true" aria-label="Keyboard Shortcuts">
             <header><strong>Keyboard Shortcuts</strong><button type="button" aria-label="Close" onClick={() => setHelpOpen(false)}>×</button></header>
-            <pre>← / → or [ / ]   Previous / next unit{"\n"}↑ / ↓   Previous / next timeline bin{"\n"}Shift+, / Shift+.   Coarser / finer by one source bin{"\n"}−   Toggle RF Sum / A − B windows{"\n"}D   Show / hide Display Options{"\n"}Command/Ctrl-Shift+.   Show / hide filtered units{"\n"}1–3   Switch RF / Delay-RGB / Timeline{"\n"}F   Invert Y{"\n"}P   Toggle rectangular / polar layout{"\n"}Shift+P   Cycle palette{"\n"}Double-click waveform   Enlarge local waveform{"\n"}Esc   Close waveform zoom; clear Probe region; otherwise show full Timeline{"\n"}Command/Ctrl-,   Settings{"\n"}Command/Ctrl-O   Open an RF mapping file in this viewer{"\n"}Command/Ctrl-E   Open Figure Export Composer{"\n"}Command/Ctrl-Shift-E   Export displayed data CSV</pre>
+            <pre>← / → or [ / ]   Previous / next unit{"\n"}↑ / ↓   Previous / next timeline bin{"\n"}Shift+, / Shift+.   Coarser / finer by one source bin{"\n"}−   Toggle RF Sum / A − B windows{"\n"}D   Show / hide Display Options{"\n"}Command/Ctrl-Shift+.   Show / hide filtered units{"\n"}1–3   Switch RF / Delay-RGB / Timeline{"\n"}F   Invert Y{"\n"}P   Toggle rectangular / polar layout{"\n"}Shift+P   Cycle palette{"\n"}Double-click waveform   Enlarge local waveform{"\n"}?   Keyboard shortcuts{"\n"}Esc   Close the dialog or waveform zoom, clear a Probe region, or show full Timeline{"\n"}Command/Ctrl-,   Settings{"\n"}Command/Ctrl-O   Open an RF mapping file in this viewer{"\n"}Command/Ctrl-E   Open Figure Export Composer{"\n"}Command/Ctrl-Shift-E   Export displayed data CSV</pre>
             <footer><button type="button" onClick={() => setHelpOpen(false)}>OK</button></footer>
           </div>
         </div>

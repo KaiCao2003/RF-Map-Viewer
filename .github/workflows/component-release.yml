@@ -240,6 +240,8 @@ jobs:
           npm ci --no-audit --no-fund
           npm test
           npm run build
+          npx playwright-core install --with-deps --only-shell chromium
+          npm run test:keyboard
       - name: Build Web release archive
         if: github.event_name != 'pull_request'
         working-directory: web

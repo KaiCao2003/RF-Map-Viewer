@@ -1,4 +1,4 @@
-# Web Viewer 1.10.2
+# Web Viewer 1.10.3
 
 The current source ports the stable Python viewer's non-export updates:
 saved Settings, welcome/recent-file actions, HD input compatibility and Class 3,
@@ -25,9 +25,12 @@ Gaussian smoothing, without inventing counts or exposure.
 The Web implementation contains a FastAPI backend in `backend/` and a
 React/Vite frontend in `frontend/`. The backend owns its figure renderer and
 does not import the analysis repository or the Python/Tk implementation.
-The published Web package remains at `1.10.2`, one feature generation behind
-the Python `1.11.0` reference; `web` remains an artifact/tag identity rather than
-a version suffix.
+Version 1.10.3 routes viewer keyboard commands consistently with Command or Ctrl.
+Use the arrow keys to navigate units and timeline bins, 1–3 to switch views,
+and ? for the shortcut list. Editing a field or using a native select preserves
+its keyboard behavior. Escape dismisses the active dialog before acting on the
+document. Figure Composer and displayed-data export remain on Command/Ctrl+E
+and Command/Ctrl+Shift+E respectively.
 
 Version 1.10.2 aligns HD tuning curves with clockwise-increasing RF azimuths
 in both the viewer and figure exports: RF −90° matches HD 270°, RF 90° matches
@@ -170,3 +173,8 @@ Deployment scripts remain scoped to the existing production identity and
 storage root. From `~/Developer/rfmapping_gui/web`, follow
 [`deploy/README.md`](deploy/README.md). A normal release is staged first;
 activation is an explicit separate action.
+
+To verify keyboard behavior in Chromium, build the frontend, activate the Web
+backend environment, then run `npx playwright-core install chromium` and
+`npm run test:keyboard` in `web/frontend`. The check starts a loopback server
+and opens a temporary two-unit RF file.

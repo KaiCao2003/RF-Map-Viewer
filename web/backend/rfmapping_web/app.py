@@ -61,7 +61,7 @@ from .waveforms import (
 )
 
 
-WEB_VERSION = "1.10.2"
+WEB_VERSION = "1.10.3"
 
 
 class StrictRequest(BaseModel):

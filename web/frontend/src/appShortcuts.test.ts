@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DatasetMeta } from "./types";
-import { exportShortcutAction, steppedTimeResolutionMs } from "./appShortcuts";
+import { viewerShortcut, steppedTimeResolutionMs } from "./appShortcuts";
 
 const meta: DatasetMeta = {
   id: "fixture",
@@ -24,16 +24,24 @@ describe("viewer keyboard shortcut parity", () => {
   });
 
   it("routes Command/Ctrl+Shift+E to displayed CSV export", () => {
-    expect(exportShortcutAction({ key: "E", metaKey: true, ctrlKey: false, shiftKey: true }))
-      .toBe("displayed-csv");
-    expect(exportShortcutAction({ key: "e", metaKey: false, ctrlKey: true, shiftKey: true }))
-      .toBe("displayed-csv");
+    expect(viewerShortcut({ key: "E", altKey: false, metaKey: true, ctrlKey: false, shiftKey: true }))
+      .toBe("export-csv");
+    expect(viewerShortcut({ key: "e", altKey: false, metaKey: false, ctrlKey: true, shiftKey: true }))
+      .toBe("export-csv");
   });
 
   it("keeps unshifted Command/Ctrl+E on the Figure Composer", () => {
-    expect(exportShortcutAction({ key: "e", metaKey: true, ctrlKey: false, shiftKey: false }))
-      .toBe("figure-composer");
-    expect(exportShortcutAction({ key: "e", metaKey: false, ctrlKey: false, shiftKey: true }))
+    expect(viewerShortcut({ key: "e", altKey: false, metaKey: true, ctrlKey: false, shiftKey: false }))
+      .toBe("export-figures");
+    expect(viewerShortcut({ key: "e", altKey: false, metaKey: false, ctrlKey: false, shiftKey: true }))
       .toBeNull();
+  });
+
+  it("keeps AltGr, browser modifier chords and shifted navigation out of the viewer", () => {
+    const plain = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false };
+    expect(viewerShortcut({ ...plain, key: "e", ctrlKey: true, altKey: true })).toBeNull();
+    expect(viewerShortcut({ ...plain, key: "O", metaKey: true, shiftKey: true })).toBeNull();
+    expect(viewerShortcut({ ...plain, key: "ArrowLeft", shiftKey: true })).toBeNull();
+    expect(viewerShortcut({ ...plain, key: "P", shiftKey: true })).toBe("palette");
   });
 });
