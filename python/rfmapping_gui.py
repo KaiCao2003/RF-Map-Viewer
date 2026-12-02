@@ -9628,9 +9628,17 @@ def run_addon_self_test(catalog_dir: Path) -> None:
         sorting.mkdir(parents=True)
         np.save(data / "adc_spike_time.npy", [0.10, 0.105, 0.20, 0.205, 0.30, 0.305])
         np.save(sorting / "spike_clusters.npy", [1, 2, 1, 2, 1, 2])
-        curve = store.module("ccg").analysis.compute_crosscorrelograms(session, "A", [1, 2])
+        analysis = store.module("ccg").analysis
+        curve = analysis.compute_crosscorrelograms(session, "A", [1, 2])
         if not np.isclose(curve[(1, 2)].idxmax(), 0.005):
             raise RuntimeError("The packaged CCG returned an incorrect lag.")
+        figure = analysis.make_crosscorrelogram_figure(curve, session, "A", 0.001, 0.05)
+        image_path = root / "correlogram.png"
+        figure.savefig(image_path, facecolor="white", transparent=False)
+        from PIL import Image
+        with Image.open(image_path) as rendered:
+            if rendered.convert("RGB").getextrema()[0][0] >= 128:
+                raise RuntimeError("The packaged CCG image contains no dark marks.")
 
 
 def run_figure_export_self_test(output_root: Path) -> None:
