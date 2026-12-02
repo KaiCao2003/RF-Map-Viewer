@@ -258,11 +258,13 @@ class CrossCorrelogramWindow(tk.Toplevel):
                 )
                 self._show_figure(figure)
                 self.status_var.set("")
-        except Exception as error:
+        except Exception as exc:
+            error = exc
+        # An error dialog runs a nested event loop that can close this window.
+        self._set_busy(False)
+        if error is not None:
             self.status_var.set("Could not load cross-correlograms.")
             messagebox.showerror("Cross-correlograms", str(error), parent=self)
-        finally:
-            self._set_busy(False)
 
     def _populate_units(self, unit_ids: list[int]) -> None:
         values = [str(unit_id) for unit_id in unit_ids]

@@ -25,7 +25,7 @@ def test_install_restart_update_and_uninstall(tmp_path):
     with ZipFile(output, "w") as archive:
         archive.writestr("__init__.py", "def open_tool(application): return 'updated'")
     updated_bytes = output.getvalue()
-    updated = replace(item, version="1.0.1", asset="ccg-1.0.1.zip", sha256=hashlib.sha256(updated_bytes).hexdigest())
+    updated = replace(item, version="2.0.0", asset="ccg-2.0.0.zip", sha256=hashlib.sha256(updated_bytes).hexdigest())
     with pytest.raises(ValueError, match="SHA-256"):
         reopened.install(updated, payload)
     assert reopened.installed() == {"ccg": item}
@@ -100,7 +100,7 @@ def test_manager_lists_available_tools_and_only_adds_an_installed_command(tmp_pa
             menu.invoke("Add-ons…")
             window = application.addons_window
             settled(window)
-        assert window.list.item(item.id, "values") == ("Available 1.0.0",)
+        assert window.list.item(item.id, "values") == (f"Available {item.version}",)
         with mock.patch.object(addons, "fetch", return_value=payload):
             window.install.invoke()
             settled(window)
