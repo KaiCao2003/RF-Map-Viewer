@@ -260,6 +260,7 @@ class NativeAddonsView:
         details.setAlignment_(A.NSLayoutAttributeLeading)
         details.setSpacing_(2)
         horizontal = A.NSLayoutConstraintOrientationHorizontal
+        details.setHuggingPriority_forOrientation_(249, horizontal)
         for label in labels:
             label.setToolTip_(label.stringValue())
             label.setContentCompressionResistancePriority_forOrientation_(249, horizontal)
@@ -279,12 +280,18 @@ class NativeAddonsView:
             button.setContentTintColor_(A.NSColor.secondaryLabelColor())
             controls.append(self._register_button(button, item, "info", f"More options for {item.name}"))
 
-        actions = A.NSStackView.stackViewWithViews_(controls)
-        actions.setSpacing_(4)
         # Give extra width to the description and keep the actions at their native size.
-        for view in (tile, details, actions):
+        for view in (tile, details, *controls):
             view.setTranslatesAutoresizingMaskIntoConstraints_(False)
             row.addSubview_(view)
+        trailing = row.trailingAnchor()
+        gap = _INSET
+        for control in reversed(controls):
+            control.setContentHuggingPriority_forOrientation_(A.NSLayoutPriorityDefaultHigh, horizontal)
+            control.trailingAnchor().constraintEqualToAnchor_constant_(trailing, -gap).setActive_(True)
+            control.centerYAnchor().constraintEqualToAnchor_(row.centerYAnchor()).setActive_(True)
+            trailing = control.leadingAnchor()
+            gap = 4
         A.NSLayoutConstraint.activateConstraints_([
             tile.leadingAnchor().constraintEqualToAnchor_constant_(row.leadingAnchor(), _INSET),
             tile.centerYAnchor().constraintEqualToAnchor_(row.centerYAnchor()),
@@ -294,9 +301,7 @@ class NativeAddonsView:
             image.centerYAnchor().constraintEqualToAnchor_(tile.contentView().centerYAnchor()),
             details.leadingAnchor().constraintEqualToAnchor_constant_(tile.trailingAnchor(), _INSET),
             details.centerYAnchor().constraintEqualToAnchor_(row.centerYAnchor()),
-            details.trailingAnchor().constraintEqualToAnchor_constant_(actions.leadingAnchor(), -_INSET),
-            actions.centerYAnchor().constraintEqualToAnchor_(row.centerYAnchor()),
-            actions.trailingAnchor().constraintEqualToAnchor_constant_(row.trailingAnchor(), -_INSET),
+            details.trailingAnchor().constraintEqualToAnchor_constant_(controls[0].leadingAnchor(), -_INSET),
         ])
         if separator:
             rule = A.NSBox.alloc().init()
@@ -306,7 +311,7 @@ class NativeAddonsView:
             A.NSLayoutConstraint.activateConstraints_([
                 rule.topAnchor().constraintEqualToAnchor_(row.topAnchor()),
                 rule.leadingAnchor().constraintEqualToAnchor_(details.leadingAnchor()),
-                rule.trailingAnchor().constraintEqualToAnchor_(actions.trailingAnchor()),
+                rule.trailingAnchor().constraintEqualToAnchor_(controls[-1].trailingAnchor()),
             ])
 
     def _register_button(self, button, item, action, label):

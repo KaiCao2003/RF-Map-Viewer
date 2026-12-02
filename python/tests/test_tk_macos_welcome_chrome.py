@@ -88,8 +88,7 @@ class MacOSWelcomeChromeTests(unittest.TestCase):
         self.assertEqual(frame.recent_list.selected_path, unknown)
         document = str(frame.recent_list._document_icon)
         self.assertEqual(window.tk.call(document, "cget", "-source"), "RFMapViewer.symbol.doc")
-        drawn_icons = [frame.recent_list.itemcget(i, "image") for i in frame.recent_list.find_all()
-                       if frame.recent_list.type(i) == "image"]
+        drawn_icons = [frame.recent_list.itemcget(i, "image") for i in frame.recent_list.find_withtag("document-icon")]
         self.assertEqual(drawn_icons, [document])
         frame.refresh_recent_documents(())
         window.update()

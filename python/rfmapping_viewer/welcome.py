@@ -213,7 +213,7 @@ class RecentDocumentList(tk.Canvas):
             icon = self._icons.get(path.suffix) or self._document_icon
             text_x = 48 if icon is not None else 12
             if icon is not None:
-                self.create_image(24, y + 24, image=icon)
+                self.create_image(24, y + 24, image=icon, tags=("document-icon",))
             available = max(width - text_x - 10, 0)
             self.create_text(text_x, y + 16, anchor="w", fill=name_color, font=self._name_font,
                              text=self._abbreviate(path.name, self._name_font, available))
