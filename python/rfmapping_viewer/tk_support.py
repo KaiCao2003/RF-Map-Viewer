@@ -19,6 +19,7 @@ except ModuleNotFoundError:
     class _MissingTk:
         Tk = object
         Toplevel = object
+        Frame = object
         Misc = object
         TclError = ValueError
 
@@ -27,6 +28,23 @@ except ModuleNotFoundError:
 
 class _NSSize(ctypes.Structure):
     _fields_ = (("width", ctypes.c_double), ("height", ctypes.c_double))
+
+
+def scrollable_form(canvas: tk.Canvas, style: str, padding=0):
+    """Fill the viewport with the form surface and let longer contents scroll."""
+    surface = ttk.Frame(canvas, style=style)
+    surface.columnconfigure(0, weight=1)
+    form = ttk.Frame(surface, style=style, padding=padding)
+    form.grid(row=0, column=0, sticky="nsew")
+    item = canvas.create_window(0, 0, anchor="nw", window=surface)
+
+    def size_viewport(event):
+        surface.rowconfigure(0, minsize=event.height)
+        canvas.itemconfigure(item, width=event.width)
+
+    canvas.bind("<Configure>", size_viewport)
+    surface.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox(item)))
+    return form
 
 
 def scroll_canvas_precise(canvas: tk.Canvas, delta: int) -> None:
@@ -42,8 +60,32 @@ def scroll_canvas_precise(canvas: tk.Canvas, delta: int) -> None:
     canvas.yview_moveto(canvas.yview()[0] + pixels / height)
 
 
-def set_macos_welcome_chrome(window: tk.Misc, enabled: bool) -> bool:
-    """Extend Tk 9 welcome content through the native titlebar, then restore it."""
+def macos_window_pointer(window: tk.Misc) -> int:
+    """Return Tk's borrowed NSWindow pointer, or zero for an unrealized or non-Aqua window."""
+    if sys.platform != "darwin" or window.tk.call("tk", "windowingsystem") != "aqua":
+        return 0
+    import _tkinter
+
+    # In a frozen app Tk's bridge is visible through _tkinter's dependencies.
+    library = ctypes.CDLL(_tkinter.__file__)
+    get_window = library.Tk_MacOSXGetNSWindowForDrawable
+    get_window.argtypes = (ctypes.c_void_p,)
+    get_window.restype = ctypes.c_void_p
+    return get_window(window.winfo_id()) or 0
+
+
+def macos_window(window: tk.Misc):
+    """Borrow the realized AppKit window while Tk continues to own its lifecycle."""
+    import objc
+
+    pointer = macos_window_pointer(window)
+    if not pointer:
+        raise RuntimeError("Tk did not create a native macOS window.")
+    return objc.objc_object(c_void_p=pointer)
+
+
+def set_macos_content_titlebar(window: tk.Misc, enabled: bool) -> bool:
+    """Extend Tk 9 window content through the native titlebar, then restore it."""
 
     if sys.platform != "darwin" or window.tk.call("tk", "windowingsystem") != "aqua":
         return False
@@ -56,17 +98,10 @@ def set_macos_welcome_chrome(window: tk.Misc, enabled: bool) -> bool:
         return False
 
     try:
-        import _tkinter
-
         # The Tk attribute query realizes the native window without pumping
         # Python callbacks through update(), which could open a document here.
         stylemask = window.tk.call("wm", "attributes", window._w, "-stylemask")
-        # Tk may be loaded locally by the frozen _tkinter extension, so look
-        # up its public bridge through that library and its dependencies.
-        library = ctypes.CDLL(_tkinter.__file__)
-        library.Tk_MacOSXGetNSWindowForDrawable.argtypes = (ctypes.c_void_p,)
-        library.Tk_MacOSXGetNSWindowForDrawable.restype = ctypes.c_void_p
-        native_window = library.Tk_MacOSXGetNSWindowForDrawable(window.winfo_id())
+        native_window = macos_window_pointer(window)
         if not native_window:
             raise RuntimeError("Tk did not create a native welcome window")
         objc = ctypes.CDLL("/usr/lib/libobjc.A.dylib")
@@ -112,17 +147,17 @@ def set_macos_welcome_chrome(window: tk.Misc, enabled: bool) -> bool:
     return True
 
 
+set_macos_welcome_chrome = set_macos_content_titlebar
+
+
 def allow_macos_fullscreen_resize(window: tk.Misc) -> bool:
-    """Remove Tk 8.6's initial-display size cap from native full screen."""
+    """Remove Tk's initial-display size cap from native full screen."""
 
     if sys.platform != "darwin":
         return False
     try:
         window.update_idletasks()
-        process = ctypes.CDLL(None)
-        process.TkMacOSXDrawable.argtypes = (ctypes.c_void_p,)
-        process.TkMacOSXDrawable.restype = ctypes.c_void_p
-        native_window = process.TkMacOSXDrawable(window.winfo_id())
+        native_window = macos_window_pointer(window)
         if not native_window:
             return False
 
@@ -144,3 +179,22 @@ def allow_macos_fullscreen_resize(window: tk.Misc) -> bool:
     except (AttributeError, OSError, TypeError, tk.TclError):
         return False
     return True
+
+
+def draw_unit_tooltip(canvas: tk.Canvas, event: tk.Event, unit) -> None:
+    pointer_x, pointer_y = canvas.canvasx(event.x), canvas.canvasy(event.y)
+    text = canvas.create_text(
+        pointer_x + 12, pointer_y + 12, anchor="nw", tags=("hover",),
+        text=f"Unit ID: {unit.unit_id}\nx: {unit.x_um:g} µm\ny: {unit.y_um:g} µm",
+        fill="#1d1d1f", font=("TkDefaultFont", 11),
+    )
+    left, top, right, bottom = canvas.bbox(text)
+    dx = min(0, canvas.canvasx(canvas.winfo_width()) - right - 8)
+    dy = min(0, canvas.canvasy(canvas.winfo_height()) - bottom - 8)
+    canvas.move(text, dx, dy)
+    left, top, right, bottom = canvas.bbox(text)
+    background = canvas.create_rectangle(
+        left - 5, top - 4, right + 5, bottom + 4,
+        fill="white", outline="#98a2b3", tags=("hover",),
+    )
+    canvas.tag_lower(background, text)

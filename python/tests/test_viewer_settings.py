@@ -136,9 +136,14 @@ class TuningCurveSessionSettingsTests(unittest.TestCase):
                 "tuning_sigma": 1.5,
             }
 
-            gui.RFMViewer._optional_autoload_worker(worker, snapshot)
+            snapshot["load_probe"] = True
+            with mock.patch.object(gui, "discover_probe_geometry_paths", side_effect=OSError("probe unavailable")):
+                gui.RFMViewer._optional_autoload_worker(worker, snapshot)
             result = result_queue.get_nowait()
+            while "loading" in result:
+                result = result_queue.get_nowait()
 
+            self.assertEqual(result["probe_error"], "probe unavailable")
             self.assertEqual(result["tuning_path"], tuning_paths[1])
             self.assertIsInstance(result["tuning_data"], companions_module.TuningCurveData)
             self.assertEqual(result["tuning_data"].rates_for(42)[0], 2.0)

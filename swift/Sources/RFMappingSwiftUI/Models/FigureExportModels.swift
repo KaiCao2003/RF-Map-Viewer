@@ -23,6 +23,7 @@ struct ADNFilterSnapshot: Equatable, Codable, Sendable {
     let enabled: Bool
     let probe: String?
     let unitIDs: [Int]
+    var roiName: String? = nil
 }
 
 enum FigureExportPlotKind: String, CaseIterable, Codable, Identifiable, Hashable, Sendable {
@@ -406,7 +407,7 @@ struct FigureExportSeed: Sendable {
 extension FigureExportPlotKind {
     static func currentViewerDefault(from state: ViewerSyncState) -> FigureExportPlotKind {
         switch state.selectedTab {
-        case .rf:
+        case .rf, .results:
             return state.spatialPlotFormat == .polar ? .rfPolar : .rfCartesian
         case .delayRGB:
             if state.delayRGBMode == .rgb {

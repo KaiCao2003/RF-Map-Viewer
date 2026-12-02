@@ -187,18 +187,18 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
     expect(
         python_stable.get("windows_portable_artifact"),
         "RF_Map_Viewer-"
-        f"python-{windows_release}-{stable_flavor}-windows-x64-portable.zip",
+        f"python-{windows_release}-{stable_flavor}-windows-x64-build{windows_build}-portable.zip",
         "Python stable Windows portable artifact",
     )
     expect(
         python_stable.get("windows_installer_artifact"),
         "RF_Map_Viewer-"
-        f"python-{windows_release}-{stable_flavor}-windows-x64-setup.exe",
+        f"python-{windows_release}-{stable_flavor}-windows-x64-build{windows_build}-setup.exe",
         "Python stable Windows installer artifact",
     )
     expect(
         python_stable.get("windows_checksum"),
-        f"SHA256SUMS-python-{windows_release}-{stable_flavor}-windows-x64.txt",
+        f"SHA256SUMS-python-{windows_release}-{stable_flavor}-windows-x64-build{windows_build}.txt",
         "Python stable Windows checksum",
     )
 
@@ -224,6 +224,8 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
         f"RF_Map_Viewer-{swift['release_version']}-swift-macos-arm64.zip",
         "Swift artifact",
     )
+
+    expect(swift.get("checksum"), f"SHA256SUMS-swift-{swift['release_version']}.txt", "Swift checksum")
 
     web = component(manifest, "web")
     expect(web.get("channel"), "stable", "Web channel")
@@ -265,6 +267,11 @@ def verify_sources(root: Path, manifest: dict[str, Any]) -> None:
         python_stable["edition"],
         "Python stable APP_EDITION",
     )
+    notes = (root / "release/python-stable.md").read_text(encoding="utf-8")
+    latest = notes.split("\n## ", 1)[0]
+    expect(latest.splitlines()[0], f"## Python {python_stable['release_version']}", "Python release notes version")
+    if f"build **{python_stable['build']}**" not in latest:
+        raise ValueError("Python release notes must name the current macOS build")
     python_stable_env = root / "python/script/python_stable_macos_release.env"
     expect(
         shell_assignment(python_stable_env, "RF_MAPPING_APP_VERSION"),
@@ -433,6 +440,7 @@ def main() -> int:
             "swift_release": swift["release_version"],
             "swift_tag": swift["tag"],
             "swift_artifact": swift["artifact"],
+            "swift_checksum": swift["checksum"],
             "web_release": web["release_version"],
             "web_tag": web["tag"],
             "web_artifact": web["artifact"],

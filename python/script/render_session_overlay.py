@@ -6,6 +6,9 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import os
+import stat
+import uuid
 from pathlib import Path
 
 
@@ -77,7 +80,10 @@ footer {font-size:11px;color:#657489;margin-top:20px} .status {font-variant-nume
 const DATA=JSON.parse(document.getElementById('overlay-data').textContent);
 // The exported schema is normalized once; plotting code uses calibrated cm and CCW degrees.
 const D=normalize(DATA);
-const commonRateMax=Math.max(...D.ebc.flatMap(model=>model.rate_hz.flat()).filter(Number.isFinite),1e-9);
+let commonRateMax=1e-9;
+for(const model of D.ebc) for(const row of model.rate_hz) for(const rate of row) {
+  if(Number.isFinite(rate) && rate>commonRateMax) commonRateMax=rate;
+}
 const byId=id=>document.getElementById(id);
 const C={screen:'#344457',head:'#16a1a2',eye:'#d95129',vs:'#c17b12',boundary:'#7462ab',ink:'#172333',muted:'#66758a',grid:'#e5eaf0'};
 const rad=Math.PI/180, wrap=a=>Number.isFinite(a)?((a+180)%360+360)%360-180:NaN;
@@ -224,6 +230,8 @@ seek(D.meta.preview_start_s??D.trials[0]?.on_s??start,true);requestAnimationFram
 
 
 def render_report(input_path: Path, output_path: Path) -> None:
+    if output_path.exists() and input_path.samefile(output_path):
+        raise ValueError("Choose an HTML destination different from the input JSON.")
     data = json.loads(input_path.read_text(encoding="utf-8"))
     title = f"{data['meta']['session']} · unit {data['meta']['unit_id']} overlay"
     # Escape '<' so source paths and notes cannot terminate the JSON script element.
@@ -231,7 +239,18 @@ def render_report(input_path: Path, output_path: Path) -> None:
     encoded = encoded.replace("<", "\\u003c")
     document = DOCUMENT.replace("__TITLE__", html.escape(title)).replace("__DATA__", encoded)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(document, encoding="utf-8")
+    temporary_path = output_path.with_name(f".{output_path.name}.{uuid.uuid4().hex}.tmp")
+    with temporary_path.open("x", encoding="utf-8") as temporary:
+        try:
+            temporary.write(document)
+            temporary.close()
+            if output_path.exists():
+                if input_path.samefile(output_path):
+                    raise ValueError("Choose an HTML destination different from the input JSON.")
+                temporary_path.chmod(stat.S_IMODE(output_path.stat().st_mode) & 0o777)
+            os.replace(temporary_path, output_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
 
 
 def main() -> int:

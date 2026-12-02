@@ -17,27 +17,26 @@ through versioned file contracts, principally the RF formats described in
 
 ## Component versions
 
-The stable Python macOS release is `1.11.5` (build `111005`). The published Windows
-release is `1.11.2` (build `11102`), Swift is at `1.10.4`, and Web at `1.10.2`.
-Python 1.11.5 adds independent excitatory/inhibitory 2D and 1D RF overlay
-checkboxes, saved layer choices, and support for multiple RF component centers.
-Component identity belongs in release tags and artifact names, not in a fourth
-version component. See
-[`release/README.md`](release/README.md) for the canonical mapping and tag
-policy.
+Python 1.11.22 runs on macOS Apple Silicon (build 111022). The Windows x64
+release is Python 1.11.21 (build 11122). Swift 1.11.2 runs natively on macOS. Both
+desktop viewers can check GitHub for application updates. Open **Utilities →
+Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
+and generating probe and waveform companions. Python 1.11.22 also supports
+**File Labels** for labeling RF files and displaying probe and shank IDs. Web 1.10.4
+offers cross-correlograms, ROI annotation, and companion generation through **Add-ons…**. See [component versioning](release/README.md).
 
 ## Downloads
 
 GitHub Actions builds the stable packages published on the
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases):
 
-- [Python 1.11.5 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/python-v1.11.5)
-- [Python 1.11.2 Windows installer and portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/python-v1.11.2)
-- [Swift 1.10.4 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.10.4)
-- [Web 1.10.2 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.2)
+- [Python 1.11.22 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.22/RF_Map_Viewer-python-1.11.22-full-macos-arm64.zip)
+- Python 1.11.21 for Windows x64 · [Installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-setup.exe) · [Portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.11.21/RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-portable.zip)
+- [Swift 1.11.2 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.11.2)
+- [Web 1.10.4 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.4)
 
-The Windows 1.11.2 packages use a separate packaging commit identified in the
-release notes. The original `python-v1.11.2` tag and macOS assets are preserved.
+The Windows 1.11.1 packages use a packaging follow-up commit identified in the
+release notes. The original `python-v1.11.1` tag and macOS assets are preserved.
 
 This repository was recreated from a reviewed source snapshot on 2026-09-07;
 previous release attachments were not imported. See [PRIVACY.md](PRIVACY.md)
@@ -86,8 +85,9 @@ payloads without occupancy metadata, including the previously normalized
 vertical-bar format, are intentionally unsupported. Current Python source uses
 `counts / (stimulusPresentationCounts × response-window seconds)` for Hz.
 Files without presentation counts open in Spike count mode; occupancy alone
-does not provide the response exposure. Swift and Web retain their existing
-normalization pending separate updates.
+does not provide the response exposure. Swift 1.11.0 uses the same
+presentation-based Hz; Web retains its existing normalization pending a
+separate update.
 
 The current payload and companion documents retain these filename aliases:
 

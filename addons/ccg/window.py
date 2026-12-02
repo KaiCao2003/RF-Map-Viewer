@@ -7,12 +7,18 @@ import threading
 from pathlib import Path
 from typing import Sequence
 
-from rfmapping_viewer.crosscorrelogram import (
+from .analysis import (
     available_unit_ids,
     compute_crosscorrelograms,
     make_crosscorrelogram_figure,
 )
 from rfmapping_viewer.tk_support import filedialog, messagebox, tk, ttk
+
+
+try:
+    from .controls import bind_action, heading_font, symbol_options
+except ModuleNotFoundError:  # Source checkout; released ZIPs carry controls.py alongside this module.
+    from addons._shared.controls import bind_action, heading_font, symbol_options
 
 
 class CrossCorrelogramWindow(tk.Toplevel):
@@ -45,30 +51,25 @@ class CrossCorrelogramWindow(tk.Toplevel):
         self._canvas = None
         self._controls = []
         self._build()
+        bind_action(self, "Return", self.plot_button.invoke)
+        # Plain Return loads a typed session. The modified Return plots once.
+        bind_action(self, "Return", self.plot_button.invoke, widget=self.session_entry)
+        bind_action(self, "s", self.save_button.invoke)
         if session_dir is not None:
             self._load_units()
 
     def _configure_styles(self) -> None:
         style = ttk.Style(self)
-        family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
-        font_size = abs(int(self.tk.call("font", "actual", "TkDefaultFont", "-size")))
-        body_font = (family, font_size)
-        small_font = (family, max(font_size - 1, 9))
-        self.configure(background="white")
-        style.configure("CCG.TFrame", background="white")
-        style.configure("CCG.Inspector.TFrame", background="#f5f5f7")
-        for name, background in (("CCG", "white"), ("CCG.Inspector", "#f5f5f7")):
-            style.configure(f"{name}.TLabel", background=background, foreground="#1d1d1f", font=body_font)
-            style.configure(f"{name}.Muted.TLabel", background=background, foreground="#6e6e73", font=small_font)
-            style.configure(f"{name}.Section.TLabel", background=background, foreground="#1d1d1f", font=(family, font_size, "bold"))
-        style.configure("CCG.TEntry", padding=(8, 6), fieldbackground="white", foreground="#1d1d1f", bordercolor="#d2d2d7", lightcolor="#d2d2d7", darkcolor="#d2d2d7")
-        style.configure("CCG.TCombobox", padding=(8, 5), fieldbackground="white", foreground="#1d1d1f", background="white", arrowcolor="#6e6e73", bordercolor="#d2d2d7", lightcolor="#d2d2d7", darkcolor="#d2d2d7")
-        style.map("CCG.TCombobox", fieldbackground=[("disabled", "#ececef"), ("readonly", "white")], foreground=[("disabled", "#86868b"), ("readonly", "#1d1d1f")])
-        style.configure("CCG.TButton", font=body_font, padding=(10, 7), background="white", foreground="#1d1d1f", borderwidth=1, bordercolor="#d2d2d7", lightcolor="white", darkcolor="white", relief="flat")
-        style.map("CCG.TButton", background=[("disabled", "#f5f5f7"), ("pressed", "#e8e8ed"), ("active", "#f0f0f4")], foreground=[("disabled", "#a1a1a6")])
-        style.configure("CCG.Primary.TButton", font=(family, font_size, "bold"), padding=(12, 10), background="#007aff", foreground="white", bordercolor="#007aff", lightcolor="#007aff", darkcolor="#007aff", borderwidth=0)
-        style.map("CCG.Primary.TButton", background=[("disabled", "#b7d6fa"), ("pressed", "#0062cc"), ("active", "#006ee6")], foreground=[("disabled", "white"), ("!disabled", "white")])
-        style.configure("CCG.Horizontal.TProgressbar", background="#007aff", troughcolor="#e8e8ed", borderwidth=0, thickness=3)
+        aqua = self.tk.call("tk", "windowingsystem") == "aqua"
+        pane = "systemWindowBackgroundColor" if aqua else style.lookup("TFrame", "background")
+        surface = "systemTextBackgroundColor" if aqua else "white"
+        ink = "systemLabelColor" if aqua else style.lookup("TLabel", "foreground")
+        secondary = "systemSecondaryLabelColor" if aqua else "#565d66"
+        for name, background in (("CCG", surface), ("CCG.Inspector", pane)):
+            style.configure(f"{name}.TFrame", background=background)
+            style.configure(f"{name}.TLabel", background=background, foreground=ink, font="TkDefaultFont")
+            style.configure(f"{name}.Muted.TLabel", background=background, foreground=secondary, font="TkSmallCaptionFont")
+            style.configure(f"{name}.Section.TLabel", background=background, foreground=ink, font=heading_font(self))
 
     def _build(self) -> None:
         self._configure_styles()
@@ -79,32 +80,32 @@ class CrossCorrelogramWindow(tk.Toplevel):
         inspector.grid_propagate(False)
         inspector.columnconfigure(0, weight=1)
         inspector.rowconfigure(5, weight=1)
-        tk.Frame(self, width=1, background="#dedee3").grid(row=0, column=1, sticky="ns")
+        ttk.Separator(self, orient="vertical").grid(row=0, column=1, sticky="ns")
 
         recording = ttk.Frame(inspector, style="CCG.Inspector.TFrame")
         recording.grid(row=0, column=0, sticky="ew")
         recording.columnconfigure(0, weight=1)
         ttk.Label(recording, text="Session", style="CCG.Inspector.Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 12))
-        self.session_entry = ttk.Entry(recording, textvariable=self.session_var, style="CCG.TEntry", width=20)
+        self.session_entry = ttk.Entry(recording, textvariable=self.session_var, width=20)
         self.session_entry.grid(row=2, column=0, sticky="ew")
         self.session_entry.bind("<Return>", lambda _event: self._load_units())
         actions = ttk.Frame(recording, style="CCG.Inspector.TFrame")
         actions.grid(row=3, column=0, sticky="ew", pady=(8, 12))
         actions.columnconfigure((0, 1), weight=1)
-        browse = ttk.Button(actions, text="Choose…", command=self._choose_session, style="CCG.TButton", width=8)
+        browse = ttk.Button(actions, text="Choose…", command=self._choose_session, width=8)
         browse.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        load_button = ttk.Button(actions, text="Load", command=self._load_units, style="CCG.TButton", width=8)
+        load_button = ttk.Button(actions, text="Load", command=self._load_units, width=8)
         load_button.grid(row=0, column=1, sticky="ew")
         probe = ttk.Frame(recording, style="CCG.Inspector.TFrame")
         probe.grid(row=4, column=0, sticky="ew")
         probe.columnconfigure(1, weight=1)
         ttk.Label(probe, text="Probe", style="CCG.Inspector.TLabel").grid(row=0, column=0, sticky="w")
         self.probe_combo = ttk.Combobox(
-            probe, textvariable=self.probe_var, values=("A", "B"), state="readonly", width=7, style="CCG.TCombobox",
+            probe, textvariable=self.probe_var, values=("A", "B"), state="readonly", width=7,
         )
         self.probe_combo.grid(row=0, column=1, sticky="e")
         self.probe_combo.bind("<<ComboboxSelected>>", lambda _event: self._load_units())
-        tk.Frame(inspector, height=1, background="#dedee3").grid(row=1, column=0, sticky="ew", pady=20)
+        ttk.Separator(inspector).grid(row=1, column=0, sticky="ew", pady=20)
 
         units = ttk.Frame(inspector, style="CCG.Inspector.TFrame")
         units.grid(row=2, column=0, sticky="ew")
@@ -114,10 +115,10 @@ class CrossCorrelogramWindow(tk.Toplevel):
         for index, variable in enumerate(self.unit_vars):
             label = f"Unit {index + 1}" if index < 2 else "Unit 3 · optional"
             ttk.Label(units, text=label, style="CCG.Inspector.TLabel").grid(row=index + 1, column=0, sticky="w", padx=(0, 12), pady=4)
-            combo = ttk.Combobox(units, textvariable=variable, width=7, style="CCG.TCombobox")
+            combo = ttk.Combobox(units, textvariable=variable, width=7)
             combo.grid(row=index + 1, column=1, sticky="e", pady=4)
             self.unit_combos.append(combo)
-        tk.Frame(inspector, height=1, background="#dedee3").grid(row=3, column=0, sticky="ew", pady=20)
+        ttk.Separator(inspector).grid(row=3, column=0, sticky="ew", pady=20)
 
         timing = ttk.Frame(inspector, style="CCG.Inspector.TFrame")
         timing.grid(row=4, column=0, sticky="ew")
@@ -125,11 +126,11 @@ class CrossCorrelogramWindow(tk.Toplevel):
         ttk.Label(timing, text="Timing", style="CCG.Inspector.Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 12))
         ttk.Label(timing, text="Bin (ms)", style="CCG.Inspector.Muted.TLabel").grid(row=1, column=0, sticky="w", pady=(0, 6))
         ttk.Label(timing, text="Window ± (ms)", style="CCG.Inspector.Muted.TLabel").grid(row=1, column=1, sticky="w", padx=(6, 0), pady=(0, 6))
-        bin_entry = ttk.Entry(timing, textvariable=self.bin_var, width=7, style="CCG.TEntry")
+        bin_entry = ttk.Entry(timing, textvariable=self.bin_var, width=7)
         bin_entry.grid(row=2, column=0, sticky="ew", padx=(0, 6))
-        window_entry = ttk.Entry(timing, textvariable=self.window_var, width=7, style="CCG.TEntry")
+        window_entry = ttk.Entry(timing, textvariable=self.window_var, width=7)
         window_entry.grid(row=2, column=1, sticky="ew", padx=(6, 0))
-        self.plot_button = ttk.Button(inspector, text="Plot", command=self._plot, style="CCG.Primary.TButton")
+        self.plot_button = ttk.Button(inspector, text="Plot", command=self._plot)
         self.plot_button.grid(row=6, column=0, sticky="ew", pady=(20, 0))
         if ttk.Style(self).theme_use() == "aqua":
             self.plot_button.configure(default="active")
@@ -141,9 +142,11 @@ class CrossCorrelogramWindow(tk.Toplevel):
         toolbar = ttk.Frame(workspace, padding=(20, 14), style="CCG.TFrame")
         toolbar.grid(row=0, column=0, sticky="ew")
         toolbar.columnconfigure(0, weight=1)
-        self.save_button = ttk.Button(toolbar, text="Save…", command=self._save, state="disabled", style="CCG.TButton")
+        ttk.Label(toolbar, text="Correlogram", style="CCG.Section.TLabel").grid(row=0, column=0, sticky="w")
+        save_options = symbol_options(self, "square.and.arrow.up")
+        self.save_button = ttk.Button(toolbar, text="Save…", command=self._save, state="disabled", **save_options)
         self.save_button.grid(row=0, column=1, sticky="e", padx=(16, 0))
-        tk.Frame(workspace, height=1, background="#e8e8ed").grid(row=1, column=0, sticky="ew")
+        ttk.Separator(workspace).grid(row=1, column=0, sticky="ew")
         self._controls = [
             self.session_entry, browse, self.probe_combo, *self.unit_combos,
             load_button, bin_entry, window_entry, self.plot_button,
@@ -153,12 +156,14 @@ class CrossCorrelogramWindow(tk.Toplevel):
         self.plot_frame.grid(row=2, column=0, sticky="nsew", padx=16, pady=12)
         self._placeholder = ttk.Frame(self.plot_frame, style="CCG.TFrame")
         self._placeholder.pack(fill="both", expand=True)
+        ttk.Label(self._placeholder, text="Choose two or three units, then click Plot.",
+                  style="CCG.Muted.TLabel").place(relx=.5, rely=.5, anchor="center")
         footer = ttk.Frame(workspace, padding=(24, 0, 24, 18), style="CCG.TFrame")
         footer.grid(row=3, column=0, sticky="ew")
         footer.columnconfigure(0, weight=1)
         ttk.Label(footer, textvariable=self.status_var, style="CCG.Muted.TLabel").grid(row=0, column=0, sticky="w")
         self._progress = ttk.Progressbar(
-            footer, mode="indeterminate", length=80, style="CCG.Horizontal.TProgressbar",
+            footer, mode="indeterminate", length=80,
         )
         self._progress.grid(row=0, column=1, sticky="e", padx=(16, 0))
         self._progress.grid_remove()
@@ -258,11 +263,13 @@ class CrossCorrelogramWindow(tk.Toplevel):
                 )
                 self._show_figure(figure)
                 self.status_var.set("")
-        except Exception as error:
+        except Exception as exc:
+            error = exc
+        # An error dialog runs a nested event loop that can close this window.
+        self._set_busy(False)
+        if error is not None:
             self.status_var.set("Could not load cross-correlograms.")
             messagebox.showerror("Cross-correlograms", str(error), parent=self)
-        finally:
-            self._set_busy(False)
 
     def _populate_units(self, unit_ids: list[int]) -> None:
         values = [str(unit_id) for unit_id in unit_ids]

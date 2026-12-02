@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 
 enum ADNSelection {
@@ -10,27 +9,68 @@ enum ADNSelection {
     private static let magic = Data([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59])
     private static let rowSize = 16 * 4 + 8
 
-    static func selectionURL(forRFURL sourceURL: URL) -> URL? {
-        var directory = sourceURL.standardizedFileURL.deletingLastPathComponent()
-        while true {
-            if directory.lastPathComponent.range(of: #"^\d{6}_\d+$"#, options: .regularExpression) != nil {
-                return directory.appendingPathComponent("data/adn_neuron.npy")
-            }
-            let parent = directory.deletingLastPathComponent()
-            if parent.path == directory.path { return nil }
-            directory = parent
+    static func dataDirectory(forRFURL sourceURL: URL) -> URL? {
+        let components = sourceURL.standardizedFileURL.pathComponents.dropLast()
+        guard let session = components.lastIndex(where: {
+            $0.range(of: #"^\d{6}_\d+$"#, options: .regularExpression) != nil
+        }) else { return nil }
+        return URL(fileURLWithPath: NSString.path(withComponents: Array(components[...session])),
+                   isDirectory: true).appendingPathComponent("data")
+    }
+
+    static func normalizedName(_ input: String) throws -> String {
+        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let forbidden = CharacterSet(charactersIn: "<>:\"/\\|?*").union(CharacterSet(charactersIn: Unicode.Scalar(0)!...Unicode.Scalar(31)!))
+        guard !name.isEmpty, !name.hasSuffix("."), name.utf8.count <= 200,
+              name.rangeOfCharacter(from: forbidden) == nil,
+              name.range(of: #"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\."#,
+                         options: [.regularExpression, .caseInsensitive]) == nil else {
+            throw RFMappingError.invalidData("Choose a valid filename for the ROI (up to 200 UTF-8 bytes).")
         }
+        return name
+    }
+
+    static func selectionURL(forRFURL sourceURL: URL, name: String = "ROI") -> URL? {
+        guard let name = try? normalizedName(name) else { return nil }
+        return dataDirectory(forRFURL: sourceURL)?.appendingPathComponent("\(name)_unit.npy")
+    }
+
+    static func existingSelection(for url: URL) -> URL {
+        guard !FileManager.default.fileExists(atPath: url.path),
+              url.lastPathComponent.lowercased() == "adn_unit.npy" else { return url }
+        for filename in ["adn_unit.npy", "adn_neuron.npy"] {
+            let legacy = url.deletingLastPathComponent().appendingPathComponent(filename)
+            if FileManager.default.fileExists(atPath: legacy.path) { return legacy }
+        }
+        return url
+    }
+
+    static var preferenceURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("RF Map Viewer/roi-name.json")
+    }
+
+    static func rememberedName(at url: URL) -> String? {
+        guard let bytes = try? Data(contentsOf: url),
+              let name = try? JSONDecoder().decode(String.self, from: bytes) else { return nil }
+        return try? normalizedName(name)
+    }
+
+    static func defaultName(for sourceURL: URL) -> String {
+        guard let adn = selectionURL(forRFURL: sourceURL, name: "adn"),
+              FileManager.default.fileExists(atPath: existingSelection(for: adn).path) else { return "ROI" }
+        return "adn"
     }
 
     static func load(from url: URL, probeName: String) throws -> Set<Int> {
-        Set(try rows(from: url).filter { $0.probe == probeName }.map(\.unitID))
+        Set(try rows(from: existingSelection(for: url)).filter { $0.probe == probeName }.map(\.unitID))
     }
 
     static func save(_ unitIDs: Set<Int>, probeName: String, to url: URL) throws {
         guard probeName.unicodeScalars.count <= 16 else {
-            throw RFMappingError.invalidData("ADN probe names must fit the U16 field.")
+            throw RFMappingError.invalidData("ROI probe names must fit the U16 field.")
         }
-        let preserved = try rows(from: url).filter { $0.probe != probeName }
+        let preserved = try rows(from: existingSelection(for: url)).filter { $0.probe != probeName }
         let selected = unitIDs.sorted().map { Row(probe: probeName, unitID: $0) }
         let rows = preserved + selected
         var header = "{'descr': [('probe', '<U16'), ('unit_id', '<i8')], 'fortran_order': False, 'shape': (\(rows.count),), }"
@@ -51,41 +91,11 @@ enum ADNSelection {
         try data.write(to: url, options: .atomic)
     }
 
-    static func unitIDs(in polygon: [CGPoint], geometry: ProbeGeometry) -> Set<Int> {
-        guard polygon.count >= 3, polygon.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
-            return []
-        }
-        return Set(geometry.positionedUnits.compactMap { unit in
-            guard let position = unit.position, position.x.isFinite, position.y.isFinite else { return nil }
-            let x = CGFloat(position.x)
-            let y = CGFloat(position.y)
-            var inside = false
-            for index in polygon.indices {
-                let start = polygon[index]
-                let end = polygon[(index + 1) % polygon.count]
-                let dx = end.x - start.x
-                let dy = end.y - start.y
-                let length = hypot(dx, dy)
-                if length == 0 { continue }
-                let cross = (x - start.x) * dy - (y - start.y) * dx
-                let along = ((x - start.x) * dx + (y - start.y) * dy) / length
-                // Match Python's boundary tolerance in physical micrometres.
-                if abs(cross) <= 1e-9 * length, along >= -1e-9, along <= length + 1e-9 {
-                    return unit.unitID
-                }
-                if (start.y > y) != (end.y > y), x < start.x + (y - start.y) * dx / dy {
-                    inside.toggle()
-                }
-            }
-            return inside ? unit.unitID : nil
-        })
-    }
-
     private static func rows(from url: URL) throws -> [Row] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         let data = try Data(contentsOf: url)
         let invalid = RFMappingError.invalidData(
-            "ADN selection must be a one-dimensional NumPy array with probe (U16) and unit_id (int64) fields."
+            "ROI selection must be a one-dimensional NumPy array with probe (U16) and unit_id (int64) fields."
         )
         guard data.count >= 10, data.prefix(6) == magic,
               (1...3).contains(data[6]), data[7] == 0 else { throw invalid }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import sys
+from pathlib import Path
 from typing import Sequence
 
 from rfmapping_viewer.constants import (
@@ -18,18 +19,26 @@ from rfmapping_viewer.constants import (
     WAVEFORM_CHANNEL_MODE_LABELS,
 )
 from rfmapping_viewer.display import format_ms
+from rfmapping_viewer.keyboard import bind_action
+from rfmapping_viewer.macos_style import apply_macos_window_style, configure_workspace_styles, symbol_options
+from rfmapping_viewer.rf_results import (
+    DEFAULT_RF_RESULT_LAYOUT_PATTERN,
+    rf_result_path,
+    validate_rf_result_layout_pattern,
+)
 from rfmapping_viewer.settings import (
     RF_RESULT_OVERLAY_LAYERS,
     ViewerSettings,
     is_hex_color,
     normalize_hd_bin_count,
 )
-from rfmapping_viewer.tk_support import scroll_canvas_precise, tk, ttk
+from rfmapping_viewer.tk_support import scroll_canvas_precise, scrollable_form, tk, ttk
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from rfmapping_gui import RFMViewer
+    from rfmapping_viewer.updates import DesktopUpdates
 
 
 class SettingsValidationError(ValueError):
@@ -43,23 +52,30 @@ class SettingsValidationError(ValueError):
 class SettingsWindow(tk.Toplevel):
     """Single native-style settings window shared by all viewer windows."""
 
-    TAB_NAMES = ("General", "RF Map", "Waveform", "Tuning Curve")
+    TAB_NAMES = ("General", "RF Map", "Waveform", "Tuning Curve", "Paths")
+    TAB_SYMBOLS = {"General": "gearshape", "RF Map": "square.grid.2x2", "Waveform": "waveform",
+                   "Tuning Curve": "scope", "Paths": "folder"}
 
-    def __init__(self, owner: RFMViewer):
+    def __init__(self, owner: RFMViewer, updates: DesktopUpdates | None = None):
         self.owner = owner
+        self.updates = updates
         self._app_root = owner._app_root
         super().__init__(self._app_root)
         self.title("Settings")
-        self.geometry("720x720")
-        self.minsize(720, 640)
+        height = 720
+        if getattr(self._app_root, "_rfm_settings_tab", "General") == "General":
+            height = 460 if self.tk.call("tk", "windowingsystem") == "aqua" else 480
+            if updates and updates.package:
+                height += 80
+        self.geometry(f"720x{height}")
+        self.minsize(720, 430)
         self.transient(owner)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._create_variables(owner._app_root._rfm_settings)
         self._build()
         self._select_remembered_tab()
         self._sync_dependent_controls()
-        if sys.platform == "darwin":
-            owner._bind_unit_filter_shortcut(self)
+        owner._bind_unit_filter_shortcut(self)
 
     def transient(self, master: tk.Misc | None = None) -> str | None:
         """Normalize Tk's queried window object to its stable path string."""
@@ -70,95 +86,105 @@ class SettingsWindow(tk.Toplevel):
         return result
 
     def _create_variables(self, settings: ViewerSettings) -> None:
-        self.show_tuning_curve_var = tk.BooleanVar(value=settings.show_tuning_curve)
-        self.auto_load_tuning_curve_var = tk.BooleanVar(value=settings.auto_load_tuning_curve)
+        self.open_files_in_tabs_var = tk.BooleanVar(self, value=settings.open_files_in_tabs)
+        self.rf_result_layout_pattern_var = tk.StringVar(self, value=settings.rf_result_layout_pattern)
+        self.rf_result_path_preview_var = tk.StringVar()
+        self.show_tuning_curve_var = tk.BooleanVar(self, value=settings.show_tuning_curve)
+        self.auto_load_tuning_curve_var = tk.BooleanVar(self, value=settings.auto_load_tuning_curve)
         self.tuning_curve_session_var = tk.StringVar(
-            value=str(settings.tuning_curve_session)
+            self, value=str(settings.tuning_curve_session)
         )
-        self.show_waveform_var = tk.BooleanVar(value=settings.show_waveform)
-        self.show_probe_layout_var = tk.BooleanVar(value=settings.show_probe_layout)
-        self.auto_load_probe_layout_var = tk.BooleanVar(value=settings.auto_load_probe_layout)
-        self.rf_sum_start_var = tk.StringVar(value=format_ms(settings.rf_sum_start_ms))
-        self.rf_sum_end_var = tk.StringVar(value=format_ms(settings.rf_sum_end_ms))
-        self.rf_window_mode_var = tk.StringVar(value="A − B" if settings.rf_subtract else "Sum")
-        self.rf_difference_start_var = tk.StringVar(value=format_ms(settings.rf_difference_start_ms))
-        self.rf_difference_end_var = tk.StringVar(value=format_ms(settings.rf_difference_end_ms))
-        self.rf_subtract_start_var = tk.StringVar(value=format_ms(settings.rf_subtract_start_ms))
-        self.rf_subtract_end_var = tk.StringVar(value=format_ms(settings.rf_subtract_end_ms))
+        self.show_waveform_var = tk.BooleanVar(self, value=settings.show_waveform)
+        self.show_probe_layout_var = tk.BooleanVar(self, value=settings.show_probe_layout)
+        self.auto_load_probe_layout_var = tk.BooleanVar(self, value=settings.auto_load_probe_layout)
+        self.show_probe_unit_info_var = tk.BooleanVar(self, value=settings.show_probe_unit_info)
+        self.rf_sum_start_var = tk.StringVar(self, value=format_ms(settings.rf_sum_start_ms))
+        self.rf_sum_end_var = tk.StringVar(self, value=format_ms(settings.rf_sum_end_ms))
+        self.rf_window_mode_var = tk.StringVar(self, value="A − B" if settings.rf_subtract else "Sum")
+        self.rf_difference_start_var = tk.StringVar(self, value=format_ms(settings.rf_difference_start_ms))
+        self.rf_difference_end_var = tk.StringVar(self, value=format_ms(settings.rf_difference_end_ms))
+        self.rf_subtract_start_var = tk.StringVar(self, value=format_ms(settings.rf_subtract_start_ms))
+        self.rf_subtract_end_var = tk.StringVar(self, value=format_ms(settings.rf_subtract_end_ms))
         self.rf_filter_units_with_zero_bins_var = tk.BooleanVar(
-            value=settings.rf_filter_units_with_zero_bins
+            self, value=settings.rf_filter_units_with_zero_bins
         )
         self.rf_zero_bin_threshold_var = tk.StringVar(
-            value=str(settings.rf_zero_bin_threshold)
+            self, value=str(settings.rf_zero_bin_threshold)
         )
-        self.rf_time_resolution_var = tk.StringVar(value=format_ms(settings.rf_time_resolution_ms))
-        self.rf_value_mode_var = tk.StringVar(value=settings.rf_value_mode)
+        self.rf_time_resolution_var = tk.StringVar(self, value=format_ms(settings.rf_time_resolution_ms))
+        self.rf_value_mode_var = tk.StringVar(self, value=settings.rf_value_mode)
         self.rf_x_bins_var = tk.StringVar(
-            value="Native" if settings.rf_x_bins == 0 else str(settings.rf_x_bins)
+            self, value="Native" if settings.rf_x_bins == 0 else str(settings.rf_x_bins)
         )
         self.rf_y_bins_var = tk.StringVar(
-            value="Native" if settings.rf_y_bins == 0 else str(settings.rf_y_bins)
+            self, value="Native" if settings.rf_y_bins == 0 else str(settings.rf_y_bins)
         )
-        self.rf_smooth_radius_var = tk.IntVar(value=settings.rf_smooth_radius)
-        self.rf_flip_y_var = tk.BooleanVar(value=settings.rf_flip_y)
-        self.rf_palette_var = tk.StringVar(value=settings.rf_palette)
-        self.rf_polar_radius_var = tk.StringVar(value=settings.rf_polar_radius)
+        self.rf_smooth_radius_var = tk.IntVar(self, value=settings.rf_smooth_radius)
+        self.rf_flip_y_var = tk.BooleanVar(self, value=settings.rf_flip_y)
+        self.rf_palette_var = tk.StringVar(self, value=settings.rf_palette)
+        self.rf_polar_radius_var = tk.StringVar(self, value=settings.rf_polar_radius)
         self.rf_layout_var = tk.StringVar(
-            value="Polar" if settings.rf_polar_layout else "Rectangle"
+            self, value="Polar" if settings.rf_polar_layout else "Rectangle"
         )
-        self.rf_rgb_mode_var = tk.BooleanVar(value=settings.rf_rgb_mode)
+        self.rf_rgb_mode_var = tk.BooleanVar(self, value=settings.rf_rgb_mode)
+        self.rf_result_overlay_enabled_var = tk.BooleanVar(self, value=settings.rf_result_overlay_enabled)
         self.rf_result_overlay_vars = {
-            layer: tk.BooleanVar(value=layer in settings.rf_result_overlay_layers)
+            layer: tk.BooleanVar(self, value=layer in settings.rf_result_overlay_layers)
             for layer in RF_RESULT_OVERLAY_LAYERS
         }
-        self.rf_result_overlay_width_var = tk.StringVar(value=f"{settings.rf_result_overlay_width:g}")
-        self.rf_result_overlay_2d_color_var = tk.StringVar(value=settings.rf_result_overlay_2d_color)
-        self.rf_result_overlay_1d_color_var = tk.StringVar(value=settings.rf_result_overlay_1d_color)
-        self.rf_result_overlay_overlap_color_var = tk.StringVar(value=settings.rf_result_overlay_overlap_color)
-        self.rf_result_overlay_inhibitory_2d_color_var = tk.StringVar(value=settings.rf_result_overlay_inhibitory_2d_color)
-        self.rf_result_overlay_inhibitory_1d_color_var = tk.StringVar(value=settings.rf_result_overlay_inhibitory_1d_color)
-        self.rf_result_overlay_inhibitory_overlap_color_var = tk.StringVar(value=settings.rf_result_overlay_inhibitory_overlap_color)
+        self.rf_result_overlay_width_var = tk.StringVar(self, value=f"{settings.rf_result_overlay_width:g}")
+        self.rf_result_overlay_2d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_2d_color)
+        self.rf_result_overlay_1d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_1d_color)
+        self.rf_result_overlay_overlap_color_var = tk.StringVar(self, value=settings.rf_result_overlay_overlap_color)
+        self.rf_result_overlay_inhibitory_2d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_inhibitory_2d_color)
+        self.rf_result_overlay_inhibitory_1d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_inhibitory_1d_color)
+        self.rf_result_overlay_inhibitory_overlap_color_var = tk.StringVar(self, value=settings.rf_result_overlay_inhibitory_overlap_color)
         self.default_viewer_tab_var = tk.StringVar(
-            value=VIEWER_TABS[settings.default_viewer_tab]
+            self, value=VIEWER_TABS[settings.default_viewer_tab]
         )
         self.visible_tab_vars = {
-            key: tk.BooleanVar(value=key in settings.visible_tabs)
+            key: tk.BooleanVar(self, value=key in settings.visible_tabs)
             for key in VIEWER_TABS
         }
         self.waveform_channel_mode_var = tk.StringVar(
-            value=WAVEFORM_CHANNEL_MODE_LABELS.get(
+            self, value=WAVEFORM_CHANNEL_MODE_LABELS.get(
                 settings.waveform_channel_mode,
                 WAVEFORM_CHANNEL_MODE_LABELS["same_x_column"],
             )
         )
-        self.tuning_plot_mode_var = tk.StringVar(value=settings.tuning_plot_mode)
-        self.tuning_layout_var = tk.StringVar(value=settings.tuning_layout)
-        self.tuning_display_bins_var = tk.StringVar(value=str(settings.tuning_display_bins))
-        self.tuning_smoothing_var = tk.BooleanVar(value=settings.tuning_smoothing)
-        self.tuning_compare_scale_var = tk.BooleanVar(value=settings.tuning_compare_scale)
+        self.tuning_plot_mode_var = tk.StringVar(self, value=settings.tuning_plot_mode)
+        self.tuning_layout_var = tk.StringVar(self, value=settings.tuning_layout)
+        self.tuning_display_bins_var = tk.StringVar(self, value=str(settings.tuning_display_bins))
+        self.tuning_smoothing_var = tk.BooleanVar(self, value=settings.tuning_smoothing)
+        self.tuning_compare_scale_var = tk.BooleanVar(self, value=settings.tuning_compare_scale)
         self.tuning_smooth_sigma_var = tk.StringVar(
-            value=f"{settings.tuning_smooth_sigma * 360.0 / DEFAULT_HD_DISPLAY_BINS:g}"
+            self, value=f"{settings.tuning_smooth_sigma * 360.0 / DEFAULT_HD_DISPLAY_BINS:g}"
         )
-        self.error_var = tk.StringVar(value="")
+        self.error_var = tk.StringVar(self, value="")
         self._tab_error_vars = {
-            name: tk.StringVar(value="") for name in self.TAB_NAMES
+            name: tk.StringVar(self, value="") for name in self.TAB_NAMES
         }
 
     def _build(self) -> None:
+        self._aqua = apply_macos_window_style(self)
+        self.chrome = configure_workspace_styles(self)
+        self.configure(background=self.chrome.background)
         style = ttk.Style(self)
-        style.configure("Settings.TFrame", background="#ffffff")
-        style.configure("Settings.TLabel", background="#ffffff", foreground="#1d1d1f")
-        style.configure("Settings.TCheckbutton", background="#ffffff", foreground="#1d1d1f")
-        style.configure("SettingsSection.TLabel", background="#ffffff", foreground="#1d1d1f",
-                        font=("TkDefaultFont", 12, "bold"))
+        # Retain each platform's notebook tabs; draw the form and margins on
+        # one surface without Aqua's recessed Notebook.client group box.
+        self._notebook_style = "Settings.MacWindow.TNotebook" if self._aqua else "Settings.RFWorkspace.TNotebook"
+        style.layout(self._notebook_style, [("RFWorkspace.fill", {"sticky": "nswe"})])
+        style.configure(self._notebook_style, background=self.chrome.background, relief="flat",
+                        borderwidth=0, padding=0, tabmargins=(0, 0, 0, 9))
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
-        outer = ttk.Frame(self, padding=(20, 18, 20, 16))
+        outer = ttk.Frame(self, padding=(20, 14, 20, 14) if self._aqua else (20, 18, 20, 16),
+                          style=self.chrome.surface)
         outer.grid(row=0, column=0, sticky="nsew")
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(0, weight=1)
 
-        self.notebook = ttk.Notebook(outer)
+        self.notebook = ttk.Notebook(outer, style=self._notebook_style)
         self.notebook.grid(row=0, column=0, sticky="nsew")
         self.notebook.enable_traversal()
         self._tab_name_by_widget: dict[str, str] = {}
@@ -168,30 +194,36 @@ class SettingsWindow(tk.Toplevel):
         rf_map = self._new_tab("RF Map")
         waveform = self._new_tab("Waveform")
         tuning = self._new_tab("Tuning Curve")
+        paths = self._new_tab("Paths")
         self._build_general_tab(general)
         self._build_rf_tab(rf_map)
         self._build_waveform_tab(waveform)
         self._build_tuning_tab(tuning)
-        for tab in (general, rf_map, waveform, tuning):
+        self._build_paths_tab(paths)
+        for tab in (general, rf_map, waveform, tuning, paths):
             self._style_form(tab)
         self.notebook.bind("<<NotebookTabChanged>>", self._remember_selected_tab)
         self._install_form_scrolling()
         self.bind("<FocusIn>", self._reveal_form_control, add="+")
 
-        footer = ttk.Frame(outer)
+        footer = ttk.Frame(outer, style=self.chrome.surface)
         footer.grid(row=1, column=0, sticky="ew", pady=(16, 0))
         footer.columnconfigure(0, weight=1)
         ttk.Label(
             footer,
             textvariable=self.error_var,
             foreground="#b42318",
+            style=self.chrome.caption,
             wraplength=280,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
-        ttk.Button(footer, text="Cancel", command=self._close).grid(
+        ttk.Button(footer, text="Cancel", style=self.chrome.button, command=self._close).grid(
             row=0, column=1, padx=(12, 8)
         )
-        ttk.Button(footer, text="Save", command=self._save, default="active").grid(row=0, column=2)
+        ttk.Button(footer, text="Save", style=self.chrome.action, command=self._save, default="active").grid(row=0, column=2)
+        bind_action(self, "s", self._save)
+        bind_action(self, "w", self._close)
+        self.bind("<Escape>", self._close)
 
         for variable in (
             self.show_tuning_curve_var,
@@ -205,24 +237,32 @@ class SettingsWindow(tk.Toplevel):
             variable.trace_add("write", lambda *_args: self._sync_dependent_controls())
 
     def _new_tab(self, name: str) -> ttk.Frame:
-        page = ttk.Frame(self.notebook, style="Settings.TFrame")
+        page = ttk.Frame(self.notebook, style=self.chrome.surface)
         page.columnconfigure(0, weight=1)
         page.rowconfigure(0, weight=1)
-        canvas = tk.Canvas(page, background="#ffffff", highlightthickness=0)
+        canvas = tk.Canvas(page, background=self.chrome.background,
+                           highlightthickness=0)
         canvas.grid(row=0, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        tab = ttk.Frame(canvas, padding=(22, 18), style="Settings.TFrame")
-        item = canvas.create_window(0, 0, window=tab, anchor="nw")
-        canvas.bind("<Configure>", lambda event: canvas.itemconfigure(item, width=event.width))
-        tab.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+        if name == "General":
+            # The compact pane usually fits. Keep scrolling available for larger system text.
+            def show_scrollbar(first: str, last: str) -> None:
+                scrollbar.set(first, last)
+                if float(first) <= 0.0 and float(last) >= 1.0:
+                    scrollbar.grid_remove()
+                else:
+                    scrollbar.grid()
+            canvas.configure(yscrollcommand=show_scrollbar)
+        else:
+            canvas.configure(yscrollcommand=scrollbar.set)
+        tab = scrollable_form(canvas, self.chrome.surface, padding=(22, 18))
         # Keep forms anchored to the leading edge instead of centering their
         # controls in the available Settings width.
         tab.columnconfigure(0, minsize=210)
         tab.columnconfigure(1, weight=0)
         tab.columnconfigure(2, weight=1)
-        self.notebook.add(page, text=name)
+        self.notebook.add(page, text=name, **symbol_options(self, self.TAB_SYMBOLS[name]))
         self._tab_name_by_widget[str(page)] = name
         self._tab_widget_by_name[name] = str(page)
         self._tab_canvases[str(page)] = canvas
@@ -276,7 +316,8 @@ class SettingsWindow(tk.Toplevel):
         return "break"
 
     def _reveal_form_control(self, event: tk.Event) -> None:
-        if not isinstance(event.widget, (ttk.Entry, ttk.Combobox, ttk.Spinbox, ttk.Checkbutton)):
+        if not isinstance(event.widget, (ttk.Entry, ttk.Combobox, ttk.Spinbox, ttk.Checkbutton,
+                                         ttk.Radiobutton, ttk.Menubutton)):
             return
         canvas = self._tab_canvases[str(self.notebook.select())]
         if not str(event.widget).startswith(f"{canvas}."):
@@ -288,57 +329,152 @@ class SettingsWindow(tk.Toplevel):
             extent = canvas.bbox("all")[3]
             canvas.yview_moveto((canvas.canvasy(0) + overflow) / extent)
 
-    @staticmethod
-    def _section_label(parent: ttk.Frame, text: str, row: int) -> None:
-        ttk.Label(
-            parent,
-            text=text,
-            style="SettingsSection.TLabel",
-        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(16 if row else 0, 10))
+    def _section_label(self, parent: ttk.Frame, text: str, row: int) -> None:
+        ttk.Label(parent, text=text, style=self.chrome.heading).grid(
+            row=row, column=0, columnspan=3, sticky="w", pady=(18 if row else 0, 9),
+        )
 
     def _style_form(self, parent: tk.Misc) -> None:
+        roles = (
+            (ttk.Label, self.chrome.label),
+            (ttk.Checkbutton, self.chrome.check),
+            (ttk.Combobox, self.chrome.combo),
+            (ttk.Spinbox, self.chrome.spin),
+            (ttk.Entry, self.chrome.entry),
+            (ttk.Button, self.chrome.button),
+        )
         for widget in parent.winfo_children():
             if isinstance(widget, ttk.Frame):
-                widget.configure(style="Settings.TFrame")
+                widget.configure(style=self.chrome.surface)
                 self._style_form(widget)
-            elif isinstance(widget, ttk.Label) and not widget.cget("style"):
-                widget.configure(style="Settings.TLabel")
-            elif isinstance(widget, ttk.Checkbutton):
-                widget.configure(style="Settings.TCheckbutton")
+            elif isinstance(widget, ttk.Widget) and not widget.cget("style"):
+                for widget_type, role in roles:
+                    if isinstance(widget, widget_type):
+                        widget.configure(style=role)
+                        break
+
+    def _build_paths_tab(self, tab: ttk.Frame) -> None:
+        self._section_label(tab, "Saved RF result paths", 0)
+        ttk.Label(
+            tab, text="Match the entire parent-folder/file-stem using a Python regular expression. "
+            "Use / on both Windows and macOS; omit the file extension.",
+            wraplength=590, justify="left",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 12))
+        self.rf_result_layout_pattern_entry = ttk.Entry(
+            tab, textvariable=self.rf_result_layout_pattern_var, width=65,
+        )
+        self.rf_result_layout_pattern_entry.grid(row=2, column=0, columnspan=2, sticky="ew")
+        ttk.Button(
+            tab, text="Restore default rule",
+            command=lambda: self.rf_result_layout_pattern_var.set(DEFAULT_RF_RESULT_LAYOUT_PATTERN),
+        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=12)
+        ttk.Label(
+            tab, text="Matched .rfmap/.json files read rf_2d_ext.npz, rf_1d_ext.npz, "
+            "rf_2d_inh.npz and rf_1d_inh.npz, plus analysis_ext.json / analysis_inh.json "
+            "from the same folder. Other layouts retain source-named results. "
+            "Missing results never fall back to another layout.",
+            wraplength=590, justify="left",
+        ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 16))
+        self._section_label(tab, "Preview", 5)
+        ttk.Label(
+            tab, textvariable=self.rf_result_path_preview_var, wraplength=590, justify="left",
+        ).grid(row=6, column=0, columnspan=2, sticky="w")
+        self.rf_result_layout_pattern_var.trace_add("write", self._preview_result_paths)
+        self._preview_result_paths()
+
+    def _preview_result_paths(self, *_args) -> None:
+        active = self.owner._active_viewer()
+        source = getattr(active.data, "path", None)
+        example = source is None
+        source = Path("regular/regular_261019_1.rfmap") if example else Path(source)
+        try:
+            pattern = validate_rf_result_layout_pattern(self.rf_result_layout_pattern_var.get())
+            names = [rf_result_path(source, dimension=dimension, rf_type=polarity,
+                                    layout_pattern=pattern).name
+                     for polarity in ("excitatory", "inhibitory") for dimension in ("2d", "1d")]
+            label = "Example" if example else "Current document"
+            preview = f"{label}: {source.parent.name}/{source.stem}\n\n" + "\n".join(names)
+        except ValueError as exc:
+            preview = str(exc)
+        self.rf_result_path_preview_var.set(preview)
 
     def _build_general_tab(self, tab: ttk.Frame) -> None:
-        self._section_label(tab, "Views", 0)
-        ttk.Checkbutton(
-            tab,
-            text="HD tuning curve",
-            variable=self.show_tuning_curve_var,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        # A fixed label column keeps related controls aligned across sections.
+        tab.columnconfigure(0, minsize=180)
+        tab.columnconfigure(1, weight=1)
+        tab.columnconfigure(2, weight=0)
+
+        ttk.Label(tab, text="Documents", style=self.chrome.heading).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10),
+        )
+        ttk.Label(tab, text="Open RF maps in").grid(row=1, column=0, sticky="w")
+        # Aqua draws adjacent notebook tabs with the native segmented-control
+        # appearance. The pages themselves are empty and reserve one pixel.
+        style = ttk.Style(self)
+        mode_style = "OpeningMode.TNotebook" if self._aqua else "OpeningMode.RFWorkspace.TNotebook"
+        style.layout(mode_style, [("RFWorkspace.fill", {"sticky": "nswe"})])
+        style.configure(mode_style, background=self.chrome.background, relief="flat", borderwidth=0,
+                        padding=0, tabmargins=0, tabposition="nw", mintabwidth=76)
+        style.configure(mode_style + ".Tab", width=8, anchor="center", padding=(6, 3))
+        mode = self.open_mode_selector = ttk.Notebook(tab, style=mode_style, height=1, takefocus=True)
+        for label in ("Window", "Tab"):
+            mode.add(ttk.Frame(mode, style=self.chrome.surface), text=label)
+        mode.grid(row=1, column=1, sticky="w")
+        mode.select(int(self.open_files_in_tabs_var.get()))
+        mode.bind("<<NotebookTabChanged>>", lambda _event: self.open_files_in_tabs_var.set(mode.index("current")))
+        self.open_files_in_tabs_var.trace_add("write", lambda *_: mode.select(int(self.open_files_in_tabs_var.get())))
+
+        ttk.Label(tab, text="Initial view").grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self.initial_view_menu = ttk.Menubutton(
+            tab, textvariable=self.default_viewer_tab_var, width=12, takefocus=True, style=self.chrome.popup,
+        )
+        views = tk.Menu(self.initial_view_menu, tearoff=False)
+        for label in VIEWER_TABS.values():
+            views.add_radiobutton(label=label, value=label, variable=self.default_viewer_tab_var)
+        self.initial_view_menu.configure(menu=views)
+        self.initial_view_menu.grid(row=2, column=1, sticky="w", pady=(10, 0))
+
+        ttk.Label(tab, text="Visible views").grid(row=3, column=0, sticky="nw", pady=(13, 0))
+        visible = ttk.Frame(tab)
+        visible.grid(row=3, column=1, sticky="w", pady=(10, 0))
+        for index, (key, title) in enumerate(VIEWER_TABS.items()):
+            ttk.Checkbutton(visible, text=title, variable=self.visible_tab_vars[key]).grid(
+                row=index // 2, column=index % 2, sticky="w", padx=(0, 18), pady=2,
+            )
+
+        ttk.Label(tab, text="Companion panels", style=self.chrome.heading).grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(26, 10),
+        )
+        ttk.Checkbutton(tab, text="HD tuning curve", variable=self.show_tuning_curve_var).grid(
+            row=5, column=0, sticky="w", pady=3,
+        )
         self.auto_tuning_check = ttk.Checkbutton(
-            tab,
-            text="Auto-load",
-            variable=self.auto_load_tuning_curve_var,
+            tab, text="Load automatically", variable=self.auto_load_tuning_curve_var,
         )
-        self.auto_tuning_check.grid(row=2, column=0, columnspan=2, sticky="w", padx=(22, 0), pady=(0, 14))
-        ttk.Checkbutton(
-            tab,
-            text="Probe layout",
-            variable=self.show_probe_layout_var,
-        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        self.auto_tuning_check.grid(row=5, column=1, sticky="w", pady=3)
+        ttk.Checkbutton(tab, text="Probe layout", variable=self.show_probe_layout_var).grid(
+            row=6, column=0, sticky="w", pady=3,
+        )
         self.auto_probe_check = ttk.Checkbutton(
-            tab,
-            text="Auto-load",
-            variable=self.auto_load_probe_layout_var,
+            tab, text="Load automatically", variable=self.auto_load_probe_layout_var,
         )
-        self.auto_probe_check.grid(row=4, column=0, columnspan=2, sticky="w", padx=(22, 0))
-        self._section_label(tab, "Visible tabs", 5)
-        for row, (key, label) in enumerate(VIEWER_TABS.items(), start=6):
-            ttk.Checkbutton(
-                tab, text=label, variable=self.visible_tab_vars[key],
-            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 6))
-        self._labeled_combo(
-            tab, 10, "Initial tab", self.default_viewer_tab_var,
-            tuple(VIEWER_TABS.values()),
+        self.auto_probe_check.grid(row=6, column=1, sticky="w", pady=3)
+        self.probe_unit_info_check = ttk.Checkbutton(
+            tab, text="Show unit info on hover", variable=self.show_probe_unit_info_var,
         )
+        self.probe_unit_info_check.grid(row=7, column=1, sticky="w", pady=(1, 3))
+
+        updates = self.updates
+        if updates is not None and updates.package:
+            ttk.Label(tab, text="Software updates", style=self.chrome.heading).grid(
+                row=8, column=0, columnspan=2, sticky="w", pady=(26, 10),
+            )
+            ttk.Checkbutton(tab, text="Auto Update", variable=updates.enabled, command=updates.toggle).grid(
+                row=9, column=0, sticky="w",
+            )
+            ttk.Button(tab, textvariable=updates.check_label, command=lambda: updates.check(manual=True)).grid(
+                row=9, column=1, sticky="w",
+            )
 
     def _labeled_entry(
         self,
@@ -441,6 +577,9 @@ class SettingsWindow(tk.Toplevel):
         ttk.Checkbutton(toggles, text="RGB composite", variable=self.rf_rgb_mode_var).grid(row=0, column=1)
 
         self._section_label(tab, "Saved RF overlay", 16)
+        ttk.Checkbutton(tab, text="Enabled", variable=self.rf_result_overlay_enabled_var).grid(
+            row=18, column=0, sticky="w", pady=5,
+        )
         ttk.Label(tab, text="Show").grid(row=17, column=0, sticky="w", pady=5)
         layers = ttk.Frame(tab)
         layers.grid(row=17, column=1, sticky="w", pady=5)
@@ -620,6 +759,9 @@ class SettingsWindow(tk.Toplevel):
             else ["disabled"]
         )
         self.auto_probe_check.state(
+            ["!disabled"] if self.show_probe_layout_var.get() else ["disabled"]
+        )
+        self.probe_unit_info_check.state(
             ["!disabled"] if self.show_probe_layout_var.get() else ["disabled"]
         )
         self.waveform_channel_mode_combo.state(
@@ -815,13 +957,23 @@ class SettingsWindow(tk.Toplevel):
             raise SettingsValidationError(
                 "Tuning Curve", "Choose Side by side or Stacked arrangement."
             )
+        try:
+            result_layout_pattern = validate_rf_result_layout_pattern(
+                self.rf_result_layout_pattern_var.get()
+            )
+        except ValueError as exc:
+            raise SettingsValidationError("Paths", str(exc)) from exc
         return ViewerSettings(
+            open_files_in_tabs=bool(self.open_files_in_tabs_var.get()),
+            auto_update=self._app_root._rfm_settings.auto_update,
             show_tuning_curve=bool(self.show_tuning_curve_var.get()),
             auto_load_tuning_curve=bool(self.auto_load_tuning_curve_var.get()),
             tuning_curve_session=tuning_curve_session,
             show_waveform=bool(self.show_waveform_var.get()),
             show_probe_layout=bool(self.show_probe_layout_var.get()),
             auto_load_probe_layout=bool(self.auto_load_probe_layout_var.get()),
+            show_probe_unit_info=bool(self.show_probe_unit_info_var.get()),
+            rf_result_layout_pattern=result_layout_pattern,
             rf_sum_start_ms=start_ms,
             rf_sum_end_ms=end_ms,
             rf_subtract=self.rf_window_mode_var.get() == "A − B",
@@ -840,6 +992,7 @@ class SettingsWindow(tk.Toplevel):
             rf_polar_radius=polar_radius,
             rf_polar_layout=layout == "Polar",
             rf_rgb_mode=bool(self.rf_rgb_mode_var.get()),
+            rf_result_overlay_enabled=bool(self.rf_result_overlay_enabled_var.get()),
             rf_result_overlay_layers=overlay_layers,
             rf_result_overlay_width=overlay_width,
             **overlay_colors,
@@ -879,14 +1032,16 @@ class SettingsWindow(tk.Toplevel):
         if close:
             self._close()
 
-    def _save(self) -> None:
+    def _save(self, _event=None) -> str:
         self._commit(close=True)
+        return "break"
 
-    def _close(self) -> None:
+    def _close(self, _event=None) -> str:
         try:
             self.destroy()
         except tk.TclError:
             pass
+        return "break"
 
     def destroy(self) -> None:
         for sequence in self._form_scroll_sequences:

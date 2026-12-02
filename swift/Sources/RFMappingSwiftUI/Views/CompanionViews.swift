@@ -8,7 +8,6 @@ struct ProbeSidebarSection: View {
     @State private var dragCurrent: CGPoint?
     @State private var hoveredUnit: ProbeUnitPosition?
     @State private var hoverLocation: CGPoint?
-    @State private var annotation: ADNAnnotationPresentation?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -32,7 +31,7 @@ struct ProbeSidebarSection: View {
                             geometry: geometry,
                             transform: transform
                         )
-                        if let hoveredUnit, let hoverLocation {
+                        if store.displayDefaults.showProbeUnitInfo, let hoveredUnit, let hoverLocation {
                             drawProbeUnitTooltip(
                                 context: &context,
                                 unit: hoveredUnit,
@@ -73,7 +72,7 @@ struct ProbeSidebarSection: View {
                         switch phase {
                         case .active(let location):
                             hoverLocation = location
-                            hoveredUnit = dragStart == nil ? nearestProbeUnit(
+                            hoveredUnit = store.displayDefaults.showProbeUnitInfo && dragStart == nil ? nearestProbeUnit(
                                 at: location, geometry: geometry, transform: transform, radius: 8
                             ) : nil
                         case .ended:
@@ -86,6 +85,9 @@ struct ProbeSidebarSection: View {
                 .background(.white)
                 .overlay(RoundedRectangle(cornerRadius: 5).stroke(.secondary.opacity(0.45)))
 
+                if let error = store.probeGeometryError {
+                    staleCompanionNotice(geometry.positionsURL, error: error)
+                }
                 Text(probeStatus(geometry))
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -99,35 +101,14 @@ struct ProbeSidebarSection: View {
                 Button("Choose Probe Positions…", action: chooseProbePositions)
                     .controlSize(.small)
             }
-            HStack {
-                Button("Annotate ADN…", action: openADNAnnotation)
-                    .disabled(store.probeGeometry == nil
-                        || store.adnSelectionURL == nil || store.adnProbeName == nil)
-                Spacer()
-                Toggle("Only ADN", isOn: Binding(
-                    get: { store.onlyADN },
-                    set: store.setOnlyADN
-                ))
-                .toggleStyle(.checkbox)
-                .disabled(store.adnSelectionURL == nil || store.adnProbeName == nil)
-            }
-            .controlSize(.small)
-        }
-        .sheet(item: $annotation) { presentation in
-            ADNAnnotationView(
-                geometry: presentation.geometry,
-                savedUnitIDs: presentation.unitIDs,
-                selectionURL: presentation.selectionURL,
-                save: store.saveADNSelection
-            )
         }
         .onChange(of: store.data?.url) { _, _ in
-            annotation = nil
             hoveredUnit = nil
             dragStart = nil
             dragCurrent = nil
         }
         .onChange(of: store.localVisibleUnitIDs) { _, _ in hoveredUnit = nil }
+        .onChange(of: store.displayDefaults.showProbeUnitInfo) { _, _ in hoveredUnit = nil }
     }
 
     private func drawProbe(
@@ -243,21 +224,6 @@ struct ProbeSidebarSection: View {
             + " · drag to filter, click to select\(suffix)"
     }
 
-    private func openADNAnnotation() {
-        guard let selectionURL = store.adnSelectionURL, let probeName = store.adnProbeName else {
-            return
-        }
-        do {
-            let geometry = try store.loadADNGeometry()
-            let unitIDs = try ADNSelection.load(from: selectionURL, probeName: probeName)
-            annotation = ADNAnnotationPresentation(
-                geometry: geometry, unitIDs: unitIDs, selectionURL: selectionURL
-            )
-        } catch {
-            store.errorMessage = error.localizedDescription
-        }
-    }
-
     private func chooseProbePositions() {
         let panel = NSOpenPanel()
         panel.title = "Choose probe positions (.probe or CSV)"
@@ -273,11 +239,26 @@ struct ProbeSidebarSection: View {
     }
 }
 
-private struct ADNAnnotationPresentation: Identifiable {
-    let id = UUID()
-    let geometry: ProbeGeometry
-    let unitIDs: Set<Int>
-    let selectionURL: URL
+func drawProbeUnitTooltip(
+    context: inout GraphicsContext,
+    unit: ProbeUnitPosition,
+    at location: CGPoint,
+    bounds: CGRect
+) {
+    guard let position = unit.position else { return }
+    let label = Text("Unit ID: \(unit.unitID)\nx: \(String(format: "%.1f", position.x)) µm\ny: \(String(format: "%.1f", position.y)) µm")
+        .font(.system(size: 11)).foregroundColor(.black)
+    let resolved = context.resolve(label)
+    let textSize = resolved.measure(in: CGSize(width: 200, height: 100))
+    let size = CGSize(width: textSize.width + 14, height: textSize.height + 10)
+    let origin = CGPoint(
+        x: max(bounds.minX + 3, min(location.x + 12, bounds.maxX - size.width - 3)),
+        y: max(bounds.minY + 3, min(location.y + 12, bounds.maxY - size.height - 3))
+    )
+    let bubble = Path(roundedRect: CGRect(origin: origin, size: size), cornerRadius: 4)
+    context.fill(bubble, with: .color(.white))
+    context.stroke(bubble, with: .color(.gray.opacity(0.75)), lineWidth: 0.8)
+    context.draw(resolved, at: CGPoint(x: origin.x + 7, y: origin.y + 5), anchor: .topLeading)
 }
 
 struct WaveformSidebarSection: View {
@@ -317,6 +298,9 @@ struct WaveformSidebarSection: View {
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) { store.isWaveformZoomed = true }
                     .help("Double-click to enlarge")
+                    if let error = store.waveformReloadError {
+                        staleCompanionNotice(payload.sourceDirectory, error: error)
+                    }
                     Text(waveformSummary(payload))
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -359,6 +343,9 @@ struct WaveformZoomOverlay: View {
                         .keyboardShortcut(.cancelAction)
                 }
                 if let payload = store.waveformPayload {
+                    if let error = store.waveformReloadError {
+                        staleCompanionNotice(payload.sourceDirectory, error: error)
+                    }
                     WaveformHeatmapCanvas(
                         payload: payload,
                         amplitudeLimitMicrovolts: payload.amplitudeLimitMicrovolts,
@@ -527,17 +514,25 @@ struct HDTuningCompanionView: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("HD tuning").font(.headline)
+                    if let id = store.selectedUnitID, let unit = try? store.hdTuning?.unit(byID: id), let hdClass = unit.hdClass {
+                        Text("Class \(hdClass)").font(.caption.weight(.semibold))
+                    }
                     Text("Exact session \(store.tuningSessionIndex)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button { store.tuningExpanded = false } label: { Image(systemName: "sidebar.right") }
+                    .help("Fold HD tuning curve")
                 Button("Choose…", action: chooseHDTuning)
                     .controlSize(.small)
             }
             .padding(10)
             Divider()
             if let curve = store.selectedHDTuningCurve {
+                if let error = store.hdTuningError, let source = store.hdTuning?.sourceURL {
+                    staleCompanionNotice(source, error: error)
+                }
                 GeometryReader { _ in
                     Canvas { context, size in
                         drawHDTuning(context: &context, size: size, curve: curve)
@@ -555,7 +550,7 @@ struct HDTuningCompanionView: View {
                     Label("HD tuning unavailable", systemImage: "chart.xyaxis.line")
                 } description: {
                     Text(store.onlyADN && store.selectedUnitID.map({ !store.adnUnitIDs.contains($0) }) == true
-                        ? "The selected unit is hidden by Only ADN."
+                        ? "The selected unit is hidden by Only \(store.roiName)."
                         : store.hdTuningError ?? "The selected RF unit is absent from the tuning curve.")
                 } actions: {
                     Button("Choose Tuning Curve…", action: chooseHDTuning)
@@ -566,84 +561,51 @@ struct HDTuningCompanionView: View {
         .background(Color(nsColor: .controlBackgroundColor))
     }
 
-    private func drawHDTuning(
-        context: inout GraphicsContext,
-        size: CGSize,
-        curve: ProcessedHDCurve
-    ) {
-        let lineRect = CGRect(x: 42, y: 34, width: max(10, size.width - 64), height: max(10, size.height * 0.42 - 48))
-        let polarCenter = CGPoint(x: size.width / 2, y: size.height * 0.72)
-        let polarRadius = max(10, min(size.width * 0.34, size.height * 0.2))
-        let high = max(curve.ratesHz.max() ?? 0, 1e-12)
-        context.draw(
-            Text("Unit ID \(store.selectedUnitID ?? 0) · max \(String(format: "%.2f", high)) Hz")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.black),
-            at: CGPoint(x: 12, y: 14),
-            anchor: .leading
-        )
-        context.stroke(Path(lineRect), with: .color(.gray), lineWidth: 1)
-        let centered = curve.centeredOnZero()
-        var line = Path()
-        for index in centered.ratesHz.indices {
-            let point = CGPoint(
-                x: lineRect.minX + lineRect.width * CGFloat((centered.anglesDegrees[index] + 180) / 360),
-                y: lineRect.maxY - lineRect.height * CGFloat(centered.ratesHz[index] / high)
-            )
-            if index == 0 {
-                line.move(to: point)
-            } else {
-                line.addLine(to: point)
+    private func drawHDTuning(context: inout GraphicsContext, size: CGSize, curve: ProcessedHDCurve) {
+        let settings = store.displayDefaults
+        let polar = settings.tuningStyle == .polar || (settings.tuningStyle == .auto && store.spatialPlotFormat == .polar)
+        let high = store.tuningScaleHigh(current: curve)
+        context.draw(Text("Unit \(store.selectedUnitID ?? 0) · 0–\(String(format: "%.2f", high)) Hz")
+            .font(.system(size: 10, weight: .semibold)).foregroundStyle(.black),
+            at: CGPoint(x: 12, y: 14), anchor: .leading)
+        if polar {
+            drawPolarCurve(context: &context, size: size, curve: curve, high: high)
+        } else {
+            let rect = CGRect(x: 46, y: 38, width: max(10, size.width - 64), height: max(10, size.height - 84))
+            context.stroke(Path(rect), with: .color(.gray), lineWidth: 1)
+            let centered = curve.centeredOnZero()
+            drawHDSegments(context: &context, curve: centered, circular: false) { angle, rate in
+                CGPoint(x: rect.minX + rect.width * CGFloat((angle + 180) / 360),
+                        y: rect.maxY - rect.height * CGFloat(rate / high))
+            }
+            for (angle, label) in [(-180, "180°"), (-90, "270°"), (0, "0°"), (90, "90°"), (180, "180°")] {
+                context.draw(Text(label).font(.system(size: 9)).foregroundStyle(.black),
+                             at: CGPoint(x: rect.minX + rect.width * CGFloat(angle + 180) / 360, y: rect.maxY + 14))
+            }
+            for fraction in [0.0, 0.5, 1.0] {
+                context.draw(Text(String(format: "%g", high * fraction)).font(.system(size: 9)).foregroundStyle(.black),
+                             at: CGPoint(x: rect.minX - 5, y: rect.maxY - rect.height * fraction), anchor: .trailing)
             }
         }
-        context.stroke(line, with: .color(.blue), lineWidth: 2)
-        for (angle, label) in [(-180, "180°"), (-90, "270°"), (0, "0°"), (90, "90°"), (180, "180°")] {
-            context.draw(
-                Text(label).font(.system(size: 9)).foregroundStyle(.black),
-                at: CGPoint(
-                    x: lineRect.minX + lineRect.width * CGFloat(angle + 180) / 360,
-                    y: lineRect.maxY + 14
-                )
-            )
-        }
+    }
+
+    private func drawPolarCurve(context: inout GraphicsContext, size: CGSize, curve: ProcessedHDCurve, high: Double) {
+        let center = CGPoint(x: size.width / 2, y: size.height / 2 + 8)
+        let radius = max(10, min(size.width - 70, size.height - 90) / 2)
         for fraction in [0.25, 0.5, 0.75, 1.0] {
-            let radius = polarRadius * CGFloat(fraction)
-            context.stroke(
-                Path(ellipseIn: CGRect(
-                    x: polarCenter.x - radius,
-                    y: polarCenter.y - radius,
-                    width: radius * 2,
-                    height: radius * 2
-                )),
-                with: .color(.gray.opacity(0.3)),
-                lineWidth: 1
-            )
+            let r = radius * fraction
+            context.stroke(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)),
+                           with: .color(.gray.opacity(0.4)), lineWidth: 1)
         }
-        var polar = Path()
-        for index in 0...curve.ratesHz.count {
-            let source = index % curve.ratesHz.count
-            let vector = hdScreenVector(angleDegrees: curve.anglesDegrees[source])
-            let radius = polarRadius * CGFloat(curve.ratesHz[source] / high)
-            let point = CGPoint(
-                x: polarCenter.x + radius * CGFloat(vector.x),
-                y: polarCenter.y + radius * CGFloat(vector.y)
-            )
-            if index == 0 {
-                polar.move(to: point)
-            } else {
-                polar.addLine(to: point)
-            }
+        drawHDSegments(context: &context, curve: curve, circular: true) { angle, rate in
+            let vector = hdScreenVector(angleDegrees: angle)
+            let r = radius * CGFloat(rate / high)
+            return CGPoint(x: center.x + r * CGFloat(vector.x), y: center.y + r * CGFloat(vector.y))
         }
-        context.stroke(polar, with: .color(.blue), lineWidth: 2)
         for angle in [0, 90, 180, 270] {
             let vector = hdScreenVector(angleDegrees: Double(angle))
-            context.draw(
-                Text("\(angle)°").font(.system(size: 9)).foregroundStyle(.black),
-                at: CGPoint(
-                    x: polarCenter.x + (polarRadius + 14) * CGFloat(vector.x),
-                    y: polarCenter.y + (polarRadius + 14) * CGFloat(vector.y)
-                )
-            )
+            context.draw(Text("\(angle)°").font(.system(size: 9)).foregroundStyle(.black),
+                         at: CGPoint(x: center.x + (radius + 14) * CGFloat(vector.x), y: center.y + (radius + 14) * CGFloat(vector.y)))
         }
     }
 
@@ -720,4 +682,32 @@ private func normalizedRect(from start: CGPoint, to end: CGPoint) -> CGRect {
 
 private func distance(_ left: CGPoint, _ right: CGPoint) -> CGFloat {
     hypot(left.x - right.x, left.y - right.y)
+}
+
+// Missing directions break the outline; a single sampled direction still has a mark.
+func drawHDSegments(context: inout GraphicsContext, curve: ProcessedHDCurve, circular: Bool,
+                    point: (Double, Double) -> CGPoint) {
+    let count = curve.ratesHz.count
+    guard count > 0 else { return }
+    var path = Path()
+    for index in 0..<count where curve.ratesHz[index].isFinite {
+        let current = point(curve.anglesDegrees[index], curve.ratesHz[index])
+        let previous = (index + count - 1) % count
+        let next = (index + 1) % count
+        let connectsBack = count > 1 && (index > 0 || circular) && curve.ratesHz[previous].isFinite
+        if connectsBack {
+            path.move(to: point(curve.anglesDegrees[previous], curve.ratesHz[previous]))
+            path.addLine(to: current)
+        } else if count == 1 || !(index + 1 < count || circular) || !curve.ratesHz[next].isFinite {
+            context.fill(Path(ellipseIn: CGRect(x: current.x - 2, y: current.y - 2, width: 4, height: 4)), with: .color(.blue))
+        }
+    }
+    context.stroke(path, with: .color(.blue), lineWidth: 2)
+}
+
+
+private func staleCompanionNotice(_ url: URL, error: String) -> some View {
+    Text("Showing previously loaded data from \(url.path). \(error)")
+        .font(.caption).foregroundStyle(.primary).fixedSize(horizontal: false, vertical: true)
+        .accessibilityLabel("Reload warning: \(error). Previous data from \(url.path)")
 }

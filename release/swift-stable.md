@@ -1,10 +1,19 @@
-## Swift 1.10.4: ADN selection
+RF Map Viewer Swift 1.11.2 · macOS 15 or later · Apple Silicon · build 111002.
 
-macOS 15 or later · Apple Silicon · build **110004**
+- The app checks GitHub’s Swift, add-on catalog, and Python runtime tags independently. A newly published stable release can appear as soon as its assets are ready.
+- Checking the catalog keeps the current utility selection. Use **Utilities → Manage Add-ons…** to install or update individual tools.
 
-- Circle neurons in **Annotate ADN…**, with **Undo**, **Clear selection**, and depth zoom.
-- **Save ADN** writes per-probe IDs to `session/data/adn_neuron.npy`, shared with Python.
-- Enable **Only ADN** to filter the viewer and figure exports.
-- Hover over probe units to show **ID**, **x**, and **y** in µm.
+Previous release, Swift 1.11.1 (build 111001).
 
-[Download macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/swift-v1.10.4/RF_Map_Viewer-1.10.4-swift-macos-arm64.zip)
+- Auto Update checks GitHub for new Swift releases, downloads the app in the background and installs on quit. The app menu also provides manual checks and the update prompt can skip a version.
+
+- Install utilities from **Utilities → Add-ons…**. ROI labels persist and selections save to `<name>_unit.npy`. Utilities run in the shared Python viewer runtime. If it is missing, the app shows the download size and asks before installing it.
+
+Previous release, Swift 1.11.0 (build 111000).
+
+- Align RF/HD display and presentation-based Hz with Python 1.11.18.
+- Add current RF result directories, saved baseline statistics and numerical thresholds in Inspector; reject results with mismatched coordinates.
+- Reload RF and companions while preserving viewer controls, and remember overlay visibility independently of checked layers.
+- Move ADN annotation to Utilities and add HD-class colors and selection filters.
+
+CCG and the newer Python Figure Studio/PDF features remain outside this viewer update. Build 111000.

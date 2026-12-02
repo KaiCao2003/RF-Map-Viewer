@@ -1,6 +1,6 @@
 # RF Mapping File Contract
 
-All three stable viewers consume the read-only RF JSON document below.
+All three stable viewers consume the RF JSON document below.
 Python, Swift, and Web stable 1.10.0 additionally accept the version-2 indexed archive.
 The preferred extension is `.rfmap`; `.json` is also accepted because
 `RFmapping_core.m` can write the same current payload under either filename.
@@ -38,6 +38,11 @@ top-level fields are metadata and do not invalidate an otherwise valid
 document. Geometry-specific fields written for vertical bars remain metadata
 in the shared base contract.
 
+The optional `rfmapFileLabels` field stores custom file labels as a JSON array
+of strings. In JSON RF files it is a top-level property. In indexed RF files
+it belongs in the UTF-8 JSON object in the `metadata` array. Readers that accept unknown metadata can ignore this field. An empty array records that custom
+labels were cleared. Automatic probe and shank labels are display metadata.
+
 The Python viewer uses `stimulusPresentationCounts`, a non-negative integer
 matrix with axes `(y, x)`, for firing rate. For a selected half-open lag window,
 Hz is the summed raw spike count divided by the presentation count times the
@@ -65,8 +70,9 @@ a filename fallback. Spike-position CSV uses `positions.probe`, with
 `channels.csv`. Session-relative companion discovery prefers the dedicated
 extensions and HD tuning data is matched by recorded unit ID. RF maps are the
 primary viewer documents; `.tc` and `.probe` are attached to an open RF map so
-their recorded unit IDs have a dataset context. Inputs are never modified by a
-viewer.
+their recorded unit IDs have a dataset context. The Python File Labels editor
+may replace the RF file on Save to update its custom labels. Scientific RF
+values and companion files remain read-only.
 
 ## Indexed `.rfmap` version 2 (stable viewers 1.10.0)
 

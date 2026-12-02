@@ -11,20 +11,6 @@ from gui_test_support import Variable, app_stub, unit_data, viewer_stub
 
 class WindowPairingTests(unittest.TestCase):
 
-    class FakeToggle:
-        def __init__(self) -> None:
-            self.states = []
-
-        def state(self, values) -> None:
-            self.states.append(values)
-
-    class FakeLabel:
-        def __init__(self) -> None:
-            self.text = ""
-
-        def configure(self, **kwargs) -> None:
-            self.text = kwargs["text"]
-
     @staticmethod
     def bind(viewer, *method_names: str) -> None:
         for method_name in method_names:
@@ -34,16 +20,37 @@ class WindowPairingTests(unittest.TestCase):
                 MethodType(getattr(gui.RFMViewer, method_name), viewer),
             )
 
+    class Document(SimpleNamespace):
+        __eq__ = object.__eq__
+        __hash__ = object.__hash__
+
     @classmethod
     def window(cls, units: list[int], *, ready: bool = True):
-        return viewer_stub(
+        window = cls.Document(**vars(viewer_stub(
             _viewer_ready=ready,
-            data=unit_data(unit_pool=list(units)),
-            pair_windows_var=Variable(False),
-            pair_windows_toggle=cls.FakeToggle(),
-            pair_status_label=cls.FakeLabel(),
+            data=unit_data(unit_pool=list(units), x_positions=[0.0], y_positions=[0.0]),
+            pair_windows_button=mock.Mock(),
+            pair_status_label=mock.Mock(),
+            _sync_unit_combo=mock.Mock(),
+            _restore_local_unit_selection=mock.Mock(),
+            _apply_pairing_state=mock.Mock(),
             _pair_last_local_state=None,
-        )
+        )))
+        cls.bind(window, "_ready_viewers", "_sync_group_members", "_reconcile_sync_group",
+                 "_refresh_pairing_controls", "_set_sync_partners", "_leave_sync_group")
+        window._next_union_unit_id = gui.RFMViewer._next_union_unit_id
+        return window
+
+    @staticmethod
+    def attach(*windows, state=None):
+        root = app_stub(_rfm_viewer_windows=list(windows))
+        group = gui.SyncGroup(1, state) if state is not None else None
+        if group:
+            root._rfm_next_sync_group += 1
+        for window in windows:
+            window._app_root = root
+            window._pair_group = group
+        return root
 
     @staticmethod
     def state(**overrides) -> viewer_state_module.ViewerSyncState:
@@ -76,63 +83,30 @@ class WindowPairingTests(unittest.TestCase):
     def test_pairing_status_warns_but_allows_different_unit_lists(self) -> None:
         first = self.window([10, 20])
         loading = self.window([10, 20], ready=False)
-        root = app_stub(
-            _rfm_viewer_windows=[first, loading],
-            _rfm_pairing_enabled=False,
-        )
-        first._app_root = root
-        loading._app_root = root
-        self.bind(first, "_ready_pairing_viewers", "_pairing_eligibility")
-        first._unit_lists_match = gui.RFMViewer._unit_lists_match
+        root = self.attach(first, loading)
+        first._refresh_pairing_controls()
+        first.pair_windows_button.state.assert_called_with(["disabled"])
 
-        gui.RFMViewer._refresh_pairing_controls(first)
-        self.assertEqual(
-            first.pair_status_label.text,
-            "",
-        )
-        self.assertEqual(first.pair_windows_toggle.states[-1], ["disabled"])
-
-        second = self.window([10, 20])
+        second = self.window([20, 10])
         second._app_root = root
         root._rfm_viewer_windows.append(second)
-        gui.RFMViewer._refresh_pairing_controls(first)
-        self.assertEqual(
-            first.pair_status_label.text,
-            "2 windows · matching unit lists",
-        )
-        self.assertEqual(second.pair_windows_toggle.states[-1], ["!disabled"])
+        first._refresh_pairing_controls()
+        first.pair_windows_button.state.assert_called_with(["!disabled"])
+        first.pair_status_label.configure.assert_called_with(text="")
 
-        second.data.unit_pool = [20, 10]
-        gui.RFMViewer._refresh_pairing_controls(first)
-        self.assertIn("Unit lists differ", first.pair_status_label.text)
-        self.assertEqual(first.pair_windows_toggle.states[-1], ["!disabled"])
-
-        second.data.unit_pool = [10, 20]
-        root._rfm_pairing_enabled = True
-        gui.RFMViewer._refresh_pairing_controls(first)
-        self.assertEqual(
-            second.pair_status_label.text,
-            "2 windows synced",
-        )
-
-        second.data.unit_pool = [20, 30]
-        gui.RFMViewer._refresh_pairing_controls(first)
-        self.assertEqual(
-            first.pair_status_label.text,
-            "2 windows · Unit lists differ · Missing units: N/A",
-        )
-        self.assertEqual(first.pair_windows_toggle.states[-1], ["!disabled"])
+        first._capture_pairing_state = mock.Mock(return_value=self.state())
+        first._set_sync_partners([second])
+        second.pair_windows_button.configure.assert_called_with(text="Sync group 1…")
+        self.assertIn("Unit lists differ", first.pair_status_label.configure.call_args.kwargs["text"])
+        second.data.x_positions = [20.0]
+        first._refresh_pairing_controls()
+        self.assertIn("Cell selection uses source indices", second.pair_status_label.configure.call_args.kwargs["text"])
 
     def test_paired_navigation_uses_sorted_union_and_marks_missing_unit(self) -> None:
         main = self.window([1, 3, 5, 7])
         sync_one = self.window([1, 3, 5, 6, 7])
         sync_two = self.window([2, 3, 5, 7])
-        root = app_stub(
-            _rfm_viewer_windows=[main, sync_one, sync_two],
-            _rfm_pairing_enabled=True,
-        )
-        for window in root._rfm_viewer_windows:
-            window._app_root = root
+        self.attach(main, sync_one, sync_two, state=self.state(unit_id=1))
 
         main.data.n_units = len(main.data.unit_pool)
         main.unit_idx = Variable(0)
@@ -143,16 +117,13 @@ class WindowPairingTests(unittest.TestCase):
         main._publish_pairing_state_if_changed = mock.Mock()
         self.bind(
             main,
-            "_ready_pairing_viewers",
-            "_pairing_eligibility",
-            "_pairing_unit_ids",
             "_unit_navigation_ids",
             "_local_unit_index",
             "_selected_unit_id_value",
             "_set_selected_unit_id",
         )
 
-        self.assertEqual(main._pairing_unit_ids(), [1, 2, 3, 5, 6, 7])
+        self.assertEqual(main._unit_navigation_ids(), [1, 2, 3, 5, 6, 7])
         gui.RFMViewer._step_unit(main, 1)
         self.assertEqual(main._selected_unit_id, 2)
         self.assertEqual(main.unit_idx.get(), -1)
@@ -198,35 +169,18 @@ class WindowPairingTests(unittest.TestCase):
         first = self.window([1, 3])
         removed = self.window([2, 3])
         third = self.window([3, 5])
-        root = app_stub(
-            _rfm_viewer_windows=[first, removed, third],
-            _rfm_pairing_enabled=True,
-            _rfm_pairing_state=canonical,
-            _rfm_pairing_broadcasting=False,
-        )
-        for window in root._rfm_viewer_windows:
-            window._app_root = root
-            window._apply_pairing_state = mock.Mock()
-        first._refresh_pairing_controls = mock.Mock()
-        self.bind(
-            first,
-            "_ready_pairing_viewers",
-            "_pairing_eligibility",
-            "_pairing_unit_ids",
-            "_disable_window_pairing",
-        )
-        first._next_union_unit_id = gui.RFMViewer._next_union_unit_id
+        root = self.attach(first, removed, third, state=canonical)
 
         root._rfm_viewer_windows.remove(removed)
         gui.RFMViewer._pair_ready_viewer_set_changed(first)
 
-        self.assertEqual(root._rfm_pairing_state.unit_id, 3)
+        self.assertEqual(first._pair_group.state.unit_id, 3)
         first._apply_pairing_state.assert_called_once_with(
-            root._rfm_pairing_state,
+            first._pair_group.state,
             frozenset({"unit"}),
         )
         third._apply_pairing_state.assert_called_once_with(
-            root._rfm_pairing_state,
+            first._pair_group.state,
             frozenset({"unit"}),
         )
 
@@ -234,28 +188,11 @@ class WindowPairingTests(unittest.TestCase):
         canonical = self.state(unit_id=2, palette="Inferno", rf_end_ms=200.0)
         first = self.window([1, 3])
         reloaded = self.window([3, 5])
-        root = app_stub(
-            _rfm_viewer_windows=[first, reloaded],
-            _rfm_pairing_enabled=True,
-            _rfm_pairing_state=canonical,
-            _rfm_pairing_broadcasting=False,
-        )
-        for window in root._rfm_viewer_windows:
-            window._app_root = root
-            window._apply_pairing_state = mock.Mock()
-        first._refresh_pairing_controls = mock.Mock()
-        self.bind(
-            first,
-            "_ready_pairing_viewers",
-            "_pairing_eligibility",
-            "_pairing_unit_ids",
-            "_disable_window_pairing",
-        )
-        first._next_union_unit_id = gui.RFMViewer._next_union_unit_id
+        self.attach(first, reloaded, state=canonical)
 
         gui.RFMViewer._pair_ready_viewer_set_changed(first, adopt_viewer=reloaded)
 
-        normalized = root._rfm_pairing_state
+        normalized = first._pair_group.state
         self.assertEqual(normalized.unit_id, 3)
         self.assertEqual(normalized.palette, "Inferno")
         self.assertEqual(normalized.rf_end_ms, 200.0)
@@ -290,87 +227,72 @@ class WindowPairingTests(unittest.TestCase):
         state = self.state()
         source = self.window([10, 20])
         target = self.window([10, 20])
-        root = app_stub(
-            _rfm_viewer_windows=[source, target],
-            _rfm_pairing_enabled=False,
-            _rfm_pairing_state=None,
-            _rfm_pairing_broadcasting=False,
-        )
-        source._app_root = target._app_root = root
-        source.pair_windows_var.set(True)
+        outsider = self.window([99])
+        self.attach(source, target, outsider)
         source._capture_pairing_state = mock.Mock(return_value=state)
-        source._refresh_pairing_controls = mock.Mock()
-        target._apply_pairing_state = mock.Mock()
-        self.bind(source, "_ready_pairing_viewers", "_pairing_eligibility")
 
-        gui.RFMViewer._on_pair_windows_toggled(source)
+        source._set_sync_partners([target])
 
-        self.assertTrue(root._rfm_pairing_enabled)
-        self.assertEqual(root._rfm_pairing_state, state)
+        self.assertIs(source._pair_group, target._pair_group)
+        self.assertEqual(source._pair_group.state, state)
         self.assertEqual(source._pair_last_local_state, state)
         target._apply_pairing_state.assert_called_once_with(state)
-        self.assertFalse(root._rfm_pairing_broadcasting)
+        outsider._apply_pairing_state.assert_not_called()
+        self.assertIsNone(outsider._pair_group)
+        self.assertFalse(source._pair_group.broadcasting)
 
-    def test_new_window_adopts_canonical_even_when_unit_is_missing(self) -> None:
+    def test_new_window_stays_unpaired_until_selected(self) -> None:
         canonical = self.state()
         first = self.window([10, 20])
-        newcomer = self.window([10, 20])
-        root = app_stub(
-            _rfm_viewer_windows=[first, newcomer],
-            _rfm_pairing_enabled=True,
-            _rfm_pairing_state=canonical,
-            _rfm_pairing_broadcasting=False,
-        )
-        first._app_root = newcomer._app_root = root
-        newcomer._apply_pairing_state = mock.Mock()
-        first._refresh_pairing_controls = mock.Mock()
-        self.bind(
-            first,
-            "_ready_pairing_viewers",
-            "_pairing_eligibility",
-            "_pairing_unit_ids",
-            "_disable_window_pairing",
-        )
-        first._next_union_unit_id = gui.RFMViewer._next_union_unit_id
+        second = self.window([10, 20])
+        newcomer = self.window([10, 99])
+        root = self.attach(first, second, state=canonical)
+        newcomer._app_root = root
+        root._rfm_viewer_windows.append(newcomer)
+        gui.RFMViewer._pair_ready_viewer_set_changed(newcomer, adopt_viewer=newcomer)
+        newcomer._apply_pairing_state.assert_not_called()
+        self.assertIsNone(newcomer._pair_group)
 
-        gui.RFMViewer._pair_ready_viewer_set_changed(first, adopt_viewer=newcomer)
+        first._set_sync_partners([second, newcomer])
         newcomer._apply_pairing_state.assert_called_once_with(canonical)
-        self.assertTrue(root._rfm_pairing_enabled)
-
-        newcomer._apply_pairing_state.reset_mock()
-        newcomer.data.unit_pool = [10, 99]
-        gui.RFMViewer._pair_ready_viewer_set_changed(first, adopt_viewer=newcomer)
-        newcomer._apply_pairing_state.assert_called_once_with(canonical)
-        self.assertTrue(root._rfm_pairing_enabled)
-        self.assertEqual(root._rfm_pairing_state, canonical)
+        self.assertIs(newcomer._pair_group, first._pair_group)
 
     def test_pairing_survives_three_to_two_closure_but_not_two_to_one(self) -> None:
-        canonical = self.state()
         first, second, third = (self.window([10, 20]) for _ in range(3))
-        root = app_stub(
-            _rfm_viewer_windows=[first, second, third],
-            _rfm_pairing_enabled=True,
-            _rfm_pairing_state=canonical,
-            _rfm_pairing_broadcasting=False,
-        )
-        first._app_root = second._app_root = third._app_root = root
-        first._refresh_pairing_controls = mock.Mock()
-        self.bind(
-            first,
-            "_ready_pairing_viewers",
-            "_pairing_eligibility",
-            "_pairing_unit_ids",
-            "_disable_window_pairing",
-        )
-        first._next_union_unit_id = gui.RFMViewer._next_union_unit_id
-
+        root = self.attach(first, second, third, state=self.state())
         root._rfm_viewer_windows.remove(third)
-        gui.RFMViewer._pair_ready_viewer_set_changed(first)
-        self.assertTrue(root._rfm_pairing_enabled)
-
+        gui.RFMViewer._pair_ready_viewer_set_changed(third)
+        self.assertIsNotNone(first._pair_group)
         root._rfm_viewer_windows.remove(second)
-        gui.RFMViewer._pair_ready_viewer_set_changed(first)
-        self.assertFalse(root._rfm_pairing_enabled)
+        gui.RFMViewer._pair_ready_viewer_set_changed(second)
+        self.assertIsNone(first._pair_group)
+        first._restore_local_unit_selection.assert_called_once()
+
+    def test_regrouping_preserves_other_groups_and_restores_released_members(self):
+        a, b, c, d, e, f = [self.window([10, 20]) for _ in range(6)]
+        self.attach(a, b, c, d, e, f)
+        state_a, state_d = self.state(palette="Inferno"), self.state(palette="Viridis")
+        a._capture_pairing_state = mock.Mock(return_value=state_a)
+        d._capture_pairing_state = mock.Mock(return_value=state_d)
+        a._set_sync_partners([b, c])
+        d._set_sync_partners([e, f])
+
+        changed = replace(state_a, palette="Gray")
+        a._capture_pairing_state.return_value = changed
+        gui.RFMViewer._publish_pairing_state_if_changed(a)
+        b._apply_pairing_state.assert_called_with(changed, frozenset({"palette"}))
+        self.assertEqual(d._pair_group.state, state_d)
+        e._apply_pairing_state.assert_called_once_with(state_d)
+
+        a._set_sync_partners([b, e])
+        e._apply_pairing_state.assert_called_with(changed)
+        self.assertIsNone(c._pair_group)
+        c._restore_local_unit_selection.assert_called_once()
+        self.assertIs(f._pair_group, d._pair_group)
+        self.assertEqual(d._pair_group.state, state_d)
+        d._leave_sync_group()
+        self.assertIsNone(f._pair_group)
+        self.assertIs(a._pair_group, e._pair_group)
 
     def test_clamped_peer_palette_change_does_not_overwrite_canonical_ranges(self) -> None:
         canonical = self.state()
@@ -387,33 +309,26 @@ class WindowPairingTests(unittest.TestCase):
         changed = replace(clamped_baseline, palette="Inferno")
         source = self.window([10, 20])
         target = self.window([10, 20])
-        root = app_stub(
-            _rfm_viewer_windows=[source, target],
-            _rfm_pairing_enabled=True,
-            _rfm_pairing_state=canonical,
-            _rfm_pairing_broadcasting=False,
-        )
-        source._app_root = target._app_root = root
+        self.attach(source, target, state=canonical)
         source._pair_last_local_state = clamped_baseline
         source._capture_pairing_state = mock.Mock(return_value=changed)
         target._apply_pairing_state = mock.Mock()
         target._apply_pairing_scroll_fraction = mock.Mock()
-        self.bind(source, "_ready_pairing_viewers", "_pairing_eligibility")
 
         gui.RFMViewer._publish_pairing_state_if_changed(source)
 
-        self.assertEqual(root._rfm_pairing_state.palette, "Inferno")
+        self.assertEqual(source._pair_group.state.palette, "Inferno")
         self.assertEqual(
-            root._rfm_pairing_state.timeline_selection_start_ms,
+            source._pair_group.state.timeline_selection_start_ms,
             canonical.timeline_selection_start_ms,
         )
         self.assertEqual(
-            root._rfm_pairing_state.timeline_bin_center_ms,
+            source._pair_group.state.timeline_bin_center_ms,
             canonical.timeline_bin_center_ms,
         )
-        self.assertEqual(root._rfm_pairing_state.rf_start_ms, canonical.rf_start_ms)
+        self.assertEqual(source._pair_group.state.rf_start_ms, canonical.rf_start_ms)
         self.assertEqual(
-            root._rfm_pairing_state.selected_cell_y_midpoint,
+            source._pair_group.state.selected_cell_y_midpoint,
             canonical.selected_cell_y_midpoint,
         )
         target._apply_pairing_state.assert_called_once_with(
@@ -427,34 +342,22 @@ class WindowPairingTests(unittest.TestCase):
         changed = replace(baseline, timeline_scroll_fraction=0.7)
         source = self.window([10, 20])
         target = self.window([10, 20])
-        root = app_stub(
-            _rfm_viewer_windows=[source, target],
-            _rfm_pairing_enabled=True,
-            _rfm_pairing_state=baseline,
-            _rfm_pairing_broadcasting=False,
-        )
-        source._app_root = target._app_root = root
+        self.attach(source, target, state=baseline)
         source._pair_last_local_state = baseline
         source._capture_pairing_state = mock.Mock(return_value=changed)
         target._apply_pairing_state = mock.Mock()
         target._apply_pairing_scroll_fraction = mock.Mock()
-        self.bind(source, "_ready_pairing_viewers", "_pairing_eligibility")
 
         gui.RFMViewer._publish_pairing_state_if_changed(source)
 
         target._apply_pairing_scroll_fraction.assert_called_once_with(0.7)
         target._apply_pairing_state.assert_not_called()
-        self.assertEqual(root._rfm_pairing_state.timeline_scroll_fraction, 0.7)
+        self.assertEqual(source._pair_group.state.timeline_scroll_fraction, 0.7)
 
-    def test_root_broadcast_guard_prevents_feedback_loop(self) -> None:
+    def test_group_broadcast_guard_prevents_feedback_loop(self) -> None:
         source = self.window([10, 20])
-        root = app_stub(
-            _rfm_viewer_windows=[source],
-            _rfm_pairing_enabled=True,
-            _rfm_pairing_state=self.state(),
-            _rfm_pairing_broadcasting=True,
-        )
-        source._app_root = root
+        self.attach(source, state=self.state())
+        source._pair_group.broadcasting = True
         source._capture_pairing_state = mock.Mock()
 
         gui.RFMViewer._publish_pairing_state_if_changed(source)

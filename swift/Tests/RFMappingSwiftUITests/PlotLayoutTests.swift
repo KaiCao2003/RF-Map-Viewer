@@ -21,7 +21,7 @@ final class PlotLayoutTests: XCTestCase {
         )
     }
 
-    private func makeData(columns: Int, rows: Int, bins: Int = 3) throws -> RFMappingData {
+    private func makeData(columns: Int, rows: Int, bins: Int = 3, edges: [Double]? = nil) throws -> RFMappingData {
         let unit = (0..<rows).map { yIndex in
             (0..<columns).map { xIndex in
                 (0..<bins).map { binIndex in
@@ -35,7 +35,7 @@ final class PlotLayoutTests: XCTestCase {
             "unitPool": [17],
             "xPositions": (0..<columns).map(Double.init),
             "yPositions": (0..<rows).map(Double.init),
-            "timeBinEdges": (0...bins).map { Double($0) / 10.0 },
+            "timeBinEdges": edges ?? (0...bins).map { Double($0) / 10.0 },
         ], occupancyTimeSec: Array(
             repeating: Array(repeating: 0.1, count: columns),
             count: rows
@@ -44,6 +44,42 @@ final class PlotLayoutTests: XCTestCase {
             data: JSONSerialization.data(withJSONObject: payload),
             url: URL(fileURLWithPath: "/tmp/singleton-y-layout.rfmap")
         )
+    }
+
+    func testCalibratedPolarSectorsKeepSourceOrderAndHeadDirection() throws {
+        let url = URL(fileURLWithPath: "/tmp/regular.rfmap")
+        let native = RFMappingData.spatialAxis([0, 90, 180, 270], metadata: [:], url: url)
+        XCTAssertEqual(native.edges, [-45, 45, 135, 225, 315])
+        let reverse = RFMappingData.spatialAxis([90, 30, -10], metadata: [:], url: url)
+        XCTAssertEqual(reverse.edges, [120, 60, 10, -30])
+        let wrapped = RFMappingData.spatialAxis([270, 0, 90, 180], metadata: [:], url: url)
+        XCTAssertEqual(wrapped.edges, [225, 315, 405, 495, 585])
+        let layout = PolarLayout(center: .zero, scale: 1, azimuthEdges: native.edges,
+            xGroups: (0..<4).map { AxisGroup(start: $0, end: $0) },
+            yGroups: [AxisGroup(start: 0, end: 0)], ringRows: [0], ringSpan: 1)
+        let r = CGFloat(innerBlankRows) + 0.5
+        XCTAssertEqual(polarCell(at: CGPoint(x: 0, y: -r), layout: layout)?.cell.xStart, 0)
+        XCTAssertEqual(polarCell(at: CGPoint(x: r, y: 0), layout: layout)?.cell.xStart, 1)
+        let calibrations: [String: RFMapJSONValue] = ["isRotation": .bool(true), "isFineResolution": .bool(true),
+                                                     "screenDeg": .number(360), "screenWidthPix": .number(960)]
+        let moving = RFMappingData.spatialAxis((0..<960).map(Double.init), metadata: calibrations, url: url)
+        XCTAssertTrue(moving.pixels)
+        XCTAssertEqual(try XCTUnwrap(moving.edges.last) - (try XCTUnwrap(moving.edges.first)), 360, accuracy: 1e-9)
+        XCTAssertEqual((moving.edges[480] + moving.edges[481]) / 2, 0, accuracy: 1e-9)
+    }
+
+    func testTimelineChartCentersAndHitTargetsUsePhysicalTime() throws {
+        let data = try makeData(columns: 1, rows: 1, bins: 2, edges: [-0.01, 0, 0.09])
+        let store = RFMappingStore(initialData: data, loadDefault: false, discoverJSONChoices: false,
+                                   discoverCompanions: false)
+        store.timeResolutionMS = 10
+        let layout = makeTimelineExportLayout(store: store, width: 800, height: 500)
+        XCTAssertEqual(layout.displayBins, 2)
+        XCTAssertEqual(layout.centerX(for: 0), layout.xPosition(ms: -5), accuracy: 1e-8)
+        XCTAssertEqual(layout.centerX(for: 1), layout.xPosition(ms: 45), accuracy: 1e-8)
+        XCTAssertEqual(layout.bin(atX: layout.xPosition(ms: -1)), 0)
+        XCTAssertEqual(layout.bin(atX: layout.xPosition(ms: 0)), 1)
+        XCTAssertEqual(ResponseValueMode.spikeCount.format(1.0 / 3.0), "0.3333")
     }
 
     func testSingletonYGridUsesThirtyBySevenTotalAspectAndRectangularInteraction() throws {

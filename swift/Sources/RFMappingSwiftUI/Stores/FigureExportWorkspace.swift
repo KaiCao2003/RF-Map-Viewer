@@ -13,8 +13,8 @@ final class FigureExportWindowRegistry {
 
     func prepare(from store: RFMappingStore) -> FigureExportRequest? {
         guard let data = store.data, store.isUnitCacheComplete,
-              !store.localVisibleUnitIDs.isEmpty else { return nil }
-        let unitPool = store.localVisibleUnitIDs
+              !store.locallyNavigableUnitIDs.isEmpty else { return nil }
+        let unitPool = store.locallyNavigableUnitIDs
         let currentUnitID = store.selectedUnitID.flatMap {
             unitPool.contains($0) ? $0 : nil
         } ?? unitPool[0]

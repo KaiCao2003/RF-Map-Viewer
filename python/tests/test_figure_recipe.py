@@ -20,6 +20,7 @@ def source():
         x_positions=(-90.0, 0.0, 90.0, 180.0),
         y_positions=(-30.0, 0.0, 30.0),
         unit_pool=(17, 42),
+        supports_value_mode=lambda _mode: True,
         path="/private/recording/RF.json",
     )
 
@@ -102,6 +103,22 @@ def test_sum_and_full_timeline_sentinel_round_trip(source, snapshot, pages):
     assert parse_figure_layout(payload, source, snapshot) == (snapshot, pages, True, "PDF")
 
 
+def test_legacy_layout_restores_detailed_style(source, snapshot, pages):
+    clean = replace(snapshot, include_details=False)
+    payload = make_figure_layout(source, clean, pages, True, "PDF")
+    assert payload.pop("include_details") is False
+    restored, *_ = parse_figure_layout(payload, source, clean)
+    assert restored.include_details is True
+
+
+def test_layout_keeps_current_angular_span_for_native_pixel_coordinates(source, snapshot, pages):
+    previous = replace(snapshot, total_degrees=960.0)
+    payload = make_figure_layout(source, previous, pages, True, "PDF")
+    current = replace(snapshot, x_unit="px", y_unit="°")
+    restored, *_ = parse_figure_layout(payload, source, current)
+    assert restored == current
+
+
 @pytest.mark.parametrize("axis", ["time_bin_edges", "x_positions", "y_positions"])
 def test_same_shape_with_different_physical_axis_is_rejected(source, snapshot, pages, axis):
     payload = make_figure_layout(source, snapshot, pages, True, "PNG")
@@ -150,7 +167,7 @@ def test_invalid_render_settings_fail_without_mutating_current(source, snapshot,
     ("format", "export-manifest"), ("version", True), ("version", 2),
     ("snapshot", {}), ("snapshot", None), ("axes", []),
     ("pages", []), ("pages", [{}]),
-    ("normalize_per_unit", "false"), ("output_format", "JPEG"),
+    ("normalize_per_unit", "false"), ("include_details", "false"), ("output_format", "JPEG"),
 ])
 def test_invalid_layout_metadata_is_rejected(source, snapshot, pages, name, value):
     payload = make_figure_layout(source, snapshot, pages, True, "PDF")

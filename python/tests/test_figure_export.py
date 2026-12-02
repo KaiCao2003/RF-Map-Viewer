@@ -346,9 +346,9 @@ def test_plot_subtitle_is_rendered_as_muted_context_and_reserves_header_space(
         recorded.append((str(text), xy, kwargs.get("fill")))
         return original_text(self, xy, text, *args, **kwargs)
 
-    def recording_map(draw, box, spec, *, rgb):
+    def recording_map(draw, box, spec, *, rgb, include_details):
         plot_boxes.append(box)
-        return original_map(draw, box, spec, rgb=rgb)
+        return original_map(draw, box, spec, rgb=rgb, include_details=include_details)
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", recording_text)
     monkeypatch.setattr(
@@ -401,7 +401,7 @@ def test_long_plot_subtitle_wraps_inside_a_narrow_panel_without_mutating_recipe(
         rendered.append((str(text), xy, kwargs.get("font"), kwargs.get("fill")))
         return original_text(self, xy, text, *args, **kwargs)
 
-    def recording_map(_draw, box, _spec, *, rgb):
+    def recording_map(_draw, box, _spec, *, rgb, include_details):
         assert rgb is False
         plot_boxes.append(box)
 
@@ -515,7 +515,7 @@ def test_scalar_map_draws_physical_axes_units_and_quantitative_colorbar(
     original_axes = figure_export_module._draw_cartesian_axes  # type: ignore[attr-defined]
     original_colorbar = figure_export_module._draw_scalar_colorbar  # type: ignore[attr-defined]
 
-    def recording_axes(draw, box, x_values, y_values, *, x_unit, y_unit):
+    def recording_axes(draw, box, x_values, y_values, *, x_unit, y_unit, **axis_style):
         observed["axes"] = (tuple(x_values), tuple(y_values), x_unit, y_unit)
         return original_axes(
             draw,
@@ -524,11 +524,12 @@ def test_scalar_map_draws_physical_axes_units_and_quantitative_colorbar(
             y_values,
             x_unit=x_unit,
             y_unit=y_unit,
+            **axis_style,
         )
 
-    def recording_colorbar(draw, box, low, high, palette, unit):
+    def recording_colorbar(draw, box, low, high, palette, unit, *, font_size=None):
         observed["colorbar"] = (low, high, palette, unit)
-        return original_colorbar(draw, box, low, high, palette, unit)
+        return original_colorbar(draw, box, low, high, palette, unit, font_size=font_size)
 
     monkeypatch.setattr(figure_export_module, "_draw_cartesian_axes", recording_axes)
     monkeypatch.setattr(

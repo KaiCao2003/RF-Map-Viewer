@@ -752,6 +752,24 @@ final class FigureExportTests: XCTestCase {
         XCTAssertTrue(descriptors[1].plots[0].placeholder?.contains("unit ID 11") == true)
     }
 
+    func testHDExportRespectsUnsmoothedNativeBinsAndMissingDirection() throws {
+        let tuning = try HDTuningData(
+            data: JSONSerialization.data(withJSONObject: strictHDTuningPayload(unitIDs: [22])),
+            sourceURL: URL(fileURLWithPath: "/tmp/tuning_curves.json"))
+        let page = FigurePageTemplate(name: "HD", plots: [.init(kind: .hdLine), .init(kind: .hdPolar)])
+        var config = configuration(unitIDs: [22], pages: [page])
+        config.viewerSnapshot.tuningBins = 180
+        config.viewerSnapshot.tuningSmoothing = false
+        let descriptor = try XCTUnwrap(FigureExportRenderer().descriptors(configuration: config,
+            data: try makeData(), companions: FigureExportCompanions(hdTuning: tuning)).first)
+        for plot in descriptor.plots {
+            let curve = try XCTUnwrap(plot.hdCurve)
+            XCTAssertEqual(curve.ratesHz.count, 180)
+            XCTAssertTrue(curve.ratesHz.last?.isNaN == true)
+            XCTAssertTrue(curve.ratesHz[0].isFinite)
+        }
+    }
+
     func testHDTuningAcceptsNullRateOnlyForEmptyOccupancyBin() throws {
         let payload = strictHDTuningPayload(unitIDs: [22])
         let tuning = try HDTuningData(
@@ -1263,6 +1281,9 @@ final class FigureExportTests: XCTestCase {
         value.format = .png
         value.destinationDirectory = root
         value.baseName = "provenance"
+        value.viewerSnapshot.tuningBins = 60
+        value.viewerSnapshot.tuningSmoothing = false
+        value.viewerSnapshot.tuningSigmaDegrees = 24
         value.outputScale = 1
         value.unitQualityFilter = RFUnitQualityFilterSnapshot(
             enabled: true,
@@ -1307,6 +1328,9 @@ final class FigureExportTests: XCTestCase {
         XCTAssertEqual(display["valueMode"] as? String, ResponseValueMode.spikeCount.rawValue)
         XCTAssertEqual(display["plotRangeMS"] as? [Double], [0, 200])
         XCTAssertEqual(display["smoothRadius"] as? Int, 0)
+        XCTAssertEqual(display["hdDisplayBins"] as? Int, 60)
+        XCTAssertEqual(display["hdSmoothing"] as? Bool, false)
+        XCTAssertEqual(display["hdSmoothSigma"] as? Double, 2)
         let unitFilter = try XCTUnwrap(
             display["unitQualityFilter"] as? [String: Any]
         )
@@ -2091,5 +2115,12 @@ final class FigureExportTests: XCTestCase {
         XCTAssertEqual(workspace.resolvedUnitIDs, [90])
         workspace.selectCustomUnit(at: 2)
         XCTAssertEqual(workspace.resolvedUnitIDs, [90])
+
+        store.setProbeFilteredUnitIDs([11, 90])
+        let probeRequest = try XCTUnwrap(registry.prepare(from: store))
+        defer { registry.release(probeRequest) }
+        let probeSeed = try XCTUnwrap(registry.seed(for: probeRequest))
+        XCTAssertEqual(probeSeed.unitPool, [90])
+        XCTAssertEqual(seed.unitPool, [22, 90])
     }
 }

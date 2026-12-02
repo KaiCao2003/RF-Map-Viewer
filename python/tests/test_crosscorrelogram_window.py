@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from gui_test_support import tk_test_root
-import rfmapping_viewer.crosscorrelogram_window as window_module
+import addons.ccg.window as window_module
 from rfmapping_viewer.tk_support import TK_AVAILABLE, tk
 
 
@@ -73,7 +73,11 @@ class CrossCorrelogramWindowTests(unittest.TestCase):
         for variable, value in zip(window.unit_vars, [368, 302, 101]):
             variable.set(str(value))
         with mock.patch.object(window_module, "compute_crosscorrelograms", return_value=ccg) as compute:
-            window._plot()
+            window.update()
+            window.session_entry.focus_force()
+            window.update()
+            modifier = "Command" if window.tk.call("tk", "windowingsystem") == "aqua" else "Control"
+            window.session_entry.event_generate(f"<{modifier}-Return>")
             self.assertTrue(window.plot_button.instate(["disabled"]))
             self.wait_until(lambda: not window._busy)
 
@@ -106,6 +110,15 @@ class CrossCorrelogramWindowTests(unittest.TestCase):
         self.assertFalse(window.plot_button.instate(["disabled"]))
         self.assertIsNone(window._poll_after)
         window._close()
+
+    def test_close_while_error_dialog_is_open(self) -> None:
+        def close_parent(_title, _text, *, parent):
+            parent.destroy()
+
+        with (mock.patch.object(window_module, "available_unit_ids", side_effect=FileNotFoundError("missing spikes")),
+              mock.patch.object(window_module.messagebox, "showerror", side_effect=close_parent)):
+            window = window_module.CrossCorrelogramWindow(self.root, self.session_dir)
+            self.wait_until(lambda: not window.winfo_exists())
 
     def test_closing_during_load_leaves_worker_without_tk_callbacks(self) -> None:
         for close_method in ("_close", "destroy"):

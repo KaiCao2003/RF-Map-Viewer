@@ -35,6 +35,7 @@ class ComponentVersionTests(unittest.TestCase):
         swift["marketing_version"] = previous_version
         swift["feature_generation_offset"] = -1
         swift["artifact"] = f"RF_Map_Viewer-{previous_version}-swift-macos-arm64.zip"
+        swift["checksum"] = f"SHA256SUMS-swift-{previous_version}.txt"
         swift["tag"] = f"swift-v{previous_version}"
         verify_manifest(candidate)
 
@@ -50,6 +51,29 @@ class ComponentVersionTests(unittest.TestCase):
                 candidate["components"]["python_stable"][field] = "wrong-name"
                 with self.assertRaisesRegex(ValueError, label):
                     verify_manifest(candidate)
+
+    def test_windows_build_change_requires_distinct_artifact_names(self) -> None:
+        candidate = copy.deepcopy(MANIFEST)
+        stable = candidate["components"]["python_stable"]
+        previous_build = stable["windows_build"]
+        stable["windows_build"] = str(int(previous_build) + 1)
+        with self.assertRaisesRegex(ValueError, "Windows portable artifact"):
+            verify_manifest(candidate)
+        for field in (
+            "windows_portable_artifact", "windows_installer_artifact", "windows_checksum"
+        ):
+            stable[field] = stable[field].replace(
+                f"build{previous_build}", f"build{stable['windows_build']}"
+            )
+        verify_manifest(candidate)
+
+    def test_windows_download_links_identify_the_numbered_build(self) -> None:
+        stable = MANIFEST["components"]["python_stable"]
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        base = f"releases/download/python-v{stable['windows_release_version']}"
+        for field in ("windows_installer_artifact", "windows_portable_artifact"):
+            with self.subTest(field=field):
+                self.assertIn(f"{base}/{stable[field]})", readme)
 
     def test_github_outputs_include_python_stable_windows_assets(self) -> None:
         verifier = ROOT / "release/verify_versions.py"

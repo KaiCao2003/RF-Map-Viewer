@@ -39,6 +39,7 @@ jobs:
       swift_release: ${{ steps.versions.outputs.swift_release }}
       swift_tag: ${{ steps.versions.outputs.swift_tag }}
       swift_artifact: ${{ steps.versions.outputs.swift_artifact }}
+      swift_checksum: ${{ steps.versions.outputs.swift_checksum }}
       web_release: ${{ steps.versions.outputs.web_release }}
       web_tag: ${{ steps.versions.outputs.web_tag }}
       web_artifact: ${{ steps.versions.outputs.web_artifact }}
@@ -55,6 +56,11 @@ jobs:
             args+=(--tag "$GITHUB_REF_NAME")
           fi
           python3 release/verify_versions.py "${args[@]}"
+      - name: Check the selected Windows candidate
+        if: github.event_name == 'workflow_dispatch' && inputs.component == 'python-stable-windows' && steps.versions.outputs.python_stable_build_windows != 'true'
+        run: |
+          echo "::error::The Windows release is pinned to an older version. Select the matching release revision to build its candidate."
+          exit 1
 
   build-python-stable:
     name: Build Python stable (macOS arm64)
@@ -63,6 +69,13 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: release/updater/go.sum
+      - name: Test desktop updater
+        working-directory: release/updater
+        run: go test ./...
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -80,6 +93,27 @@ jobs:
       - name: Build stable Python macOS archive
         working-directory: python
         run: RF_MAPPING_PYTHON_BIN="$(command -v python)" script/build_python_stable_macos_app.sh
+      - name: Upload waveform repaint evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: python-waveform-repaint
+          path: python/.test-artifacts/waveform-zoom/
+          if-no-files-found: ignore
+      - name: Upload ADN close navigation evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: python-adn-close-navigation
+          path: python/.test-artifacts/adn-close/
+          if-no-files-found: ignore
+      - name: Upload native fullscreen evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: python-native-fullscreen
+          path: python/.test-artifacts/fullscreen/
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v6
         with:
           name: python-stable-${{ needs.validate-versions.outputs.python_stable_release }}
@@ -96,6 +130,13 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: release/updater/go.sum
+      - name: Test desktop updater
+        working-directory: release/updater
+        run: go test ./...
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
@@ -130,27 +171,53 @@ jobs:
 
   build-swift:
     name: Build Swift stable
-    if: (github.event_name == 'workflow_dispatch' && inputs.component == 'swift') || github.ref_name == needs.validate-versions.outputs.swift_tag
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.component == 'swift') || github.ref_name == needs.validate-versions.outputs.swift_tag
     needs: validate-versions
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: release/updater/go.sum
       - name: Test Swift viewer
+        timeout-minutes: 10
         working-directory: swift
-        run: swift test -c release
+        env:
+          RFMAPPING_NATIVE_RENDER_DIR: ${{ runner.temp }}/swift-native-rendering
+          RFMAPPING_SWIFT_TEST_EVIDENCE_DIR: ${{ runner.temp }}/swift-test-evidence
+        run: script/test_swift_candidate.sh
+      - name: Upload Swift test logs and process samples
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: swift-test-evidence
+          path: ${{ runner.temp }}/swift-test-evidence/
+          if-no-files-found: error
+      - name: Upload Swift native rendering evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: swift-native-rendering
+          path: ${{ runner.temp }}/swift-native-rendering/
+          if-no-files-found: ignore
       - name: Build Swift macOS archive
+        if: github.event_name != 'pull_request'
         working-directory: swift
         run: script/build_macos_app.sh
       - uses: actions/upload-artifact@v6
+        if: github.event_name != 'pull_request'
         with:
           name: swift-${{ needs.validate-versions.outputs.swift_release }}
-          path: swift/dist/${{ needs.validate-versions.outputs.swift_artifact }}
+          path: |
+            swift/dist/${{ needs.validate-versions.outputs.swift_artifact }}
+            swift/dist/${{ needs.validate-versions.outputs.swift_checksum }}
           if-no-files-found: error
           compression-level: 0
 
   build-web:
     name: Build Web stable
-    if: (github.event_name == 'workflow_dispatch' && inputs.component == 'web') || github.ref_name == needs.validate-versions.outputs.web_tag
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.component == 'web') || github.ref_name == needs.validate-versions.outputs.web_tag
     needs: validate-versions
     runs-on: ubuntu-24.04
     steps:
@@ -176,10 +243,15 @@ jobs:
           npm ci --no-audit --no-fund
           npm test
           npm run build
+          npx playwright-core install --with-deps --only-shell chromium
+          npm run test:keyboard
+          npm run test:utilities
       - name: Build Web release archive
+        if: github.event_name != 'pull_request'
         working-directory: web
         run: deploy/build_release_archive.sh
       - uses: actions/upload-artifact@v6
+        if: github.event_name != 'pull_request'
         with:
           name: web-${{ needs.validate-versions.outputs.web_release }}
           path: |
@@ -258,7 +330,7 @@ jobs:
             gh release create "$GITHUB_REF_NAME" \
               release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
-              --verify-tag \
+              --verify-tag --latest=false \
               --notes-file release/swift-stable.md \
               --title "RF Map Viewer Swift ${{ needs.validate-versions.outputs.swift_release }}"
           fi

@@ -69,7 +69,7 @@ struct TimelineMiniLayout {
     let xGroups: [AxisGroup]
     let yGroups: [AxisGroup]
     let spatialFormat: SpatialPlotFormat
-    let totalDegrees: Double
+    let azimuthEdges: [Double]
     let polarRingRows: [Int]
 
     var polarLayout: PolarLayout? {
@@ -81,7 +81,7 @@ struct TimelineMiniLayout {
         return PolarLayout(
             center: CGPoint(x: x0 + gridWidth / 2.0, y: y0 + gridHeight / 2.0),
             scale: scale,
-            totalDegrees: totalDegrees,
+            azimuthEdges: azimuthEdges,
             xGroups: xGroups,
             yGroups: yGroups,
             ringRows: polarRingRows,
@@ -129,6 +129,23 @@ struct TimelineLayout {
     let labelHeight: CGFloat
     let miniColumns: Int
     let miniRowStep: CGFloat
+    func xPosition(ms: Double) -> CGFloat {
+        let span = renderState.axisEndMS - renderState.axisStartMS
+        guard span > 0 else { return chartRect.midX }
+        return chartRect.minX + chartRect.width * CGFloat((ms - renderState.axisStartMS) / span)
+    }
+
+    func centerX(for bin: Int) -> CGFloat {
+        let edges = renderState.timeGroupEndBoundsMS
+        let start = bin == 0 ? renderState.axisStartMS : edges[bin - 1]
+        return xPosition(ms: (start + edges[bin]) / 2)
+    }
+
+    func bin(atX x: CGFloat) -> Int? {
+        guard x >= chartRect.minX, x <= chartRect.maxX else { return nil }
+        return renderState.timeGroupEndBoundsMS.firstIndex { x < xPosition(ms: $0) } ?? displayBins - 1
+    }
+
     fileprivate let renderState: TimelineRenderState
     fileprivate let renderKey: TimelineBaseRenderKey
 }
@@ -141,7 +158,6 @@ private struct TimelineRenderState {
     let selectedBoundsEndMS: Double
     let axisStartMS: Double
     let axisEndMS: Double
-    let baseBinMS: Double
     let timeResolutionMS: Double
     let hasTimeSelection: Bool
     let selectedDisplayRange: AxisGroup?
@@ -355,7 +371,7 @@ private func makeTimelineLayout(
         miniTop: miniTop,
         fittingAllFrames: fittingAllFrames
     )
-    let totalDegrees = store.data?.inferTotalDeg() ?? 360.0
+    let azimuthEdges = store.data?.azimuthEdges ?? []
     let polarRingRows = store.polarRadiusMode == .matlabRowOneInner
         ? Array(yGroups.indices).sorted { yGroups[$0].start < yGroups[$1].start }
         : Array(yGroups.indices.reversed())
@@ -378,7 +394,7 @@ private func makeTimelineLayout(
                 xGroups: xGroups,
                 yGroups: yGroups,
                 spatialFormat: store.spatialPlotFormat,
-                totalDegrees: totalDegrees,
+                azimuthEdges: azimuthEdges,
                 polarRingRows: polarRingRows
             )
         )
@@ -400,7 +416,6 @@ private func makeTimelineLayout(
         selectedBoundsEndMS: selectedBounds.1,
         axisStartMS: axisRange.0,
         axisEndMS: axisRange.1,
-        baseBinMS: store.baseBinMS(),
         timeResolutionMS: store.timeResolutionMS,
         hasTimeSelection: hasTimeSelection,
         selectedDisplayRange: selectedDisplayRange,
@@ -673,7 +688,7 @@ private func drawTimelineChart(
     let renderState = layout.renderState
     let rect = layout.chartRect
     let axisRange = (renderState.axisStartMS, renderState.axisEndMS)
-    let axisSpan = max(axisRange.1 - axisRange.0, renderState.baseBinMS)
+    let axisSpan = max(axisRange.1 - axisRange.0, .leastNonzeroMagnitude)
 
     if axisRange.0 < 0 {
         let negativeEnd = min(0.0, axisRange.1)
@@ -704,6 +719,7 @@ private func drawTimelineChart(
     drawTimelinePath(
         context: &context,
         values: layout.timeTotals,
+        layout: layout,
         high: layout.maxTotal,
         rect: rect,
         color: .blue,
@@ -713,6 +729,7 @@ private func drawTimelineChart(
         drawTimelinePath(
             context: &context,
             values: selectedValues,
+            layout: layout,
             high: layout.selectedMax,
             rect: rect,
             color: .red,
@@ -758,10 +775,10 @@ private func drawTimelineChart(
         boundaries.append(layout.displayBins)
     }
     for boundary in boundaries {
-        let x = rect.minX + rect.width * CGFloat(boundary) / CGFloat(layout.displayBins)
         let timeMS = boundary == 0
             ? axisRange.0
             : renderState.timeGroupEndBoundsMS[min(boundary - 1, renderState.timeGroupEndBoundsMS.count - 1)]
+        let x = layout.xPosition(ms: timeMS)
         var tick = Path()
         tick.move(to: CGPoint(x: x, y: rect.maxY))
         tick.addLine(to: CGPoint(x: x, y: rect.maxY + 4))
@@ -791,7 +808,7 @@ private func drawTimelineLegend(
     context.stroke(blueLine, with: .color(.blue), lineWidth: 2)
     let totalLabel = layout.renderState.valueMode == .spikeCount
         ? "All positions (sum)"
-        : "All positions (pooled count / occupancy)"
+        : "All positions (pooled rate)"
     context.draw(
         Text(totalLabel).font(.system(size: 8)).foregroundStyle(.blue),
         at: CGPoint(x: layout.chartRect.minX + 21, y: y),
@@ -815,6 +832,7 @@ private func drawTimelineLegend(
 private func drawTimelinePath(
     context: inout GraphicsContext,
     values: [Double],
+    layout: TimelineLayout,
     high: Double,
     rect: CGRect,
     color: Color,
@@ -824,31 +842,18 @@ private func drawTimelinePath(
     guard !values.isEmpty else { return }
     let points = values.enumerated().map { index, value in
         CGPoint(
-            x: rect.minX + rect.width * (CGFloat(index) + 0.5) / CGFloat(values.count),
+            x: layout.centerX(for: index),
             y: rect.maxY - rect.height * CGFloat(max(0.0, value) / max(high, 1e-12))
         )
     }
+    if points.count == 1 {
+        let point = points[0]
+        context.fill(Path(ellipseIn: CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5)), with: .color(color))
+        return
+    }
     var path = Path()
     path.move(to: points[0])
-    if points.count == 2 {
-        path.addLine(to: points[1])
-    } else if points.count > 2 {
-        for index in 0..<(points.count - 1) {
-            let p0 = points[max(0, index - 1)]
-            let p1 = points[index]
-            let p2 = points[index + 1]
-            let p3 = points[min(points.count - 1, index + 2)]
-            let control1 = CGPoint(
-                x: p1.x + (p2.x - p0.x) / 6,
-                y: p1.y + (p2.y - p0.y) / 6
-            )
-            let control2 = CGPoint(
-                x: p2.x - (p3.x - p1.x) / 6,
-                y: p2.y - (p3.y - p1.y) / 6
-            )
-            path.addCurve(to: p2, control1: control1, control2: control2)
-        }
-    }
+    for point in points.dropFirst() { path.addLine(to: point) }
     context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: lineWidth, dash: dash))
 }
 
@@ -887,11 +892,8 @@ private func drawTimelineMiniMapCells(
         guard layout.miniMatrices.indices.contains(mini.bin) else { continue }
         let matrix = layout.miniMatrices[mini.bin]
         if let polar = mini.polarLayout {
-            let thetaEdges = (0...polar.xGroups.count).map {
-                Double.pi / 180.0
-                    * (90.0 + polar.totalDegrees / 2.0
-                        - polar.totalDegrees * Double($0) / Double(polar.xGroups.count))
-            }
+            let thetaEdges = polar.thetaEdges
+            guard !thetaEdges.isEmpty else { continue }
             for (ringIndex, displayY) in polar.ringRows.enumerated() {
                 let rInner = CGFloat(innerBlankRows)
                     + CGFloat(ringIndex) * polar.ringSpan
@@ -1127,9 +1129,7 @@ private struct TimelineScrollOffsetTracker: NSViewRepresentable {
 
 private func timelineHit(at point: CGPoint, layout: TimelineLayout) -> TimelineHit? {
     let chart = layout.chartRect
-    if chart.contains(point) {
-        let binWidth = chart.width / CGFloat(layout.displayBins)
-        let bin = max(0, min(layout.displayBins - 1, Int((point.x - chart.minX) / binWidth)))
+    if chart.contains(point), let bin = layout.bin(atX: point.x) {
         return .bin(bin)
     }
 

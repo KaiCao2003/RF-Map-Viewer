@@ -39,7 +39,8 @@ from typing import Any, BinaryIO, TypeAlias
 
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFont
 
-from rfmapping_viewer.figure_layout import frame_pixel_box, validate_frames
+from rfmapping_viewer.spatial_geometry import centered_edges, edges_from_centers
+from rfmapping_viewer.figure_layout import frame_pixel_box, page_grid_box, validate_frames
 
 try:  # POSIX advisory locks used by the descriptor-pinned publication backend.
     import fcntl
@@ -53,6 +54,7 @@ except ModuleNotFoundError:  # pragma: no cover - unavailable on POSIX.
 
 
 DEFAULT_PAGE_SIZE = (1600, 1200)
+FIGURE_CANVAS_OFFSET = "rfmapping_canvas_offset"
 SVG_RENDERING_CONTRACT = (
     "SVG files contain the renderer's lossless PNG as an embedded data URI; "
     "plot primitives are not editable vector paths."
@@ -244,8 +246,11 @@ class ExportPage:
 
     name: str
     plots: Sequence[PlotSpec]
+    include_details: bool = True
 
     def __post_init__(self) -> None:
+        if not isinstance(self.include_details, bool):
+            raise FigureExportValidationError("include_details must be a boolean")
         if not isinstance(self.name, str) or not self.name.strip():
             raise FigureExportValidationError("page name must not be empty")
         normalized = tuple(self.plots)
@@ -266,6 +271,10 @@ class ExportPage:
                 raise FigureExportValidationError(str(exc)) from exc
         object.__setattr__(self, "name", self.name.strip())
         object.__setattr__(self, "plots", normalized)
+
+    @property
+    def trim_outer_margins(self) -> bool:
+        return not self.include_details and len(self.plots) == 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,6 +382,8 @@ def _font(size: int, *, bold: bool = False) -> ImageFont.ImageFont:
     candidates = (
         "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf",
         "Arial Bold.ttf" if bold else "Arial.ttf",
+        # Pillow matches font-directory basenames case-sensitively on Windows.
+        "arialbd.ttf" if bold else "arial.ttf",
     )
     for candidate in candidates:
         try:
@@ -630,6 +641,7 @@ def _non_overlapping_tick_indices(
     *,
     maximum: int = 6,
     padding: float = 8.0,
+    required_index: int | None = None,
 ) -> tuple[int, ...]:
     """Keep evenly distributed endpoint ticks without colliding labels."""
 
@@ -640,6 +652,8 @@ def _non_overlapping_tick_indices(
         return tuple(range(count))
     for candidate_count in range(min(maximum, count), 1, -1):
         indices = _tick_indices(count, maximum=candidate_count)
+        if required_index is not None and required_index not in indices:
+            continue
         previous_right = -math.inf
         fits = True
         for index in indices:
@@ -651,7 +665,7 @@ def _non_overlapping_tick_indices(
             previous_right = right
         if fits:
             return indices
-    return (min(range(count), key=lambda index: abs(index - (count - 1) / 2.0)),)
+    return (required_index if required_index is not None else (count - 1) // 2,)
 
 
 def _axis_values(spec: PlotSpec, axis: str, count: int) -> list[float]:
@@ -676,6 +690,15 @@ def _axis_values(spec: PlotSpec, axis: str, count: int) -> list[float]:
     return values
 
 
+def _colorbar_width(
+    draw: ImageDraw.ImageDraw, low: float, high: float, unit: str, *, font_size: int = 17
+) -> int:
+    """Width of a 12-pixel bar, its gap, and the widest endpoint label."""
+    font = _font(font_size)
+    widths = [draw.textlength(f"{value:.4g} {unit}".rstrip(), font=font) for value in (low, high)]
+    return 16 + math.ceil(max(widths))
+
+
 def _draw_scalar_colorbar(
     draw: ImageDraw.ImageDraw,
     box: tuple[int, int, int, int],
@@ -683,6 +706,8 @@ def _draw_scalar_colorbar(
     high: float,
     palette: str,
     unit: str,
+    *,
+    font_size: int | None = None,
 ) -> None:
     left, top, right, bottom = box
     steps = max(24, bottom - top)
@@ -693,10 +718,53 @@ def _draw_scalar_colorbar(
         y1 = round(top + (bottom - top) * (index + 1) / steps)
         draw.rectangle((left, y0, right, y1), fill=_palette(value, low, high, palette))
     draw.rectangle(box, outline="#475467", width=1)
-    font = _font(max(11, min(17, round((bottom - top) * 0.055))))
+    font = _font(font_size or max(11, min(17, round((bottom - top) * 0.055))))
     suffix = f" {unit}" if unit else ""
     draw.text((right + 4, top), f"{high:.4g}{suffix}", fill="#475467", font=font, anchor="la")
     draw.text((right + 4, bottom), f"{low:.4g}{suffix}", fill="#475467", font=font, anchor="ld")
+
+
+def _presentation_axis_size(grid_width: float) -> int:
+    return max(13, min(26, round(grid_width * 0.022)))
+
+
+def _spatial_ticks(
+    values: Sequence[float], start: float, end: float, *, unit: str,
+    presentation: bool, vertical: bool = False,
+) -> list[tuple[float, float]]:
+    """Place physical ticks at their positions in the equal-width image bins."""
+    count = len(values)
+    maximum = (3 if vertical else 7) if presentation else 6
+    step = values[1] - values[0] if count > 1 else 0.0
+    regular = presentation and unit and count >= 4 and step and all(
+        math.isclose(b - a, step, rel_tol=1e-6, abs_tol=abs(step) * 1e-6)
+        for a, b in zip(values, values[1:])
+    )
+    if not regular:
+        return [
+            (start + (index + 0.5) * (end - start) / count, values[index])
+            for index in _tick_indices(count, maximum=maximum)
+        ]
+
+    first_edge, last_edge = values[0] - step / 2, values[-1] + step / 2
+    low, high = sorted((first_edge, last_edge))
+    if vertical and min(values) < 0 < max(values):
+        # For a short vertical axis, show the sampled extremes and level zero.
+        ticks = [min(values), 0.0, max(values)]
+    else:
+        target = (high - low) / (maximum - 1)
+        magnitude = 10.0 ** math.floor(math.log10(target))
+        steps = [magnitude * multiplier for multiplier in (1, 2, 2.5, 5, 10)]
+        if unit in ("°", "deg"):
+            steps.extend((15, 30, 45, 60, 90, 120, 180))
+        spacing = min(value for value in steps if value >= target * (1 - 1e-9))
+        first = math.ceil(low / spacing - 1e-9)
+        last = math.floor(high / spacing + 1e-9)
+        ticks = [multiple * spacing for multiple in range(first, last + 1)]
+    return sorted(
+        (start + (value - first_edge) / (last_edge - first_edge) * (end - start), value)
+        for value in ticks
+    )
 
 
 def _draw_cartesian_axes(
@@ -705,23 +773,45 @@ def _draw_cartesian_axes(
     x_values: Sequence[float],
     y_values: Sequence[float],
     *,
-    x_unit: str,
-    y_unit: str,
+    x_unit: str = "",
+    y_unit: str = "",
+    x_label: str = "x",
+    y_label: str = "y",
+    presentation: bool = False,
 ) -> None:
     left, top, right, bottom = grid_box
-    font = _font(max(11, min(17, round(min(right - left, bottom - top) * 0.045))))
+    size = (
+        _presentation_axis_size(right - left) if presentation
+        else max(11, min(17, round(min(right - left, bottom - top) * 0.045)))
+    )
+    font = _font(size)
     color = "#475467"
-    for index in _tick_indices(len(x_values)):
-        x = left + (index + 0.5) * (right - left) / len(x_values)
+    x_ticks = _spatial_ticks(
+        x_values, left, right, unit=x_unit, presentation=presentation,
+    )
+    x_widths = [draw.textlength(f"{value:.4g}", font=font) for _, value in x_ticks]
+    x_zero = next((i for i, (_, value) in enumerate(x_ticks) if value == 0), None)
+    for index in _non_overlapping_tick_indices(
+        [x for x, _ in x_ticks], x_widths, maximum=len(x_ticks),
+        required_index=x_zero if presentation else None,
+    ):
+        x, value = x_ticks[index]
         draw.line((x, bottom, x, bottom + 4), fill=color, width=1)
-        draw.text((x, bottom + 6), f"{x_values[index]:.4g}", fill=color, font=font, anchor="ma")
-    for index in _tick_indices(len(y_values)):
-        y = top + (index + 0.5) * (bottom - top) / len(y_values)
+        draw.text((x, bottom + 6), f"{value:.4g}", fill=color, font=font, anchor="ma")
+    y_ticks = _spatial_ticks(
+        y_values, top, bottom, unit=y_unit, presentation=presentation, vertical=True,
+    )
+    y_zero = next((i for i, (_, value) in enumerate(y_ticks) if value == 0), None)
+    for index in _non_overlapping_tick_indices(
+        [y for y, _ in y_ticks], [size] * len(y_ticks), maximum=len(y_ticks), padding=3,
+        required_index=y_zero if presentation else None,
+    ):
+        y, value = y_ticks[index]
         draw.line((left - 4, y, left, y), fill=color, width=1)
-        draw.text((left - 6, y), f"{y_values[index]:.4g}", fill=color, font=font, anchor="rm")
-    x_label = "x" + (f" ({x_unit})" if x_unit else "")
-    y_label = "y" + (f" ({y_unit})" if y_unit else "")
-    draw.text(((left + right) / 2.0, bottom + 22), x_label, fill=color, font=font, anchor="ma")
+        draw.text((left - 6, y), f"{value:.4g}", fill=color, font=font, anchor="rm")
+    x_label += f" ({x_unit})" if x_unit else ""
+    y_label += f" ({y_unit})" if y_unit else ""
+    draw.text(((left + right) / 2.0, bottom + max(22, size + 9)), x_label, fill=color, font=font, anchor="ma")
     draw.text((left, top - 3), y_label, fill=color, font=font, anchor="ld")
 
 
@@ -782,6 +872,7 @@ def _draw_cartesian_map(
     spec: PlotSpec,
     *,
     rgb: bool,
+    include_details: bool = True,
 ) -> None:
     matrix = _matrix_payload(spec.data)
     rows, columns = len(matrix), len(matrix[0])
@@ -824,11 +915,30 @@ def _draw_cartesian_map(
         ]
     axis_left = max(42, round((right - left) * 0.11)) if show_axes else 0
     axis_bottom = max(34, round((bottom - top) * 0.13)) if show_axes else 0
-    colorbar_space = max(72, round((right - left) * 0.18)) if show_colorbar else 0
+    value_unit = str(spec.options.get("value_unit", ""))
+    bar_font_size = 17 if include_details else _presentation_axis_size(right - left - axis_left)
+    bar_width = (
+        _colorbar_width(draw, low, high, value_unit, font_size=bar_font_size)
+        if show_colorbar else 0
+    )
+    colorbar_space = max(bar_width + 16, round((right - left) * 0.18)) if show_colorbar else 0
+    axis_right = 0
+    if show_axes:
+        x_values = _axis_values(spec, "x", columns)
+        y_values = _axis_values(spec, "y", rows)
+        if not include_details:
+            font = _font(bar_font_size)
+            y_width = max(draw.textlength(f"{value:.4g}", font=font) for value in y_values)
+            axis_left = max(axis_left, math.ceil(y_width) + 8)
+            axis_bottom = max(axis_bottom, 2 * bar_font_size + 12)
+            if not show_colorbar:
+                x_width = max(draw.textlength(f"{value:.4g}", font=font) for value in x_values)
+                axis_right = math.ceil(x_width / 2) + 2
+    axis_top = 32 if show_axes and not include_details else 8
     available = (
         left + axis_left,
-        top + (8 if show_axes or show_colorbar else 0),
-        right - colorbar_space,
+        top + (axis_top if show_axes or show_colorbar else 0),
+        right - colorbar_space - axis_right,
         bottom - axis_bottom,
     )
     if available[2] - available[0] < columns or available[3] - available[1] < rows:
@@ -886,13 +996,16 @@ def _draw_cartesian_map(
         _draw_cartesian_axes(
             draw,
             grid_box,
-            _axis_values(spec, "x", columns),
-            _axis_values(spec, "y", rows),
+            x_values,
+            y_values,
             x_unit=str(spec.options.get("x_unit", "")),
             y_unit=str(spec.options.get("y_unit", "")),
+            x_label="x" if include_details else str(spec.options.get("x_label", "Stimulus X")),
+            y_label="y" if include_details else str(spec.options.get("y_label", "Stimulus Y")),
+            presentation=not include_details,
         )
     if show_colorbar:
-        colorbar_left = min(right - 58, round(grid_left + grid_width + 16))
+        colorbar_left = min(right - bar_width, round(grid_left + grid_width + 16))
         _draw_scalar_colorbar(
             draw,
             (
@@ -904,7 +1017,8 @@ def _draw_cartesian_map(
             low,
             high,
             palette,
-            str(spec.options.get("value_unit", "")),
+            value_unit,
+            font_size=None if include_details else _presentation_axis_size(grid_width),
         )
 
 
@@ -1020,12 +1134,16 @@ def _draw_waveform_heatmap(
     draw: ImageDraw.ImageDraw,
     box: tuple[int, int, int, int],
     spec: PlotSpec,
+    *,
+    include_details: bool = True,
 ) -> None:
     """Draw a channel-by-time waveform heatmap without square-cell scaling."""
 
     matrix, times, time_boundaries, channel_labels, best_row = (
         _waveform_payload(spec.data)
     )
+    if not include_details:
+        channel_labels = [label.partition(" · ")[0] for label in channel_labels]
     rows, columns = len(matrix), len(matrix[0])
     left, top, right, bottom = box
     show_axes = _boolean_option(spec.options, "show_axes", default=True)
@@ -1072,7 +1190,9 @@ def _draw_waveform_heatmap(
         axis_bottom = max(34, round(panel_height * 0.13))
     else:
         axis_left = axis_bottom = 0
-    colorbar_space = max(76, round(panel_width * 0.17)) if show_colorbar else 0
+    value_unit = str(spec.options.get("value_unit", "µV"))
+    bar_width = _colorbar_width(draw, low, high, value_unit) if show_colorbar else 0
+    colorbar_space = max(bar_width + 16, round(panel_width * 0.17)) if show_colorbar else 0
     grid_box = (
         left + axis_left,
         top + (6 if show_axes or show_colorbar else 0),
@@ -1200,7 +1320,7 @@ def _draw_waveform_heatmap(
         )
 
     if show_colorbar:
-        colorbar_left = min(right - 58, round(grid_box[2] + 16))
+        colorbar_left = min(right - bar_width, round(grid_box[2] + 16))
         _draw_scalar_colorbar(
             draw,
             (
@@ -1277,7 +1397,9 @@ def _draw_polar_map(
 
     left, top, right, bottom = box
     axis_padding = max(30, round(min(right - left, bottom - top) * 0.09)) if show_axes else 0
-    colorbar_space = max(70, round((right - left) * 0.18)) if show_colorbar else 0
+    value_unit = str(spec.options.get("value_unit", ""))
+    bar_width = _colorbar_width(draw, low, high, value_unit) if show_colorbar else 0
+    colorbar_space = max(bar_width + 12, round((right - left) * 0.18)) if show_colorbar else 0
     map_bounds = (
         left + axis_padding,
         top + axis_padding,
@@ -1305,13 +1427,23 @@ def _draw_polar_map(
     )
     if total_degrees <= 0.0 or total_degrees > 360.0:
         raise FigureExportValidationError("total_degrees must be greater than 0 and at most 360")
-    # Tk's polar view centers the complete visual-angle span on 12 o'clock.
-    # Pillow angles increase clockwise in screen coordinates, so this is the
-    # direct screen-space equivalent of Tk's
-    # ``90 + total/2 - total*i/n`` mathematical-angle formula.
-    center_angle = -90.0
-    arc_start = center_angle - total_degrees / 2.0
-    arc_end = center_angle + total_degrees / 2.0
+    explicit_edges = spec.options.get("angular_edges_deg")
+    if explicit_edges is not None:
+        edges = tuple(_finite_float(v, label="polar angle edge") for v in explicit_edges)
+    elif spec.options.get("x_unit") in {"°", "deg", "degrees"} and (
+        any(key in spec.options for key in ("x_values", "x_positions", "x_coordinates"))
+        or _mapping_value(spec.data, "x_values", "x_positions", "x_coordinates") is not None
+    ):
+        edges = edges_from_centers(_axis_values(spec, "x", columns), total_degrees)
+    else:
+        edges = centered_edges(columns, total_degrees)
+    if (len(edges) != columns + 1 or abs(edges[-1] - edges[0]) > 360 + 1e-8
+        or not (all(b > a for a, b in zip(edges, edges[1:]))
+                or all(b < a for a, b in zip(edges, edges[1:])))):
+        raise FigureExportValidationError("polar angle edges must bound each column monotonically within one turn")
+    screen_edges = tuple(-90 + (value if clockwise else -value) for value in edges)
+    arc_start, arc_end = sorted((screen_edges[0], screen_edges[-1]))
+    total_degrees = arc_end - arc_start
     # Draw outer rings first; smaller rings overwrite their interior and leave
     # true annular wedges without requiring masking or numpy.
     for ring_index in reversed(range(rows)):
@@ -1327,14 +1459,7 @@ def _draw_polar_map(
             round(center_y + radius),
         )
         for angle_index, color in enumerate(colors[ring_index]):
-            fraction_start = angle_index / columns
-            fraction_end = (angle_index + 1) / columns
-            if clockwise:
-                start = arc_start + fraction_start * total_degrees
-                end = arc_start + fraction_end * total_degrees
-            else:
-                start = arc_end - fraction_end * total_degrees
-                end = arc_end - fraction_start * total_degrees
+            start, end = sorted(screen_edges[angle_index:angle_index + 2])
             draw.pieslice(ring_box, start=start, end=end, fill=color)
             if hatch_missing and matrix[ring_index][angle_index] is None:
                 _draw_missing_hatch(draw, ring_box, arc=(start, end))
@@ -1384,7 +1509,7 @@ def _draw_polar_map(
                 width=2,
             )
     if show_colorbar:
-        bar_left = right - max(58, round((right - left) * 0.15))
+        bar_left = right - max(bar_width, round((right - left) * 0.15))
         bar_height = max(20, round(diameter * 0.72))
         bar_top = round(center_y - bar_height / 2.0)
         _draw_scalar_colorbar(
@@ -1407,12 +1532,7 @@ def _draw_polar_map(
         x_suffix = f" {x_unit}" if x_unit else ""
         y_suffix = f" {y_unit}" if y_unit else ""
         for angle_index in sorted({0, columns // 2, columns - 1}):
-            fraction = (angle_index + 0.5) / columns
-            angle = (
-                arc_start + fraction * total_degrees
-                if clockwise
-                else arc_end - fraction * total_degrees
-            )
+            angle = (screen_edges[angle_index] + screen_edges[angle_index + 1]) / 2
             theta = math.radians(angle)
             label_radius = outer_radius + max(10, axis_padding * 0.42)
             _draw_text_inside(
@@ -1452,13 +1572,13 @@ def _draw_polar_map(
             )
 
 
-def _xy_payload(data: Any) -> tuple[list[float], list[float]]:
+def _xy_payload(data: Any, *, allow_missing: bool = False) -> tuple[list[float], list[float | None]]:
     values = _mapping_value(data, "values", "rates", "y")
     angles = _mapping_value(data, "angles_deg", "angles", "x", "times")
     if values is None:
         values = data
     y_values = [
-        _finite_float(value, label="line value")
+        _map_float(value) if allow_missing else _finite_float(value, label="line value")
         for value in _sequence(values, label="line values")
     ]
     if not y_values:
@@ -1475,6 +1595,21 @@ def _xy_payload(data: Any) -> tuple[list[float], list[float]]:
     return x_values, y_values
 
 
+def _draw_sampled_line(draw, points, color, *, close=False):
+    # Only join neighbouring valid samples, including across the polar seam.
+    segment = []
+    for point in [*points, points[0] if close else None, None]:
+        if point is not None:
+            segment.append(point)
+        elif segment:
+            if len(segment) == 1:
+                x, y = segment[0]
+                draw.ellipse((x - 4, y - 4, x + 4, y + 4), fill=color)
+            else:
+                draw.line(segment, fill=color, width=4, joint="curve")
+            segment = []
+
+
 def _scale(value: float, low: float, high: float, start: float, end: float) -> float:
     if high <= low:
         return (start + end) / 2.0
@@ -1485,13 +1620,15 @@ def _draw_line(
     draw: ImageDraw.ImageDraw,
     box: tuple[int, int, int, int],
     spec: PlotSpec,
+    *,
+    include_details: bool = True,
 ) -> None:
-    x_values, y_values = _xy_payload(spec.data)
+    x_values, y_values = _xy_payload(spec.data, allow_missing=spec.kind is PlotKind.HD_LINE)
     if spec.kind is PlotKind.HD_LINE:
         # HD and RF both increase clockwise; only wrap the display around zero.
         centered = sorted(
-            (((angle + 180.0) % 360.0) - 180.0, rate)
-            for angle, rate in zip(x_values, y_values)
+            ((((angle + 180.0) % 360.0) - 180.0, rate) for angle, rate in zip(x_values, y_values)),
+            key=lambda sample: sample[0],
         )
         x_values, y_values = zip(*centered)
     left, top, right, bottom = box
@@ -1508,7 +1645,11 @@ def _draw_line(
         if spec.kind is PlotKind.HD_LINE
         else (min(x_values), max(x_values))
     )
-    y_low, y_high = min(y_values), max(y_values)
+    finite = [value for value in y_values if value is not None]
+    if not finite:
+        _draw_unavailable(draw, box, "No sampled HD directions")
+        return
+    y_low, y_high = min(finite), max(finite)
     draw.line(
         (plot_box[0], plot_box[3], plot_box[2], plot_box[3]),
         fill="#64748b",
@@ -1523,14 +1664,10 @@ def _draw_line(
         (
             round(_scale(x, x_low, x_high, plot_box[0], plot_box[2])),
             round(_scale(y, y_low, y_high, plot_box[3], plot_box[1])),
-        )
+        ) if y is not None else None
         for x, y in zip(x_values, y_values)
     ]
-    if len(points) == 1:
-        x, y = points[0]
-        draw.ellipse((x - 4, y - 4, x + 4, y + 4), fill="#2563eb")
-    else:
-        draw.line(points, fill=str(spec.options.get("color", "#2563eb")), width=4)
+    _draw_sampled_line(draw, points, str(spec.options.get("color", "#2563eb")))
     if show_axes:
         axis_font = _font(max(11, min(17, round(span * 0.032))))
         axis_color = "#475467"
@@ -1546,6 +1683,12 @@ def _draw_line(
                 "Hz" if spec.kind is PlotKind.HD_LINE else "",
             )
         )
+        if include_details:
+            x_name, y_name = "x", "y"
+        elif spec.kind is PlotKind.HD_LINE:
+            x_name, y_name = "Head direction", "Firing rate"
+        else:
+            x_name, y_name = "Time", "Response"
         for tick_index in range(5):
             fraction = tick_index / 4.0
             x_value = x_low + (x_high - x_low) * fraction
@@ -1585,7 +1728,7 @@ def _draw_line(
             draw,
             box,
             ((plot_box[0] + plot_box[2]) / 2.0, bottom - 2),
-            f"x ({x_unit})" if x_unit else "x",
+            f"{x_name} ({x_unit})" if x_unit else x_name,
             fill=axis_color,
             font=axis_font,
             anchor="md",
@@ -1594,7 +1737,7 @@ def _draw_line(
             draw,
             box,
             (plot_box[0], top + 2),
-            f"y ({y_unit})" if y_unit else "y",
+            f"{y_name} ({y_unit})" if y_unit else y_name,
             fill=axis_color,
             font=axis_font,
             anchor="la",
@@ -1666,6 +1809,8 @@ def _draw_timeline_curves(
     draw: ImageDraw.ImageDraw,
     box: tuple[int, int, int, int],
     data: Mapping[str, Any],
+    *,
+    include_details: bool = True,
 ) -> None:
     totals_source = data.get("totals")
     totals = [
@@ -1720,22 +1865,35 @@ def _draw_timeline_curves(
     )
 
     left, top, right, bottom = box
+    axis_font = _font(max(11, min(17, round((bottom - top) * 0.065))))
+    time_unit = str(data.get("time_unit", "ms"))
+    value_unit = str(data.get("value_unit", "")) if not include_details else ""
     x_padding = max(24, round((right - left) * 0.06))
     y_padding = max(14, round((bottom - top) * 0.13))
+    top_padding = y_padding
+    bottom_padding = y_padding
+    if not include_details:
+        maxima = [max(max(totals), 1.0)]
+        if selected is not None:
+            maxima.append(max(max(selected), 1.0))
+        x_padding = max(x_padding, math.ceil(max(
+            draw.textlength(f"{value:.3g} {value_unit}".rstrip(), font=axis_font)
+            for value in maxima
+        )) + 5)
+        top_padding = max(top_padding, 22)
+        bottom_padding = max(bottom_padding, 36)
     plot_box = (
-        left + x_padding,
-        top + y_padding,
-        right - x_padding,
-        bottom - y_padding,
+        left + x_padding, top + top_padding, right - x_padding, bottom - bottom_padding
     )
-    plot_width = plot_box[2] - plot_box[0]
+    if plot_box[2] <= plot_box[0] or plot_box[3] <= plot_box[1]:
+        raise FigureExportValidationError("timeline panel is too small for its curve axes")
     plot_height = plot_box[3] - plot_box[1]
     time_low, time_high = time_boundaries[0], time_boundaries[-1]
 
     def time_x(value: float) -> float:
         return _scale(value, time_low, time_high, plot_box[0], plot_box[2])
 
-    if selection_start != 0 or selection_end != len(times) - 1:
+    if include_details and (selection_start != 0 or selection_end != len(times) - 1):
         selection_x0 = time_x(time_boundaries[selection_start])
         selection_x1 = time_x(time_boundaries[selection_end + 1])
         draw.rectangle(
@@ -1743,7 +1901,7 @@ def _draw_timeline_curves(
             outline="#16a34a",
             width=2,
         )
-    if active_index is not None:
+    if include_details and active_index is not None:
         active_x0 = time_x(time_boundaries[active_index])
         active_x1 = time_x(time_boundaries[active_index + 1])
         draw.rectangle(
@@ -1819,8 +1977,6 @@ def _draw_timeline_curves(
         text_box = draw.textbbox((0, 0), label, font=legend_font)
         legend_x += 28 + text_box[2] - text_box[0]
 
-    axis_font = _font(max(11, min(17, round((bottom - top) * 0.065))))
-    time_unit = str(data.get("time_unit", "ms"))
     for index in _tick_indices(len(time_boundaries), maximum=5):
         tick_x = time_x(time_boundaries[index])
         draw.line(
@@ -1831,15 +1987,21 @@ def _draw_timeline_curves(
         draw.text(
             (tick_x, plot_box[3] + 5),
             f"{time_boundaries[index]:.4g}"
-            + (f" {time_unit}" if time_unit and index == len(time_boundaries) - 1 else ""),
+            + (f" {time_unit}" if include_details and time_unit and index == len(time_boundaries) - 1 else ""),
             fill="#475467",
             font=axis_font,
             anchor="ma",
         )
+    if not include_details:
+        draw.text(
+            ((plot_box[0] + plot_box[2]) / 2.0, bottom),
+            f"Time ({time_unit})" if time_unit else "Time",
+            fill="#475467", font=axis_font, anchor="md",
+        )
     blue_maximum = curves[0][3]
     draw.text(
         (plot_box[2] + 4, plot_box[1]),
-        f"{blue_maximum:.3g}",
+        f"{blue_maximum:.3g} {value_unit}".rstrip(),
         fill="#2563eb",
         font=axis_font,
         anchor="la",
@@ -1855,7 +2017,7 @@ def _draw_timeline_curves(
         red_maximum = curves[1][3]
         draw.text(
             (plot_box[0] - 4, plot_box[1]),
-            f"{red_maximum:.3g}",
+            f"{red_maximum:.3g} {value_unit}".rstrip(),
             fill="#dc2626",
             font=axis_font,
             anchor="ra",
@@ -1873,15 +2035,22 @@ def _draw_polar_line(
     draw: ImageDraw.ImageDraw,
     box: tuple[int, int, int, int],
     spec: PlotSpec,
+    *,
+    include_details: bool = True,
 ) -> None:
-    angles, values = _xy_payload(spec.data)
+    angles, values = _xy_payload(spec.data, allow_missing=True)
+    finite = [value for value in values if value is not None]
+    if not finite:
+        _draw_unavailable(draw, box, "No sampled HD directions")
+        return
     left, top, right, bottom = box
     show_axes = _boolean_option(spec.options, "show_axes", default=True)
-    radius = min(right - left, bottom - top) * (0.37 if show_axes else 0.43)
+    plot_bottom = bottom - 24 if show_axes and not include_details else bottom
+    radius = min(right - left, plot_bottom - top) * (0.37 if show_axes else 0.43)
     center_x = (left + right) / 2.0
-    center_y = (top + bottom) / 2.0
-    maximum = max(max(values), 0.0)
-    minimum = min(min(values), 0.0)
+    center_y = (top + plot_bottom) / 2.0
+    maximum = max(max(finite), 0.0)
+    minimum = min(min(finite), 0.0)
     clockwise = _boolean_option(spec.options, "clockwise", default=True)
     draw.ellipse(
         (
@@ -1893,6 +2062,12 @@ def _draw_polar_line(
         outline="#94a3b8",
         width=2,
     )
+    if show_axes and not include_details and maximum > minimum:
+        half_radius = radius / 2
+        draw.ellipse(
+            (center_x - half_radius, center_y - half_radius, center_x + half_radius, center_y + half_radius),
+            outline="#d5dce3", width=1,
+        )
     for angle in (0, 90, 180, 270):
         theta = math.radians((angle if clockwise else -angle) - 90.0)
         draw.line(
@@ -1905,8 +2080,11 @@ def _draw_polar_line(
             fill="#e2e8f0",
             width=1,
         )
-    points: list[tuple[int, int]] = []
+    points: list[tuple[int, int] | None] = []
     for angle, value in zip(angles, values):
+        if value is None:
+            points.append(None)
+            continue
         normalized = 0.0 if maximum <= minimum else (value - minimum) / (maximum - minimum)
         theta_degrees = (angle if clockwise else -angle) - 90.0
         theta = math.radians(theta_degrees)
@@ -1916,22 +2094,13 @@ def _draw_polar_line(
                 round(center_y + radius * normalized * math.sin(theta)),
             )
         )
-    if len(points) == 1:
-        x, y = points[0]
-        draw.ellipse((x - 4, y - 4, x + 4, y + 4), fill="#2563eb")
-    else:
-        draw.line(
-            points + points[:1],
-            fill=str(spec.options.get("color", "#2563eb")),
-            width=4,
-            joint="curve",
-        )
+    _draw_sampled_line(draw, points, str(spec.options.get("color", "#2563eb")), close=len(points) > 1)
     if show_axes:
         axis_font = _font(max(11, min(17, round(radius * 0.09))))
         axis_color = "#475467"
+        label_radius = radius + max(12, radius * 0.12)
         for cardinal in (0, 90, 180, 270):
             theta = math.radians((cardinal if clockwise else -cardinal) - 90.0)
-            label_radius = radius + max(12, radius * 0.12)
             _draw_text_inside(
                 draw,
                 box,
@@ -1945,6 +2114,13 @@ def _draw_polar_line(
             )
         y_unit = str(spec.options.get("y_unit", "Hz"))
         suffix = f" {y_unit}" if y_unit else ""
+        if not include_details:
+            _draw_text_inside(
+                draw, box, (center_x, center_y + label_radius + axis_font.size / 2 + 7),
+                f"Radius {minimum:.4g}–{maximum:.4g}{suffix}",
+                fill=axis_color, font=axis_font, anchor="ma",
+            )
+            return
         _draw_text_inside(
             draw,
             box,
@@ -1969,11 +2145,13 @@ def _draw_timeline(
     draw: ImageDraw.ImageDraw,
     box: tuple[int, int, int, int],
     spec: PlotSpec,
+    *,
+    include_details: bool = True,
 ) -> None:
     frames = _mapping_value(spec.data, "frames")
     totals = _mapping_value(spec.data, "totals")
     if frames is None and totals is None:
-        _draw_line(draw, box, spec)
+        _draw_line(draw, box, spec, include_details=include_details)
         return
     if not isinstance(spec.data, Mapping):
         raise FigureExportValidationError(
@@ -1983,7 +2161,10 @@ def _draw_timeline(
     left, top, right, bottom = box
     if totals is not None:
         curve_bottom = bottom if frames is None else top + round((bottom - top) * 0.42)
-        _draw_timeline_curves(draw, (left, top, right, curve_bottom), spec.data)
+        _draw_timeline_curves(
+            draw, (left, top, right, curve_bottom), spec.data,
+            include_details=include_details,
+        )
         if frames is None:
             return
         top = curve_bottom + max(6, round((bottom - curve_bottom) * 0.04))
@@ -2052,35 +2233,42 @@ def _draw_timeline(
         spec.data.get("time_unit", spec.options.get("time_unit", "ms"))
     )
     unit_suffix = f" {time_unit}" if time_unit else ""
-    if time_edges is not None:
-        atlas_bounds = (
-            f"[{time_edges[0]:.4g}, {time_edges[-1]:.4g}){unit_suffix}"
+    rows, columns = automatic_grid(len(frame_list))
+    atlas_bounds = ""
+    if include_details:
+        if time_edges is not None:
+            atlas_bounds = (
+                f"[{time_edges[0]:.4g}, {time_edges[-1]:.4g}){unit_suffix}"
+            )
+        elif frame_times is not None:
+            atlas_bounds = (
+                f"centers {frame_times[0]:.4g}..{frame_times[-1]:.4g}{unit_suffix}"
+            )
+        else:
+            atlas_bounds = f"indices 0..{len(frame_list) - 1}"
+    elif time_edges is not None and (bottom - top) / rows < 40:
+        # Dense atlases have no room to date individual thumbnails.
+        atlas_bounds = f"{time_edges[0]:.4g} to {time_edges[-1]:.4g}{unit_suffix}"
+    if atlas_bounds:
+        caption_font = _font(max(11, min(17, round((bottom - top) * 0.025))))
+        caption_height = max(14, int(getattr(caption_font, "size", 10)) + 4)
+        draw.text(
+            (left, top),
+            atlas_bounds,
+            fill="#475467",
+            font=caption_font,
+            anchor="la",
         )
-    elif frame_times is not None:
-        atlas_bounds = (
-            f"centers {frame_times[0]:.4g}..{frame_times[-1]:.4g}{unit_suffix}"
-        )
-    else:
-        atlas_bounds = f"indices 0..{len(frame_list) - 1}"
-    caption_font = _font(max(11, min(17, round((bottom - top) * 0.025))))
-    caption_height = max(14, int(getattr(caption_font, "size", 10)) + 4)
-    draw.text(
-        (left, top),
-        atlas_bounds,
-        fill="#475467",
-        font=caption_font,
-        anchor="la",
-    )
-    top += caption_height
+        top += caption_height
 
-    colorbar_space = max(58, round((right - left) * 0.1))
+    bar_width = _colorbar_width(draw, shared_low, shared_high, value_unit)
+    colorbar_space = max(bar_width + 10, round((right - left) * 0.1))
     grid_right = right - colorbar_space
     if grid_right <= left:
         raise FigureExportValidationError(
             "timeline panel is too small for its shared colorbar"
         )
 
-    rows, columns = automatic_grid(len(frame_list))
     nominal_cell_width = (grid_right - left) / columns
     nominal_cell_height = (bottom - top) / rows
     gap = max(1, round(min(nominal_cell_width, nominal_cell_height) * 0.08))
@@ -2112,7 +2300,7 @@ def _draw_timeline(
             label_font = _font(max(7, label_height - 2))
             center_label = f"{frame_times[index]:.3g}{unit_suffix}"
             label = center_label
-            if time_edges is not None:
+            if include_details and time_edges is not None:
                 bounds_label = (
                     f"[{time_edges[index]:.3g}, "
                     f"{time_edges[index + 1]:.3g}){unit_suffix}"
@@ -2127,15 +2315,16 @@ def _draw_timeline(
                 font=label_font,
                 anchor="mb",
             )
-        if active_index == index:
+        if include_details and active_index == index:
             draw.rectangle(frame_box, outline="#7c3aed", width=3)
         elif (
-            (selection_start != 0 or selection_end != len(frame_list) - 1)
+            include_details
+            and (selection_start != 0 or selection_end != len(frame_list) - 1)
             and selection_start <= index <= selection_end
         ):
             draw.rectangle(frame_box, outline="#16a34a", width=2)
 
-    colorbar_left = right - colorbar_space + max(10, round(colorbar_space * 0.18))
+    colorbar_left = min(right - bar_width, right - colorbar_space + max(10, round(colorbar_space * 0.18)))
     _draw_scalar_colorbar(
         draw,
         (
@@ -2237,6 +2426,8 @@ def _draw_probe_layout(
     draw: ImageDraw.ImageDraw,
     box: tuple[int, int, int, int],
     spec: PlotSpec,
+    *,
+    include_details: bool = True,
 ) -> None:
     missing_position = (
         isinstance(spec.data, Mapping)
@@ -2296,7 +2487,7 @@ def _draw_probe_layout(
             outline="white",
             width=1,
         )
-        if label:
+        if include_details and label:
             draw.text(
                 (pixel_x + point_radius + 3, pixel_y),
                 label,
@@ -2310,9 +2501,9 @@ def _draw_probe_layout(
         )
         draw.text(
             ((left + right) / 2.0, (top + bottom) / 2.0),
-            "NaN",
-            fill="#b42318",
-            font=annotation_font,
+            "NaN" if include_details else "No position",
+            fill="#b42318" if include_details else "#475467",
+            font=annotation_font if include_details else label_font,
             stroke_width=3,
             stroke_fill="#ffffff",
             anchor="mm",
@@ -2476,45 +2667,60 @@ class PillowFigureRenderer:
         width, height = self.page_size
         image = Image.new("RGB", self.page_size, "white")
         draw = ImageDraw.Draw(image)
-        margin = max(18, round(min(width, height) * 0.025))
-        header_height = max(50, round(height * 0.07))
-        title_font = _font(max(18, round(height * 0.026)), bold=True)
-        draw.text(
-            (margin, margin),
-            f"Unit {unit_id} - {page.name}",
-            fill="#0f172a",
-            font=title_font,
-            anchor="la",
+        grid_left, grid_top, grid_right, grid_bottom = page_grid_box(
+            self.page_size, include_details=page.include_details
         )
+        if page.include_details:
+            draw.text(
+                (grid_left, height - grid_bottom),
+                f"Unit {unit_id} - {page.name}",
+                fill="#0f172a",
+                font=_font(max(18, round(height * 0.026)), bold=True),
+                anchor="la",
+            )
 
         rows, columns = automatic_grid(len(page.plots))
-        grid_top = margin + header_height
-        grid_bottom = height - margin
         gap = max(10, round(min(width, height) * 0.014))
         for plot_index, template in enumerate(page.plots):
             row, column = divmod(plot_index, columns)
             panel = (
-                margin + round((width - 2 * margin) * column / columns) + gap // 2,
+                grid_left + round((grid_right - grid_left) * column / columns) + gap // 2,
                 grid_top
                 + round((grid_bottom - grid_top) * row / rows)
                 + gap // 2,
-                margin
-                + round((width - 2 * margin) * (column + 1) / columns)
+                grid_left
+                + round((grid_right - grid_left) * (column + 1) / columns)
                 - gap // 2,
                 grid_top
                 + round((grid_bottom - grid_top) * (row + 1) / rows)
                 - gap // 2,
             )
             if "frame" in template.options:
-                panel = frame_pixel_box(template.options["frame"], self.page_size)
+                panel = frame_pixel_box(
+                    template.options["frame"], self.page_size, include_details=page.include_details
+                )
             spec = self._resolved_spec(unit_id, template, data_provider)
             try:
-                self._draw_plot(draw, panel, spec)
+                self._draw_plot(draw, panel, spec, include_details=page.include_details)
             except FigureExportValidationError as exc:
                 raise FigureExportValidationError(
                     f"cannot render unit {unit_id}, page {page.name!r}, "
                     f"plot {plot_index + 1} ({spec.kind.value}): {exc}"
                 ) from exc
+        if page.trim_outer_margins:
+            with ImageChops.invert(image) as foreground:
+                bounds = foreground.getbbox()
+            if bounds is not None:
+                # Keep all marks and labels in the exported panel. The editor
+                # uses the original offset to place it back on the layout grid.
+                pad = max(8, round(min(width, height) * 0.01))
+                left, top, right, bottom = bounds
+                crop = (max(0, left - pad), max(0, top - pad),
+                        min(width, right + pad), min(height, bottom + pad))
+                panel_image = image.crop(crop)
+                panel_image.info[FIGURE_CANVAS_OFFSET] = crop[:2]
+                image.close()
+                return panel_image
         return image
 
     @staticmethod
@@ -2540,14 +2746,12 @@ class PillowFigureRenderer:
         return spec
 
     @staticmethod
-    def _draw_plot(
+    def _draw_panel_heading(
         draw: ImageDraw.ImageDraw,
         panel: tuple[int, int, int, int],
         spec: PlotSpec,
-    ) -> None:
+    ) -> tuple[int, int, int, int]:
         left, top, right, bottom = panel
-        if right - left < 40 or bottom - top < 40:
-            raise FigureExportValidationError("page has too many plots for its size")
         draw.rounded_rectangle(panel, radius=10, fill="white", outline="#e5e7eb", width=1)
         definition = PLOT_KIND_REGISTRY[spec.kind.value]
         title = spec.title.strip() if spec.title and spec.title.strip() else definition.label
@@ -2583,34 +2787,54 @@ class PillowFigureRenderer:
                 font=subtitle_font,
                 anchor="lm",
             )
-        plot_box = (left + 12, top + title_height, right - 12, bottom - 12)
+        return (left + 12, top + title_height, right - 12, bottom - 12)
 
+    @staticmethod
+    def _draw_plot(
+        draw: ImageDraw.ImageDraw,
+        panel: tuple[int, int, int, int],
+        spec: PlotSpec,
+        *,
+        include_details: bool = True,
+    ) -> None:
+        left, top, right, bottom = panel
+        if right - left < 40 or bottom - top < 40:
+            raise FigureExportValidationError("page has too many plots for its size")
+        plot_box = (
+            PillowFigureRenderer._draw_panel_heading(draw, panel, spec)
+            if include_details else panel
+        )
         unavailable = _unavailable_message(spec)
         if unavailable is not None:
-            _draw_unavailable(draw, plot_box, unavailable)
+            if include_details:
+                _draw_unavailable(draw, plot_box, unavailable)
+            else:
+                draw.text(
+                    ((left + right) / 2, (top + bottom) / 2),
+                    str(spec.options.get("unavailable_label", "No data")),
+                    fill="#475467", font=_font(16), anchor="mm",
+                )
             return
 
-        if spec.kind in {
-            PlotKind.RF_CARTESIAN,
-            PlotKind.DELAY_CARTESIAN,
-        }:
-            _draw_cartesian_map(draw, plot_box, spec, rgb=False)
-        elif spec.kind is PlotKind.RGB_CARTESIAN:
-            _draw_cartesian_map(draw, plot_box, spec, rgb=True)
+        if spec.kind in {PlotKind.RF_CARTESIAN, PlotKind.DELAY_CARTESIAN, PlotKind.RGB_CARTESIAN}:
+            _draw_cartesian_map(
+                draw, plot_box, spec, rgb=spec.kind is PlotKind.RGB_CARTESIAN,
+                include_details=include_details,
+            )
         elif spec.kind in {PlotKind.RF_POLAR, PlotKind.DELAY_POLAR}:
             _draw_polar_map(draw, plot_box, spec, rgb=False)
         elif spec.kind is PlotKind.RGB_POLAR:
             _draw_polar_map(draw, plot_box, spec, rgb=True)
         elif spec.kind is PlotKind.TIMELINE_CURRENT:
-            _draw_timeline(draw, plot_box, spec)
+            _draw_timeline(draw, plot_box, spec, include_details=include_details)
         elif spec.kind is PlotKind.HD_LINE:
-            _draw_line(draw, plot_box, spec)
+            _draw_line(draw, plot_box, spec, include_details=include_details)
         elif spec.kind is PlotKind.HD_POLAR:
-            _draw_polar_line(draw, plot_box, spec)
+            _draw_polar_line(draw, plot_box, spec, include_details=include_details)
         elif spec.kind is PlotKind.PROBE_LAYOUT:
-            _draw_probe_layout(draw, plot_box, spec)
+            _draw_probe_layout(draw, plot_box, spec, include_details=include_details)
         elif spec.kind is PlotKind.WAVEFORM_LOCAL_AVERAGE:
-            _draw_waveform_heatmap(draw, plot_box, spec)
+            _draw_waveform_heatmap(draw, plot_box, spec, include_details=include_details)
         else:  # Defensive against future Enum additions without renderer wiring.
             raise FigureExportValidationError(
                 f"plot kind {spec.kind.value!r} has no renderer"
@@ -2944,6 +3168,7 @@ def _manifest_spec(plan: ExportPlan) -> dict[str, Any]:
         "pages": [
             {
                 "name": page.name,
+                **({} if page.include_details else {"includeDetails": False}),
                 "plots": [
                     {
                         "kind": plot.kind.value,
@@ -3036,7 +3261,14 @@ def _validate_manifest_spec_shape(spec: Any, *, manifest_version: int) -> None:
         ) from exc
     page_names: list[str] = []
     for page in pages:
-        if not isinstance(page, dict) or set(page) != {"name", "plots"}:
+        if not isinstance(page, dict):
+            raise FigureExportError("export manifest contains an invalid page spec")
+        page_keys = set(page)
+        if "includeDetails" in page_keys and manifest_version >= 2:
+            if not isinstance(page["includeDetails"], bool):
+                raise FigureExportError("export manifest contains an invalid page style")
+            page_keys.remove("includeDetails")
+        if page_keys != {"name", "plots"}:
             raise FigureExportError("export manifest contains an invalid page spec")
         if not isinstance(page["name"], str) or not page["name"]:
             raise FigureExportError("export manifest contains an invalid page name")
@@ -4664,6 +4896,12 @@ def _write_pdf_document(
             data_provider=data_provider,
         )
 
+    if any(page.trim_outer_margins for page in plan.pages):
+        # Individual PDF page boxes give the dimensions after trimming.
+        dimensions = {"canvasWidthPixels": renderer.page_size[0],
+                      "canvasHeightPixels": renderer.page_size[1]}
+    else:
+        dimensions = {"widthPixels": renderer.page_size[0], "heightPixels": renderer.page_size[1]}
     write_streaming_pdf(
         stream,
         len(generated_pages),
@@ -4685,8 +4923,7 @@ def _write_pdf_document(
                 for generated in generated_pages
             ],
             "rendering": {
-                "widthPixels": renderer.page_size[0],
-                "heightPixels": renderer.page_size[1],
+                **dimensions,
                 "resolutionDpi": resolution,
                 "encoding": "FlateDecode DeviceRGB 8-bit",
             },

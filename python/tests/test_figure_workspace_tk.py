@@ -3,11 +3,13 @@
 from types import SimpleNamespace
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageChops
 
 from gui_test_support import Variable, tk_test_root
 from rfmapping_viewer.figure_composer import FigureExportWindow
-from rfmapping_viewer.figure_export import DEFAULT_PAGE_SIZE, PlotKind
+from rfmapping_viewer.figure_export import (
+    DEFAULT_PAGE_SIZE, FIGURE_CANVAS_OFFSET, ExportPage, PillowFigureRenderer, PlotKind, PlotSpec,
+)
 from rfmapping_viewer.figure_layout import validate_frames
 from rfmapping_viewer.figure_workspace import FigurePageCanvas
 from rfmapping_viewer.tk_support import tk
@@ -59,6 +61,46 @@ def test_pointer_drag_tracks_immediately_and_commits_once(workspace):
     assert canvas.grab_current() is None
 
 
+def test_style_switch_moves_hit_targets_into_the_freed_header(workspace):
+    root, canvas, _changes, selected, _errors = workspace
+    frame = canvas.frames[0]
+    old_top = canvas._box(frame)[1]
+    canvas.set_frames(canvas.frames, canvas.titles, None, include_details=False)
+    assert canvas._image is None
+    left, new_top, right, _bottom = canvas._box(frame)
+    assert new_top < old_top
+    x, y = round((left + right) / 2), round((new_top + old_top) / 2)
+    canvas.event_generate("<ButtonPress-1>", x=x, y=y)
+    canvas.event_generate("<ButtonRelease-1>", x=x, y=y)
+    root.update()
+    assert selected == [0]
+    canvas.set_frames(canvas.frames, canvas.titles, None, include_details=True)
+    assert canvas._box(frame)[1] == old_top
+    canvas.event_generate("<ButtonPress-1>", x=x, y=y)
+    assert selected == [0]
+
+
+def test_trimmed_single_panel_keeps_its_position_on_the_editable_page(workspace):
+    _root, canvas, *_ = workspace
+    frame = (2, 2, 4, 2)
+    plot = PlotSpec("rf.cartesian", [[1.0] * 30] * 7, options={"frame": frame})
+    renderer = PillowFigureRenderer()
+    canvas.set_frames([frame], ["RF"], 0, include_details=False)
+    with renderer.render_preview(7, ExportPage("RF", [plot], False)) as panel:
+        assert panel.height < DEFAULT_PAGE_SIZE[1] / 2
+        x, y = panel.info[FIGURE_CANVAS_OFFSET]
+        canvas.set_image(panel)
+        assert canvas._image.size == DEFAULT_PAGE_SIZE
+        with canvas._image.crop((x, y, x + panel.width, y + panel.height)) as restored:
+            assert restored.tobytes() == panel.tobytes()
+        with ImageChops.invert(panel) as marks:
+            left, top, right, bottom = marks.getbbox()
+        assert (left, top, panel.width - right, panel.height - bottom) == (12, 12, 12, 12)
+        fx, fy, fr, fb = canvas._page_box(frame)
+        assert fx <= x + left < x + right <= fr
+        assert fy <= y + top < y + bottom <= fb
+
+
 def test_corner_resize_snaps_to_preset_and_escape_cancels(workspace):
     root, canvas, changes, _selected, errors = workspace
     left, top, right, bottom = canvas._box(canvas.frames[0])
@@ -87,6 +129,7 @@ def test_export_uses_current_frames_and_can_preview_past_empty_pages():
             {"name": "RF", "plots": [PlotKind.RF_POLAR], "frames": [(0, 0, 4, 4)]},
         ],
         normalize_per_unit_var=Variable(True),
+        snapshot=SimpleNamespace(include_details=True),
     )
     pages = FigureExportWindow._export_pages(composer, page_index=1)
     assert len(pages) == 1

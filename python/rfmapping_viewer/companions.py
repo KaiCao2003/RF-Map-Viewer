@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from decimal import Decimal, InvalidOperation
 import json
 import math
 import os
@@ -896,9 +897,16 @@ def _probe_unit_coordinates(
 
 
 def _csv_integer(value: str | None, label: str) -> int:
-    parsed = _finite_csv_float(value, label)
-    if not parsed.is_integer():
+    try:
+        parsed = Decimal(value)
+    except (InvalidOperation, TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be numeric") from exc
+    if not parsed.is_finite():
+        raise ValueError(f"{label} must be finite")
+    if parsed != parsed.to_integral_value():
         raise ValueError(f"{label} must be an integer")
+    if not -(1 << 63) <= parsed < (1 << 63):
+        raise ValueError(f"{label} must fit in a signed 64-bit integer")
     return int(parsed)
 
 
@@ -969,17 +977,21 @@ def _probe_geometry_search_roots(
     data_root: Path | None,
 ) -> list[Path]:
     roots: list[Path] = []
-    if data_root is not None:
-        roots.append(data_root.expanduser())
-    elif configured := os.environ.get("RF_MAPPING_PROBE_DATA_ROOT"):
-        roots.append(Path(configured).expanduser())
-
     source = json_path.expanduser()
     parents = tuple(source.parents)
     session = next(
         (parent for parent in parents if _RECORDING_SESSION_RE.fullmatch(parent.name)),
         None,
     )
+    data_boundary = next((parent for parent in parents if parent.name == "data"), None)
+    if data_root is not None:
+        roots.append(data_root.expanduser())
+    elif session is None and data_boundary is None:
+        # A global legacy directory must not replace a known recording's
+        # positions, even when that recording has no position companion.
+        if configured := os.environ.get("RF_MAPPING_PROBE_DATA_ROOT"):
+            roots.append(Path(configured).expanduser())
+
     if session is not None:
         boundary = next(
             (
@@ -993,10 +1005,7 @@ def _probe_geometry_search_roots(
             roots.append(parent)
             if parent == boundary:
                 break
-    elif data_boundary := next(
-        (parent for parent in parents if parent.name == "data"),
-        None,
-    ):
+    elif data_boundary is not None:
         for parent in parents:
             roots.append(parent)
             if parent == data_boundary:
@@ -1027,6 +1036,9 @@ def discover_probe_geometry_paths(
     and physical channels below ``data/waveform``. Both ``positions.probe``
     and the legacy ``positions.csv`` name are accepted in every supported
     layout; ``channels.csv`` remains the optional physical-channel companion.
+    Pass the RF document when RF and HD are both present; an HD/TC source on
+    its own uses its own session. Missing companions never select another
+    session implicitly.
     """
 
     source = Path(rf_path).expanduser()
@@ -1039,10 +1051,13 @@ def discover_probe_geometry_paths(
             resolved_positions = _resolve_existing_file(positions_path)
             if resolved_positions is None:
                 continue
+            resolved_channels = _resolve_existing_file(channels_path) if channels_path else None
+            if resolved_channels is None:
+                resolved_channels = _resolve_existing_file(resolved_positions.with_name("channels.csv"))
             candidate = (
                 probe_name,
                 resolved_positions,
-                _resolve_existing_file(channels_path) if channels_path else None,
+                resolved_channels,
             )
             try:
                 _read_probe_csv(

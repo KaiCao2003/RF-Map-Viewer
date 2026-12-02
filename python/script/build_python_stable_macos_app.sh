@@ -17,9 +17,11 @@ APP_ARCHITECTURE="$RF_MAPPING_APP_ARCHITECTURE"
 MINIMUM_MACOS_VERSION="$RF_MAPPING_MINIMUM_MACOS_VERSION"
 
 PYINSTALLER_VERSION="6.21.0"
+CERTIFI_VERSION="2026.11.20"
 NUMPY_VERSION="2.4.6"
 PILLOW_VERSION="12.3.0"
 TKINTERDND2_VERSION="0.6.2"
+PYOBJC_VERSION="13.1"
 MATPLOTLIB_VERSION="3.11.0"
 PYNAPPLE_VERSION="0.11.3"
 NUMBA_VERSION="0.66.0"
@@ -275,9 +277,12 @@ if ! "$BUILD_VENV/bin/python" -c \
   "import importlib.metadata as m
 expected = {
     'pyinstaller': '$PYINSTALLER_VERSION',
+    'certifi': '$CERTIFI_VERSION',
     'numpy': '$NUMPY_VERSION',
     'pillow': '$PILLOW_VERSION',
     'tkinterdnd2': '$TKINTERDND2_VERSION',
+    'pyobjc-core': '$PYOBJC_VERSION',
+    'pyobjc-framework-Cocoa': '$PYOBJC_VERSION',
     'matplotlib': '$MATPLOTLIB_VERSION',
     'pynapple': '$PYNAPPLE_VERSION',
     'numba': '$NUMBA_VERSION',
@@ -286,9 +291,12 @@ expected = {
 raise SystemExit(any(m.version(name) != version for name, version in expected.items()))"; then
   "$BUILD_VENV/bin/python" -m pip install --disable-pip-version-check \
     "pyinstaller==$PYINSTALLER_VERSION" \
+    "certifi==$CERTIFI_VERSION" \
     "numpy==$NUMPY_VERSION" \
     "pillow==$PILLOW_VERSION" \
     "tkinterdnd2==$TKINTERDND2_VERSION" \
+    "pyobjc-core==$PYOBJC_VERSION" \
+    "pyobjc-framework-Cocoa==$PYOBJC_VERSION" \
     "matplotlib==$MATPLOTLIB_VERSION" \
     "pynapple==$PYNAPPLE_VERSION" \
     "numba==$NUMBA_VERSION" \
@@ -339,6 +347,11 @@ run_pyinstaller() {
     --workpath "$WORK_DIR/build" \
     --specpath "$WORK_DIR" \
     --additional-hooks-dir "$PYINSTALLER_HOOKS" \
+    --hidden-import pynapple \
+    --hidden-import tkinter.simpledialog \
+    --hidden-import AppKit \
+    --hidden-import Foundation \
+    --hidden-import objc \
     --hidden-import matplotlib.backends.backend_tkagg \
     --exclude-module h5py \
     --add-data "$SUPPORT_DOCUMENTATION:." \
@@ -347,6 +360,11 @@ run_pyinstaller() {
 }
 
 run_pyinstaller
+cp "$ICON_MASTER" "$APP_RESOURCES/rf-mapping-viewer-icon-1024.png"
+UPDATER="$APP_BUNDLE/Contents/MacOS/RFMapUpdater"
+CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go -C "$ROOT_DIR/../release/updater" build -trimpath \
+  -ldflags "-s -w -X main.component=python -X main.currentVersion=$APP_VERSION -X main.currentBuild=$APP_BUILD" -o "$UPDATER" .
+[[ "$("$UPDATER" identity)" == "python $APP_VERSION $APP_BUILD" ]] || fail "Incorrect updater identity"
 
 "$PLIST_BUDDY" -c "Set :CFBundleDisplayName $APP_NAME" "$INFO_PLIST"
 "$PLIST_BUDDY" -c "Set :CFBundleShortVersionString $APP_VERSION" "$INFO_PLIST"
@@ -431,6 +449,8 @@ verify_arm64_macho_files
 "$APP_BINARY" --self-test "$SMOKE_JSON"
 "$APP_BINARY" --self-test-isolated "$SMOKE_JSON"
 "$APP_BINARY" --self-test-dnd
+"$BUILD_VENV/bin/python" "$ROOT_DIR/../release/build_addons.py" "$WORK_DIR/addon-smoke"
+"$APP_BINARY" --self-test-addons "$WORK_DIR/addon-smoke"
 INDEXED_SMOKE="$WORK_DIR/release-smoke.rfmap"
 OPTIONAL_METADATA_SMOKE="$WORK_DIR/release-smoke-optional-metadata.json"
 "$BUILD_VENV/bin/python" - "$SMOKE_JSON" "$INDEXED_SMOKE" "$OPTIONAL_METADATA_SMOKE" <<'PYTHON'

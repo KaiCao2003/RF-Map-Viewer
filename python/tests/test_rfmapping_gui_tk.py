@@ -22,6 +22,7 @@ import rfmapping_viewer.rf_model as rf_model_module
 import rfmapping_viewer.settings as settings_module
 import rfmapping_viewer.settings_window as settings_window_module
 import rfmapping_viewer.tk_support as tk_support_module
+from addon_test_support import install_test_tools
 from gui_test_support import base_payload, current_rf_payload, tk_test_root, write_payload
 
 
@@ -104,6 +105,7 @@ class TkViewerTests(unittest.TestCase):
         path = Path(self.directory.name) / "viewer.json"
         path.write_text(json.dumps(payload), encoding="utf-8")
         settings_path = Path(self.directory.name) / "settings.json"
+        install_test_tools(settings_path.parent, "ccg")
         lifecycle_platform = "darwin" if self._testMethodName in {
             "test_delayed_macos_document_open_never_opens_file_chooser",
             "test_macos_application_open_shows_nonmodal_welcome",
@@ -237,8 +239,8 @@ class TkViewerTests(unittest.TestCase):
         self.addCleanup(utility.destroy)
         with (
             mock.patch.object(gui.sys, "platform", "darwin"),
-            mock.patch(
-                "rfmapping_viewer.crosscorrelogram_window.CrossCorrelogramWindow",
+            mock.patch.object(
+                self.app._app_root._rfm_application.addons.module("ccg"), "CrossCorrelogramWindow",
                 return_value=utility,
             ) as constructor,
         ):
@@ -260,8 +262,8 @@ class TkViewerTests(unittest.TestCase):
         session = Path(self.directory.name) / "260922_1"
         self.app.data.path = session / "data" / "rfmap" / "ProbeB.rfmap"
         self.app._set_selected_unit_id(8)
-        with mock.patch(
-            "rfmapping_viewer.crosscorrelogram_window.CrossCorrelogramWindow",
+        with mock.patch.object(
+            self.app._app_root._rfm_application.addons.module("ccg"), "CrossCorrelogramWindow",
             return_value=utility,
         ) as constructor:
             self.app._open_crosscorrelogram()
@@ -304,7 +306,8 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(len(root._rfm_viewer_windows), 1)
 
     def test_closing_welcome_keeps_ccg_alive_until_its_own_close(self) -> None:
-        welcome = gui.RFMViewer()
+        with mock.patch.object(gui, "viewer_settings_path", return_value=Path(self.directory.name) / "settings.json"):
+            welcome = gui.RFMViewer()
         root = welcome._app_root
         welcome._open_crosscorrelogram()
         utility = root._rfm_crosscorrelogram_window
@@ -454,7 +457,7 @@ class TkViewerTests(unittest.TestCase):
         canvas.event_generate("<MouseWheel>", delta=-120)
         settings.update()
         self.assertGreater(canvas.yview()[0], 0.0)
-        form = canvas.winfo_children()[0]
+        form = settings.rf_zero_bin_threshold_entry.master
         last_control = next(
             child for child in form.winfo_children()
             if isinstance(child, tk_support_module.ttk.Spinbox)
@@ -733,8 +736,7 @@ class TkViewerTests(unittest.TestCase):
         second = self.app._open_json_window(self.app.data.path)
         self.assertIsNotNone(second)
         self.addCleanup(second.destroy)
-        self.app.pair_windows_var.set(True)
-        self.app._on_pair_windows_toggled()
+        self.app._set_sync_partners([second])
         self.app._toggle_rf_subtraction()
         self.app.range_start_ms_var.set("8")
         self.app.range_end_ms_var.set("16")
@@ -812,7 +814,8 @@ class TkViewerTests(unittest.TestCase):
         settings.rf_subtract_end_var.set("50")  # An unrelated, unsaved edit.
         self.app._bind_unit_filter_shortcut()
         canvas = self.app.canvases["rf"]
-        sequences = ["<Command-Shift-period>", "<Command-Shift-greater>"]
+        primary = "Command" if sys.platform == "darwin" else "Control"
+        sequences = [f"<{primary}-Shift-period>", f"<{primary}-Shift-greater>"]
         # Xvfb cannot map kana_fullstop to a keycode and generates "??".
         # Exercise the IME keysym on Aqua, where the physical key reports it.
         if self.app.tk.call("tk", "windowingsystem") == "aqua":
@@ -1010,8 +1013,7 @@ class TkViewerTests(unittest.TestCase):
             mock.patch.object(other.data, "zero_spike_spatial_bin_count", side_effect=lambda index, *_: index),
         ):
             self.app._set_selected_unit_id(8)
-            self.app.pair_windows_var.set(True)
-            self.app._on_pair_windows_toggled()
+            self.app._set_sync_partners([other])
             self.app._update_all()
             self.assertEqual(other._selected_unit_id_value(), 8)
             cached.add(1)
@@ -1019,7 +1021,7 @@ class TkViewerTests(unittest.TestCase):
             self.app._poll_unit_cache()
             self.assertEqual(self.app._selected_unit_id_value(), 7)
             self.assertEqual(other._selected_unit_id_value(), 7)
-            self.assertEqual(self.app._app_root._rfm_pairing_state.unit_id, 7)
+            self.assertEqual(self.app._pair_group.state.unit_id, 7)
             self.assertEqual(other._unit_combo_unit_ids, [7])
 
     def test_all_filtered_is_nonfatal_and_blocks_empty_figure_composer(self) -> None:
@@ -1137,6 +1139,19 @@ class TkViewerTests(unittest.TestCase):
         self.assertIsNot(self.app._timeline_preview_images[-1], first_atlas)
         self.assertNotEqual(self.app._timeline_preview_cache_key, first_cache_key)
 
+    def test_inspector_smoothed_readout_matches_displayed_maps(self) -> None:
+        self.app.smooth_radius_var.set(2)
+        self.app.x_bins_var.set(2)
+        self.app.flip_y_var.set(True)
+        values, xs, ys = self.app._prepare_rf_plot_matrix()
+        delay, entropy, _, _ = self.app._grouped_temporal_metric_matrices()
+        for row, yg in enumerate(ys):
+            for col, xg in enumerate(xs):
+                _cell, _bins, response, _total, temporal = self.app._displayed_cell_readout((*yg, *xg))
+                self.assertAlmostEqual(response, values[row][col])
+                self.assertAlmostEqual(temporal[1], delay[row][col])
+                self.assertAlmostEqual(temporal[2], entropy[row][col])
+
     def test_same_cell_hover_reuses_computed_text(self) -> None:
         self.app.notebook.select(0)
         self.app.update()
@@ -1185,16 +1200,53 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(callback_errors, [])
 
     def test_figure_composer_constructs_and_finishes_background_preview(self) -> None:
+        self.app.notebook.select(0)
+        tuning = companions_module.TuningCurveData(
+            path=self.app.data.path.with_suffix(".tc"),
+            curves={unit: tuple(float(i % 30) for i in range(180)) for unit in (7, 8)},
+        )
+        self.app.data.hd_tuning = lambda _session=None: tuning
         composer = figure_composer_module.FigureExportWindow(self.app)
         self.addCleanup(lambda: composer.winfo_exists() and composer.destroy())
-        deadline = __import__("time").monotonic() + 5.0
-        while __import__("time").monotonic() < deadline:
-            self.app.update()
-            if composer.page_canvas._photo is not None:
-                break
-        self.assertNotIn("AttributeError", str(composer.preview_label.cget("text")))
-        self.assertIsNotNone(composer.page_canvas._photo)
-        self.assertEqual(composer.preview_status.cget("text"), "")
+        callback_errors = []
+        self.app._app_root.report_callback_exception = lambda *exc: callback_errors.append(exc)
+
+        def finish_preview():
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                self.app.update()
+                if (composer._preview_after is None
+                        and composer._preview_future is None
+                        and composer.page_canvas._image is not None):
+                    break
+                time.sleep(0.01)
+            self.assertEqual(callback_errors, [])
+            self.assertEqual(composer.page_canvas._message, "")
+            self.assertIsNotNone(composer.page_canvas._photo)
+            self.assertEqual(composer.preview_status.cget("text"), "")
+
+        finish_preview()
+        original_pixels = composer.page_canvas._image.tobytes()
+        composer.view_combo.current(
+            composer.available_kinds.index(figure_composer_module.PlotKind.HD_LINE)
+        )
+        composer._add_plot()
+        finish_preview()
+        self.assertEqual(len(composer.pages[0]["plots"]), 2)
+        self.assertNotEqual(composer.page_canvas._image.tobytes(), original_pixels)
+        self.assertEqual(
+            [composer.page_canvas.type(item) for item in composer.page_canvas.find_all()].count("image"),
+            1,
+        )
+        composer.geometry("1160x800")
+        self.app.update()
+        composer._auto_arrange()
+        finish_preview()
+        composer._show_preview_error(ValueError("injected preview failure"))
+        self.assertIsNone(composer.page_canvas._image)
+        self.assertIn("injected preview failure", composer.page_canvas._message)
+        composer._schedule_preview()
+        finish_preview()
 
     def test_figure_composer_reopens_after_native_and_direct_close(self) -> None:
         root = self.app._app_root
@@ -1400,12 +1452,21 @@ class TkViewerTests(unittest.TestCase):
         self.assertIs(self.app.cell_label.master, self.app.unit_info_pane)
         self.assertIs(self.app.cell_label.winfo_toplevel(), self.app.inspector_window)
         self.assertFalse(self.app.inspector_window.winfo_ismapped())
-        self.assertLessEqual(self.app.waveform_pane.winfo_height(), 200)
+        self.assertGreaterEqual(self.app.waveform_canvas.winfo_height(), 220)
+        self.assertEqual(int(self.app.waveform_subtitle_label.grid_info()["row"]), 0)
+        self.assertIn(str(self.app.waveform_subtitle_label.cget("wraplength")), ("", "0"))
+        self.assertGreaterEqual(
+            self.app.waveform_subtitle_label.winfo_width(),
+            self.app.waveform_subtitle_label.winfo_reqwidth(),
+        )
         self.assertFalse(self.app.tuning_curve_status_label.winfo_ismapped())
         self.assertIn("bin", self.app.cell_label.cget("text"))
         self.assertIn("cluster 7", self.app.unit_stats_label.cget("text"))
         self.assertGreater(len(self.app.canvases["waveform"].find_all()), 20)
-        self.assertIn("Same x column", self.app.waveform_subtitle_label.cget("text"))
+        self.assertEqual(
+            self.app.waveform_subtitle_label.cget("text"),
+            "5 ch · PTP 80 µV",
+        )
         self.assertTrue(self.app.waveform_canvas.bind("<Double-Button-1>"))
 
         self.app._toggle_waveform_zoom()
@@ -1438,7 +1499,7 @@ class TkViewerTests(unittest.TestCase):
 
         wait_for_payload((7, "same_shank"))
         self.assertEqual(self.app.waveform_channel_mode_var.get(), "same_shank")
-        self.assertIn("Same shank", self.app.waveform_subtitle_label.cget("text"))
+        self.assertEqual(self.app.waveform_subtitle_label.cget("text"), "5 ch · PTP 80 µV")
         saved = json.loads(
             self.app._app_root._rfm_settings_path.read_text(encoding="utf-8")
         )
@@ -1609,14 +1670,39 @@ class TkViewerTests(unittest.TestCase):
         ]
         self.assertEqual(separator_children, [])
 
-    def test_pairing_status_reports_matching_unit_lists(self) -> None:
+    def test_sync_picker_modifier_click_selects_multiple_documents(self) -> None:
+        peers = [self.app._open_json_window(self.app.data.path) for _ in range(3)]
+        for peer in peers:
+            self.addCleanup(peer.destroy)
+        self.app.pair_windows_button.invoke()
+        picker = next(child for child in self.app.winfo_children() if isinstance(child, gui.SyncGroupPicker))
+        self.addCleanup(picker.destroy)
+        picker.update()
+        items = picker.tree.get_children()
+        self.assertEqual(len(items), 3)
+        self.assertTrue(picker.apply_button.instate(["disabled"]))
+        modifier = "Command" if picker.tk.call("tk", "windowingsystem") == "aqua" else "Control"
+        for item in (items[0], items[2]):
+            x, y, width, height = picker.tree.bbox(item, "file")
+            picker.tree.event_generate(f"<{modifier}-Button-1>", x=x + width // 2, y=y + height // 2)
+        picker.update()
+        self.assertEqual(picker.tree.selection(), (items[0], items[2]))
+        picker.apply_button.invoke()
+        self.assertIsNotNone(self.app._pair_group)
+        self.assertIs(self.app._pair_group, peers[0]._pair_group)
+        self.assertIs(self.app._pair_group, peers[2]._pair_group)
+        self.assertIsNone(peers[1]._pair_group)
+
+    def test_documents_show_their_sync_group(self) -> None:
         second = self.app._open_json_window(self.app.data.path)
         self.assertIsNotNone(second)
         assert second is not None
         self.addCleanup(second.destroy)
 
-        self.assertIn("matching unit lists", self.app.pair_status_label.cget("text"))
-        self.assertIn("matching unit lists", second.pair_status_label.cget("text"))
+        self.app._set_sync_partners([second])
+        self.assertEqual(self.app.pair_windows_button.cget("text"), "Sync group 1…")
+        self.assertEqual(second.pair_windows_button.cget("text"), "Sync group 1…")
+        self.assertEqual(second.pair_status_label.cget("text"), "")
 
     def test_paired_filter_settings_reconcile_one_shared_visible_unit(self) -> None:
         payload = current_rf_payload({
@@ -1642,8 +1728,7 @@ class TkViewerTests(unittest.TestCase):
         assert second is not None
         self.addCleanup(second.destroy)
 
-        self.app.pair_windows_var.set(True)
-        self.app._on_pair_windows_toggled()
+        self.app._set_sync_partners([second])
         self.app._set_selected_unit_id(8)
         self.app._publish_pairing_state_if_changed()
         self.assertEqual(second._selected_unit_id_value(), 8)
@@ -1665,7 +1750,7 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(second._unit_navigation_ids(), [7])
         self.assertEqual(self.app._selected_unit_id_value(), 7)
         self.assertEqual(second._selected_unit_id_value(), 7)
-        self.assertEqual(self.app._app_root._rfm_pairing_state.unit_id, 7)
+        self.assertEqual(self.app._pair_group.state.unit_id, 7)
 
     def test_pairing_status_warns_when_unit_lists_differ(self) -> None:
         payload = json.loads(self.app.data.path.read_text(encoding="utf-8"))
@@ -1678,6 +1763,7 @@ class TkViewerTests(unittest.TestCase):
         assert second is not None
         self.addCleanup(second.destroy)
 
+        self.app._set_sync_partners([second])
         self.assertIn("Unit lists differ", self.app.pair_status_label.cget("text"))
         self.assertIn("Unit lists differ", second.pair_status_label.cget("text"))
 
@@ -1717,8 +1803,7 @@ class TkViewerTests(unittest.TestCase):
         self.addCleanup(sync_one.destroy)
         self.addCleanup(sync_two.destroy)
 
-        self.app.pair_windows_var.set(True)
-        self.app._on_pair_windows_toggled()
+        self.app._set_sync_partners([sync_one, sync_two])
         self.assertEqual(self.app._unit_combo_unit_ids, [1, 2, 3, 5, 6, 7])
 
         self.app._step_unit(1)
@@ -1868,9 +1953,38 @@ class TkViewerTests(unittest.TestCase):
                 self.assertEqual(self.app.palette_var.get(), "Viridis")
                 self.assertEqual(self.app.polar_layout_var.get(), before)
 
+    def test_caps_lock_preserves_open_export_and_close_shortcuts(self) -> None:
+        canvas = self.app.canvases["timeline"]
+        canvas.focus_force()
+        self.app.update()
+        primary = "Command" if sys.platform == "darwin" else "Control"
+        primary_state = 0x0008 if primary == "Command" else 0x0004
+        for lock_state in (0, 0x0002):
+            for key, action_name in (
+                ("o", "_open_json"), ("e", "_open_figure_exporter"),
+                ("w", "_close_window"),
+            ):
+                with self.subTest(key=key, lock_state=lock_state):
+                    with mock.patch.object(self.app, action_name) as action:
+                        canvas.event_generate("<KeyPress>", keysym=key, state=primary_state | lock_state)
+                        self.app.update()
+                        action.assert_called_once_with()
+            with self.subTest(key="Shift+e", lock_state=lock_state):
+                with (
+                    mock.patch.object(self.app, "_export_current_matrix") as matrix,
+                    mock.patch.object(self.app, "_open_figure_exporter") as figure,
+                ):
+                    canvas.event_generate("<KeyPress>", keysym="e", state=primary_state | lock_state | 0x0001)
+                    self.app.update()
+                    matrix.assert_called_once_with()
+                    figure.assert_not_called()
+
     def test_native_arrow_flags_work_through_tk_bindings(self) -> None:
-        # Cocoa marks arrows as keypad/function keys even without a held Fn key.
-        state = 0x0060 if self.app.tk.call("tk", "windowingsystem") == "aqua" else 0x0010
+        # Windows uses an extended-key flag for arrows and Mod1 for NumLock;
+        # Cocoa uses keypad/function flags, while X11 uses Mod2 for NumLock.
+        state = {"aqua": 0x0060, "win32": 0x40008, "x11": 0x0010}[
+            self.app.tk.call("tk", "windowingsystem")
+        ]
         self.app.notebook.focus_force()
         self.app.update()
         self.app.notebook.event_generate("<KeyPress-Right>", state=state)
@@ -1881,16 +1995,71 @@ class TkViewerTests(unittest.TestCase):
         self.app.update()
         self.assertEqual(self.app.bin_var.get(), 4)
 
+    @unittest.skipUnless(sys.platform == "win32", "requires native Windows keyboard input")
+    def test_native_windows_navigation_shortcuts_and_editable_text(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+        user32.keybd_event.argtypes = (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
+
+        def await_event(condition):
+            deadline = time.monotonic() + 3
+            while not condition() and time.monotonic() < deadline:
+                self.app.update()
+                time.sleep(0.01)
+            self.assertTrue(condition())
+
+        def press(widget, *keys):
+            window = widget.winfo_toplevel()
+            window.lift()
+            hwnd = user32.GetAncestor(window.winfo_id(), 2)  # GA_ROOT
+            user32.SetForegroundWindow(hwnd)
+            widget.focus_force()
+            self.app.update()
+            # Inject only after proving the test window owns the active desktop.
+            self.assertEqual(user32.GetForegroundWindow(), hwnd)
+            for key in keys:
+                scan = user32.MapVirtualKeyW(key, 0)
+                user32.keybd_event(key, scan, 1 if key == 0x27 else 0, 0)
+            for key in reversed(keys):
+                scan = user32.MapVirtualKeyW(key, 0)
+                user32.keybd_event(key, scan, 3 if key == 0x27 else 2, 0)
+
+        self.app.unit_idx.set(0)
+        press(self.app.notebook, 0x27)  # extended Right arrow
+        await_event(lambda: self.app.unit_idx.get() == 1)
+
+        editor = self.app.time_res_spin
+        editor.set("8")
+        editor.selection_range(0, "end")
+        selected_tab = self.app.notebook.select()
+        press(editor, ord("1"))
+        await_event(lambda: editor.get() == "1")
+        self.assertEqual(self.app.notebook.select(), selected_tab)
+
+        root = self.app._app_root
+        press(self.app.notebook, 0x11, 0xBC)  # Ctrl+comma opens Settings
+        await_event(lambda: root._rfm_settings_window is not None)
+        press(root._rfm_settings_window, 0x11, ord("W"))
+        await_event(lambda: root._rfm_settings_window is None)
+
     @unittest.skipUnless(sys.platform == "darwin", "requires Cocoa key events")
     def test_native_macos_keys_reach_the_document_after_opening(self) -> None:
         # Cocoa retains the process's first Tcl interpreter for native menus.
         # The suite destroys Tk roots between tests; use the app's real lifecycle
         # (one interpreter per process) for native event dispatch.
+        # Nine captures and the reload, layout, and fullscreen waits allow
+        # 140 seconds in total, before process startup and Cocoa event dispatch.
         result = subprocess.run(
             [sys.executable, str(Path(__file__).with_name("macos_viewer_smoke.py")),
              str(self.app.data.path)],
             cwd=Path(__file__).resolve().parents[1],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=180,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -1934,9 +2103,9 @@ class TkViewerTests(unittest.TestCase):
                 self.assertTrue(self.app.polar_layout_var.get())
 
     def test_modified_keys_do_not_trigger_plain_view_shortcuts(self) -> None:
-        modifiers = ["Control", "Command", "Alt"]
+        modifiers = ["Control", "Alt"]
         if self.app.tk.call("tk", "windowingsystem") == "aqua":
-            modifiers.append("Option")
+            modifiers.extend(("Command", "Option"))
         for widget in (self.app.canvases["timeline"], self.app.notebook):
             widget.focus_force()
             self.app.update()
@@ -2124,7 +2293,12 @@ class TkViewerTests(unittest.TestCase):
         original_info = tk_support_module.messagebox.showinfo
         self.addCleanup(setattr, tk_support_module.filedialog, "asksaveasfilename", original_ask)
         self.addCleanup(setattr, tk_support_module.messagebox, "showinfo", original_info)
-        tk_support_module.filedialog.asksaveasfilename = lambda **_kwargs: str(destination)
+
+        def choose_destination(**options):
+            self.assertIs(options["parent"], self.app)
+            return str(destination)
+
+        tk_support_module.filedialog.asksaveasfilename = choose_destination
         tk_support_module.messagebox.showinfo = lambda *_args, **_kwargs: None
 
         self.app.value_mode_var.set(constants_module.VALUE_MODE_RATE)
@@ -2287,6 +2461,7 @@ class TkViewerTests(unittest.TestCase):
         self.app.selected_cell = (0, 1, 0, 1)
         self.app._update_cell_label()
         self.app._show_inspector()
+        self.app.inspector_window.notebook.select(0)
         self.app.update()
         self.assertGreaterEqual(
             self.app.unit_stats_label.winfo_width(),
@@ -2755,7 +2930,7 @@ class TkViewerTests(unittest.TestCase):
         self.addCleanup(settings.destroy)
         self.assertEqual(
             [settings.notebook.tab(tab, "text") for tab in settings.notebook.tabs()],
-            ["General", "RF Map", "Waveform", "Tuning Curve"],
+            ["General", "RF Map", "Waveform", "Tuning Curve", "Paths"],
         )
 
         settings.show_tuning_curve_var.set(False)
@@ -2831,6 +3006,53 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(saved["tuning_layout"], "Stacked")
         self.assertTrue(saved["tuning_compare_scale"])
         self.assertTrue(saved["rf_polar_layout"])
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires native macOS window rendering")
+    def test_macos_settings_tabs_and_inspector_accept_their_status_colors(self) -> None:
+        self.app._show_settings()
+        settings = self.app._app_root._rfm_settings_window
+        self.addCleanup(settings._close)
+        for tab in settings.notebook.tabs():
+            settings.notebook.select(tab)
+            settings.update_idletasks()
+            self.assertTrue(settings.nametowidget(tab).winfo_ismapped())
+            canvas = settings._tab_canvases[tab]
+            self.assertGreaterEqual(canvas.bbox("all")[3], canvas.winfo_height())
+        self.app._show_inspector()
+        inspector = self.app.inspector_window
+        inspector.update_idletasks()
+        self.assertTrue(inspector.winfo_ismapped())
+        self.assertGreaterEqual(inspector.result_cards_frame.winfo_height(), inspector._results_canvas.winfo_height())
+        color = tk_support_module.ttk.Style(inspector).lookup("InspectorDetection.TLabel", "foreground")
+        self.assertTrue(inspector.winfo_rgb(color))
+
+    def test_aqua_document_commands_remain_available_with_sidebar_folded(self) -> None:
+        if not self.app._mac_workspace:
+            self.skipTest("Requires the native macOS document toolbar")
+        toolbar = self.app.unit_combo.master
+        self.assertIs(toolbar.master, self.app)
+        self.assertEqual(int(toolbar.grid_info()["columnspan"]), 2)
+        for button, key in ((self.app.previous_unit_button, "previous"), (self.app.next_unit_button, "next"),
+                            (self.app.probe_fold_button, "leading")):
+            icon = self.app._pane_icons[key]
+            self.assertGreater(icon.width(), 0)
+            self.assertGreaterEqual(button.winfo_reqwidth(), icon.width())
+            if key == "leading":
+                self.assertGreater(icon.width(), icon.height())
+            else:
+                self.assertLess(icon.width(), icon.height())
+            if "nsimage" in self.app.tk.call("image", "types"):
+                self.assertEqual(self.app.tk.call("image", "type", str(icon)), "nsimage")
+        for collapsed in (False, True):
+            self.app.probe_collapsed_var.set(collapsed)
+            self.app._sync_probe_collapsed_state()
+            self.app.update_idletasks()
+            for control in (
+                self.app.probe_fold_button, self.app.unit_combo, self.app.pair_windows_button,
+                self.app.open_toolbar_button, self.app.export_toolbar_button,
+            ):
+                self.assertTrue(control.winfo_ismapped(), control)
+            self.assertEqual(bool(self.app.sidebar_panel.winfo_ismapped()), not collapsed)
 
     def test_probe_and_tuning_views_fold_and_restore(self) -> None:
         self.app.notebook.select(0)
@@ -3131,7 +3353,7 @@ class TkViewerTests(unittest.TestCase):
         self.app._optional_autoload_generation += 1
         generation = self.app._optional_autoload_generation
         with (
-            mock.patch.object(gui, "discover_probe_geometry", side_effect=slow_probe),
+            mock.patch.object(gui, "discover_probe_geometry_paths", side_effect=slow_probe),
             mock.patch.object(gui, "discover_tuning_curve_path", return_value=None),
         ):
             started = time.perf_counter()
@@ -3169,7 +3391,7 @@ class TkViewerTests(unittest.TestCase):
         with (
             mock.patch.object(
                 gui,
-                "discover_probe_geometry",
+                "discover_probe_geometry_paths",
                 side_effect=AssertionError("must not run on Tk"),
             ),
             mock.patch.object(
@@ -3204,12 +3426,14 @@ class TkViewerTests(unittest.TestCase):
 
         with mock.patch.object(
             gui,
-            "discover_probe_geometry",
+            "discover_probe_geometry_paths",
             side_effect=RuntimeError("unexpected discovery failure"),
         ):
             self.app._optional_autoload_worker(snapshot)
 
         result = self.app._optional_result_queue.get_nowait()
+        while result.get("loading") is not None:
+            result = self.app._optional_result_queue.get_nowait()
         self.assertEqual(result["generation"], 99)
         self.assertIn("unexpected discovery failure", str(result["worker_error"]))
 
@@ -3483,8 +3707,7 @@ class TkViewerTests(unittest.TestCase):
         self.assertIsNotNone(paired)
         assert paired is not None
         self.addCleanup(paired.destroy)
-        self.app.pair_windows_var.set(True)
-        self.app._on_pair_windows_toggled()
+        self.app._set_sync_partners([paired])
         self.app._app_root._rfm_active_viewer = self.app
         self.app._show_settings()
         settings = self.app._app_root._rfm_settings_window
@@ -3528,7 +3751,7 @@ class TkViewerTests(unittest.TestCase):
         second._show_settings()
 
         self.assertIs(settings.owner, second)
-        self.assertEqual(settings.transient(), str(second))
+        self.assertEqual(settings.transient(), str(second.winfo_toplevel()))
 
     def test_optional_file_drop_returns_copy_only_after_successful_load(self) -> None:
         event = SimpleNamespace(data=str(Path(self.directory.name) / "tuning_curves.json"))
@@ -3646,15 +3869,19 @@ class TkViewerTests(unittest.TestCase):
     def test_inspector_opens_from_view_menu_updates_and_closes_independently(self) -> None:
         self.app.notebook.select(0)
         self.app._update_all()
-        self.app.update_idletasks()
+        self.app.update()
         inspector = self.app.inspector_window
         self.assertFalse(inspector.winfo_ismapped())
         self.assertFalse(self.app.cell_label.winfo_ismapped())
         self.assertFalse(self.app.unit_stats_label.winfo_ismapped())
         initial_rf_size = (self.app.canvases["rf"].winfo_width(), self.app.canvases["rf"].winfo_height())
         self.app._view_menu.invoke("Inspector…")
-        self.app.update_idletasks()
+        # Deiconifying also queues native map events for the Notebook's children.
+        self.app.update()
         self.assertTrue(inspector.winfo_ismapped())
+        self.assertEqual(inspector.notebook.index("current"), 1)
+        inspector.notebook.select(0)
+        self.app.update()
         self.assertTrue(self.app.cell_label.winfo_ismapped())
         self.assertIn("bin", self.app.cell_label.cget("text"))
         self.assertTrue(self.app.unit_stats_label.winfo_ismapped())
@@ -3672,17 +3899,17 @@ class TkViewerTests(unittest.TestCase):
         self.assertIn("cluster 8", self.app.unit_stats_label.cget("text"))
         self.assertNotEqual(self.app.cell_label.cget("text"), previous_response)
         inspector.tk.call(inspector.protocol("WM_DELETE_WINDOW"))
-        self.app.update_idletasks()
+        self.app.update()
         self.assertFalse(inspector.winfo_ismapped())
         self.assertTrue(self.app.winfo_ismapped())
         self.app._view_menu.invoke("Inspector…")
-        self.app.update_idletasks()
+        self.app.update()
         self.assertIs(self.app.inspector_window, inspector)
         self.assertTrue(inspector.winfo_ismapped())
         inspector.focus_force()
         self.app.update()
         self.app._app_root._rfm_application.close_active_window()
-        self.app.update_idletasks()
+        self.app.update()
         self.assertFalse(inspector.winfo_ismapped())
         self.assertTrue(self.app.winfo_ismapped())
         self.app._view_menu.invoke("Inspector…")

@@ -12,7 +12,7 @@ import rfmapping_gui as gui
 from gui_test_support import current_rf_payload, tk_test_root
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.rf_results import RFResultSource
-from rfmapping_viewer.settings import ViewerSettings, save_viewer_settings
+from rfmapping_viewer.settings import ViewerSettings, load_viewer_settings, save_viewer_settings
 from rfmapping_viewer.tk_support import TK_AVAILABLE, tk, ttk
 from test_rf_results import write_result
 
@@ -136,7 +136,7 @@ def test_settings_wheel_scrolls_over_form_controls_before_their_classes_and_clea
     settings.notebook.select(settings._tab_widget_by_name["RF Map"])
     settings.update()
     canvas = settings._tab_canvases[str(settings.notebook.select())]
-    form = canvas.winfo_children()[0]
+    form = settings.rf_zero_bin_threshold_entry.master
     widgets = [canvas, form]
     for kind in (ttk.Label, ttk.Entry, ttk.Combobox, ttk.Spinbox):
         widgets.append(next(widget for widget in form.winfo_children() if isinstance(widget, kind)))
@@ -168,7 +168,7 @@ def test_settings_precise_touchpad_scroll_uses_only_vertical_pixel_delta(app):
     settings.notebook.select(settings._tab_widget_by_name["RF Map"])
     settings.update()
     canvas = settings._tab_canvases[str(settings.notebook.select())]
-    form = canvas.winfo_children()[0]
+    form = settings.rf_zero_bin_threshold_entry.master
     combo = next(widget for widget in form.winfo_children() if isinstance(widget, ttk.Combobox))
     value = combo.get()
     canvas.yview_moveto(0)
@@ -193,7 +193,7 @@ def test_settings_precise_scroll_moves_actual_canvas_by_scaled_pixels(app):
     settings.notebook.select(settings._tab_widget_by_name["RF Map"])
     settings.update()
     canvas = settings._tab_canvases[str(settings.notebook.select())]
-    form = canvas.winfo_children()[0]
+    form = settings.rf_zero_bin_threshold_entry.master
     combo = next(widget for widget in form.winfo_children() if isinstance(widget, ttk.Combobox))
     created = []
     # Exercise the real Canvas even on Tk 8.6, which has no native precise
@@ -360,15 +360,95 @@ def test_all_four_checkboxes_preserve_each_polarity_and_native_bins(app, polar):
     assert {path: path.read_bytes() for path in originals} == originals
 
 
-def test_overlay_shortcuts_toggle_one_layer_and_clear_all(app):
+def test_overlay_shortcuts_toggle_one_layer_and_preserve_choices_when_hidden(app):
     app.rf_result_overlay_checks["inhibitory_1d"].invoke()
     app._toggle_rf_result_overlay("excitatory_1d")
     assert app.settings.rf_result_overlay_layers == ("excitatory_2d", "inhibitory_1d")
     app._toggle_rf_result_overlay("excitatory_1d")
     assert app.settings.rf_result_overlay_layers == ("excitatory_2d", "excitatory_1d", "inhibitory_1d")
     app._toggle_rf_result_overlay(None)
-    assert app.settings.rf_result_overlay_layers == ()
-    assert not any(variable.get() for variable in app.rf_result_overlay_vars.values())
+    selected = ("excitatory_2d", "excitatory_1d", "inhibitory_1d")
+    assert app.settings.rf_result_overlay_layers == selected
+    assert not app.settings.rf_result_overlay_enabled
+    assert tuple(layer for layer, variable in app.rf_result_overlay_vars.items() if variable.get()) == selected
+    draw(app, "rf")
+    assert not native_overlay(app)
+    app._toggle_rf_result_overlay(None)
+    draw(app, "rf")
+    assert app.settings.rf_result_overlay_enabled
+    assert app.settings.rf_result_overlay_layers == selected
+    assert native_overlay(app)
+
+
+def test_document_and_settings_controls_use_their_own_tk_interpreter(app, tmp_path, monkeypatch):
+    # An embedded viewer can start while another Tk application owns the default interpreter.
+    monkeypatch.setattr(tk, "_default_root", app._app_root)
+    monkeypatch.setattr(gui, "viewer_settings_path", lambda: tmp_path / "other-settings.json")
+    monkeypatch.setattr(gui, "record_recent_document", lambda path: None)
+    monkeypatch.setattr(gui, "list_recent_documents", lambda: [])
+    other = gui.RFMViewer(RFMappingData(app.data.path))
+    try:
+        other._toggle_display_controls()
+        other.update()
+        other.rf_result_overlay_checks["inhibitory_1d"].invoke()
+        assert "inhibitory_1d" in other.settings.rf_result_overlay_layers
+        assert "inhibitory_1d" not in app.settings.rf_result_overlay_layers
+
+        other._show_settings()
+        dialog = other._app_root._rfm_settings_window
+        entry = dialog.rf_result_overlay_width_entry
+        entry.delete(0, "end")
+        entry.insert(0, "2.5")
+        assert dialog.rf_result_overlay_width_var.get() == "2.5"
+    finally:
+        other._quit_application()
+
+
+def test_overlay_last_selection_is_saved_without_other_window_settings(app):
+    defaults = app._app_root._rfm_settings
+    app.settings = replace(app.settings, rf_palette="Viridis")
+    app._show_settings()
+    settings_window = app._app_root._rfm_settings_window
+    settings_window.rf_sum_start_var.set("25")
+
+    app.rf_result_overlay_checks["inhibitory_1d"].invoke()
+    app._toggle_rf_result_overlay("excitatory_1d")
+    app._toggle_rf_result_overlay(None)
+    expected = replace(
+        defaults, rf_result_overlay_enabled=False,
+        rf_result_overlay_layers=("excitatory_2d", "inhibitory_1d"),
+    )
+    assert load_viewer_settings(app._app_root._rfm_settings_path) == expected
+    assert app._app_root._rfm_settings == expected
+    assert app.settings.rf_palette == "Viridis"
+    assert not settings_window.rf_result_overlay_enabled_var.get()
+    assert tuple(
+        layer for layer, variable in settings_window.rf_result_overlay_vars.items()
+        if variable.get()
+    ) == expected.rf_result_overlay_layers
+    assert settings_window.rf_sum_start_var.get() == "25"
+
+    app._toggle_rf_result_overlay(None)
+    expected = replace(expected, rf_result_overlay_enabled=True)
+    assert load_viewer_settings(app._app_root._rfm_settings_path) == expected
+    assert app._app_root._rfm_settings == expected
+
+
+@pytest.mark.parametrize("polar", [False, True])
+def test_overlay_master_switch_preserves_layers_and_results_view(app, polar):
+    app.polar_layout_var.set(polar)
+    draw(app, "rf")
+    original = native_overlay(app)
+    layers = app.settings.rf_result_overlay_layers
+    app.rf_result_overlay_toggle.invoke()
+    draw(app, "rf")
+    assert not native_overlay(app)
+    assert app.settings.rf_result_overlay_layers == layers
+    draw(app, "results")
+    assert native_overlay(app)
+    app.rf_result_overlay_toggle.invoke()
+    draw(app, "rf")
+    assert native_overlay(app) == original
 
 
 def test_pooled_display_bins_preserve_native_boundaries_without_false_overlap(app):
@@ -427,9 +507,10 @@ def test_inspector_is_on_demand_reusable_and_closes_with_document(app):
     assert inspector.state() == "normal"
     assert app.focus_get().winfo_toplevel() is inspector
     notebook = next(widget for widget in inspector.winfo_children() if isinstance(widget, ttk.Notebook))
+    assert notebook.index("current") == 1
     inspector.focus_get().event_generate("<Control-Tab>")
     inspector.update()
-    assert notebook.index("current") == 1
+    assert notebook.index("current") == 0
     assert "7" in inspector.unit_label.cget("text")
     assert "bin" in inspector.response_label.cget("text")
     details = inspector.result_text.get("1.0", "end")

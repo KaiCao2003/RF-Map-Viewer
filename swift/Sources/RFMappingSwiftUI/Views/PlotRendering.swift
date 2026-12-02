@@ -147,7 +147,8 @@ func drawHeatmap(
     palette: RFPalette?,
     valueSuffix: String = "",
     drawLegend: Bool = true,
-    drawInteraction: Bool = true
+    drawInteraction: Bool = true,
+    resultOnly: Bool = false
 ) {
     drawTitle(context: &context, title: title, subtitle: subtitle)
 
@@ -162,7 +163,7 @@ func drawHeatmap(
             let value = plot.matrix[displayY][groupIndex]
             let fill = palette.map { paletteColor(value, low: plot.low, high: plot.high, palette: $0) }
                 ?? delayColor(value, low: plot.low, high: plot.high)
-            context.fill(Path(rect), with: .color(fill))
+            context.fill(Path(rect), with: .color(resultOnly ? .white : fill))
         }
     }
 
@@ -293,7 +294,7 @@ func drawAxes(context: inout GraphicsContext, store: RFMappingStore, layout: Hea
     }
 
     context.draw(
-        Text("x position").font(.system(size: 11)).foregroundStyle(.secondary),
+        Text(data.xPositionsArePixels ? "x position (px)" : "x position").font(.system(size: 11)).foregroundStyle(.secondary),
         at: CGPoint(x: layout.x0 + layout.gridWidth / 2.0, y: layout.y0 + layout.gridHeight + 44),
         anchor: .center
     )

@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from rfmapping_viewer.rf_model import RFMappingData
 
+from rfmapping_viewer.spatial_geometry import angular_column, centered_edges
+from rfmapping_viewer.rf_dataset import _count_sum_dtype
 from rfmapping_viewer.constants import (
     AxisGroup,
     INNER_BLANK_ROWS,
@@ -352,7 +354,7 @@ def _rectangular_group_sums(
 ) -> np.ndarray:
     """Sum Cartesian products of inclusive rectangular groups in one batch."""
 
-    source = np.asarray(values, dtype=np.float64)
+    source = np.asarray(values)
     if source.ndim < 2:
         raise ValueError("spatial values must have at least two dimensions")
     n_y, n_x = source.shape[-2:]
@@ -378,18 +380,26 @@ def _rectangular_group_sums(
         [max(0, min(n_x - 1, max(group))) + 1 for group in x_groups],
         dtype=np.intp,
     )
+    # Hover readouts only request a small neighbourhood of displayed bins.
+    row0, row1 = int(y_starts.min()), int(y_stops.max())
+    col0, col1 = int(x_starts.min()), int(x_stops.max())
+    source = source[..., row0:row1, col0:col1]
+    y_starts -= row0
+    y_stops -= row0
+    x_starts -= col0
+    x_stops -= col0
+    dtype = (_count_sum_dtype(source, (row1 - row0) * (col1 - col0))
+             if source.dtype.kind in "iuO" else np.float64)
     integral = np.pad(
         source,
         [(0, 0)] * (source.ndim - 2) + [(1, 0), (1, 0)],
         mode="constant",
     )
-    integral = integral.cumsum(axis=-2).cumsum(axis=-1)
-    return (
-        integral[..., y_stops[:, None], x_stops[None, :]]
-        - integral[..., y_starts[:, None], x_stops[None, :]]
-        - integral[..., y_stops[:, None], x_starts[None, :]]
-        + integral[..., y_starts[:, None], x_starts[None, :]]
-    )
+    integral = integral.cumsum(axis=-2, dtype=dtype).cumsum(axis=-1, dtype=dtype)
+    # Subtract integer prefixes before converting to the displayed value.
+    right = integral[..., y_stops[:, None], x_stops[None, :]] - integral[..., y_starts[:, None], x_stops[None, :]]
+    left = integral[..., y_stops[:, None], x_starts[None, :]] - integral[..., y_starts[:, None], x_starts[None, :]]
+    return (right - left).astype(np.float64)
 
 
 def _nullable_array_list(values: np.ndarray) -> list:
@@ -645,7 +655,7 @@ def format_response_value(value: float | None, value_mode: str) -> str:
     if value is None:
         return "n/a"
     if value_mode == VALUE_MODE_COUNT:
-        return f"{value:.0f}"
+        return str(int(value)) if float(value).is_integer() else f"{value:.4g}"
     return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
@@ -820,7 +830,7 @@ def _polar_tile_pixel_runs(
     origin_x_fraction: float,
     origin_y_fraction: float,
     scale: float,
-    total_deg: float,
+    angular_edges: tuple[float, ...],
     rows: int,
     cols: int,
     ring_span: float = 1.0,
@@ -834,9 +844,6 @@ def _polar_tile_pixel_runs(
     center_y = origin_y_fraction + diameter / 2.0
     local_width = int(math.ceil(origin_x_fraction + diameter))
     local_height = int(math.ceil(origin_y_fraction + diameter))
-    column_span = total_deg / cols
-    theta_start = 90.0 + total_deg / 2.0
-    theta_end = 90.0 - total_deg / 2.0
     runs: list[tuple[int, int, int, int, int]] = []
 
     for pixel_y in range(local_height):
@@ -851,22 +858,8 @@ def _polar_tile_pixel_runs(
                 ring_idx = int((radius - INNER_BLANK_ROWS) / ring_span)
                 if 0 <= ring_idx < rows:
                     theta_deg = math.degrees(math.atan2(dy, dx))
-                    if total_deg >= 359.999:
-                        relative = (theta_start - theta_deg) % 360.0
-                    else:
-                        while theta_deg > theta_start:
-                            theta_deg -= 360.0
-                        while theta_deg < theta_end:
-                            theta_deg += 360.0
-                        if theta_end <= theta_deg <= theta_start:
-                            relative = theta_start - theta_deg
-                        else:
-                            relative = None
-                    if relative is not None:
-                        column = max(
-                            0,
-                            min(cols - 1, int(relative / column_span)),
-                        )
+                    column = angular_column(angular_edges, 90 - theta_deg)
+                    if column is not None:
                         value = ring_idx, column
 
             if value == run_value:
@@ -891,7 +884,7 @@ def polar_matrix_atlas_ppm_data(
             float,
             float,
             float,
-            float,
+            float | tuple[float, ...],
             list[int],
         ]
         | tuple[
@@ -899,7 +892,7 @@ def polar_matrix_atlas_ppm_data(
             float,
             float,
             float,
-            float,
+            float | tuple[float, ...],
             list[int],
             float,
         ]
@@ -921,7 +914,7 @@ def polar_matrix_atlas_ppm_data(
 
     for tile in tiles:
         if len(tile) == 6:
-            matrix, origin_x, origin_y, scale, total_deg, ring_rows = tile
+            matrix, origin_x, origin_y, scale, geometry, ring_rows = tile
             ring_span = 1.0
         else:
             (
@@ -929,7 +922,7 @@ def polar_matrix_atlas_ppm_data(
                 origin_x,
                 origin_y,
                 scale,
-                total_deg,
+                geometry,
                 ring_rows,
                 ring_span,
             ) = tile
@@ -971,7 +964,7 @@ def polar_matrix_atlas_ppm_data(
             float(origin_x - origin_x_floor),
             float(origin_y - origin_y_floor),
             scale,
-            float(total_deg),
+            centered_edges(cols, geometry) if isinstance(geometry, (int, float)) else geometry,
             rows,
             cols,
             float(ring_span),

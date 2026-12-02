@@ -1,53 +1,35 @@
-"""ADN unit selection in physical probe coordinates and session storage."""
+"""Named ROI unit selections in physical probe coordinates and session storage."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 import numpy as np
 
 from rfmapping_viewer.companions import ProbeGeometry
 from rfmapping_viewer.constants import _RECORDING_SESSION_RE
+from rfmapping_viewer.roi_files import (
+    ADN_DTYPE, _existing_selection, load_adn_units, remember_roi, roi_name, save_adn_units,
+)
 
 
-ADN_DTYPE = np.dtype([("probe", "U16"), ("unit_id", "i8")])
-
-
-def adn_selection_path(source: Path) -> Path | None:
-    """Use the open RF recording's session, independently of its geometry source."""
-
+def adn_selection_path(source: Path, label: str = "ROI") -> Path | None:
+    """Locate a named ROI beside the RF recording, independently of its geometry source."""
+    label = roi_name(label)
     for parent in source.parents:
         if _RECORDING_SESSION_RE.fullmatch(parent.name):
-            return parent / "data" / "adn_neuron.npy"
+            return parent / "data" / f"{label}_unit.npy"
     return None
 
 
-def _load_selection(path: Path) -> np.ndarray:
-    if not path.exists():
-        return np.empty(0, dtype=ADN_DTYPE)
-    rows = np.load(path, allow_pickle=False)
-    if rows.ndim != 1 or rows.dtype != ADN_DTYPE:
-        raise ValueError("ADN selection must contain probe (U16) and unit_id (int64) fields.")
-    return rows
-
-
-def load_adn_units(path: Path, probe_name: str) -> set[int]:
-    rows = _load_selection(path)
-    return set(map(int, rows["unit_id"][rows["probe"] == probe_name]))
-
-
-def save_adn_units(path: Path, probe_name: str, unit_ids: Iterable[int]) -> None:
-    """Replace this probe's annotation while preserving other probes in the session."""
-
-    rows = _load_selection(path)
-    ids = sorted(set(map(int, unit_ids)))
-    selected = np.empty(len(ids), dtype=ADN_DTYPE)
-    selected["probe"] = probe_name
-    selected["unit_id"] = ids
-    rows = np.concatenate((rows[rows["probe"] != probe_name], selected))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    np.save(path, rows, allow_pickle=False)
+def remembered_roi(source: Path, preference: Path) -> str:
+    try:
+        return roi_name(json.loads(preference.read_text(encoding="utf-8")))
+    except (OSError, ValueError, AttributeError, TypeError):
+        path = adn_selection_path(source, "adn")
+        return "adn" if path and _existing_selection(path).is_file() else "ROI"
 
 
 def unit_ids_in_polygon(

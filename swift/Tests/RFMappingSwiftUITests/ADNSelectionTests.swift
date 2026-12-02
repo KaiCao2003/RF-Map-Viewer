@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 import XCTest
 @testable import RFMappingSwiftUI
@@ -19,47 +18,30 @@ final class ADNSelectionTests: XCTestCase {
         return try XCTUnwrap(Data(base64Encoded: XCTUnwrap(fixtures[version])))
     }
 
-    private func geometry(_ units: [(Int, Double?, Double?)]) -> ProbeGeometry {
-        ProbeGeometry(
-            probeName: "ProbeA", positionsURL: URL(fileURLWithPath: "/positions.csv"),
-            channelsURL: nil, channels: [],
-            units: units.map { ProbeUnitPosition(unitID: $0.0, xMicrometers: $0.1, yMicrometers: $0.2) }
-        )
-    }
-
     func testSelectionPathUsesNearestRFRecordingSession() {
         let source = URL(fileURLWithPath: "/recordings/m21/261006/261006_3/data/rfmapping/ProbeA/regular.rfmap")
         XCTAssertEqual(
             ADNSelection.selectionURL(forRFURL: source)?.path,
-            "/recordings/m21/261006/261006_3/data/adn_neuron.npy"
+            "/recordings/m21/261006/261006_3/data/ROI_unit.npy"
         )
         XCTAssertNil(ADNSelection.selectionURL(forRFURL: URL(fileURLWithPath: "/exports/regular_261006_3_A.rfmap")))
     }
 
-    func testPolygonIncludesBoundariesAndDeduplicatesIDsInEitherDirection() {
-        let probe = geometry([(42, 5, 5), (8, 0, 5), (100, 10, 10), (17, 10.01, 5), (42, 5, 5)])
-        let polygon = [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 10, y: 10), CGPoint(x: 0, y: 10)]
-        XCTAssertEqual(ADNSelection.unitIDs(in: polygon, geometry: probe), [42, 8, 100])
-        XCTAssertEqual(ADNSelection.unitIDs(in: Array(polygon.reversed()), geometry: probe), [42, 8, 100])
-        XCTAssertEqual(ADNSelection.unitIDs(in: polygon + Array(polygon.prefix(1)), geometry: probe), [42, 8, 100])
-    }
-
-    func testConcavePolygonSkipsMissingAndNonfinitePositions() {
-        let probe = geometry([(1, 1, 1), (2, 3, 3), (3, 1, 3), (4, nil, nil), (5, .nan, .nan), (6, .infinity, 1)])
-        let polygon = [(0, 0), (4, 0), (4, 2), (2, 2), (2, 4), (0, 4)].map {
-            CGPoint(x: CGFloat($0.0), y: CGFloat($0.1))
+    func testNamedROISeparatesRegionsAndPreservesLegacyProbes() throws {
+        let directory = try selectionURL().deletingLastPathComponent()
+        let legacy = directory.appendingPathComponent("adn_neuron.npy")
+        let old = try numpyFixture("1")
+        try old.write(to: legacy)
+        let destination = directory.appendingPathComponent("adn_unit.npy")
+        try ADNSelection.save([13], probeName: "ProbeA", to: destination)
+        XCTAssertEqual(try ADNSelection.load(from: destination, probeName: "ProbeA"), [13])
+        XCTAssertEqual(try ADNSelection.load(from: destination, probeName: "ProbeB"), [42, -7])
+        XCTAssertEqual(try Data(contentsOf: legacy), old)
+        XCTAssertEqual(try ADNSelection.load(from: directory.appendingPathComponent("AV_unit.npy"), probeName: "ProbeA"), [])
+        XCTAssertEqual(try ADNSelection.normalizedName(" AV lateral "), "AV lateral")
+        for input in ["../AV", "AV/left", "CON.left", "AV.", ""] {
+            XCTAssertThrowsError(try ADNSelection.normalizedName(input))
         }
-        XCTAssertEqual(ADNSelection.unitIDs(in: polygon, geometry: probe), [1, 3])
-        XCTAssertTrue(ADNSelection.unitIDs(in: [], geometry: probe).isEmpty)
-        XCTAssertTrue(ADNSelection.unitIDs(in: [CGPoint(x: CGFloat.nan, y: 0)] + polygon, geometry: probe).isEmpty)
-    }
-
-    func testSlantedBoundaryExcludesExtensionBeyondEdge() {
-        let probe = geometry([(1, 5, 5), (2, 10, 0), (3, 10.01, -0.01), (4, 5, 5.01)])
-        XCTAssertEqual(
-            ADNSelection.unitIDs(in: [CGPoint(x: 0, y: 0), CGPoint(x: 10, y: 0), CGPoint(x: 0, y: 10)], geometry: probe),
-            [1, 2]
-        )
     }
 
     func testReadsPythonNumPyFilesAcrossHeaderVersions() throws {

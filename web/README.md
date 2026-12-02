@@ -1,9 +1,22 @@
-# Web Viewer 1.10.2
+# Web Viewer 1.10.4
 
 The current source ports the stable Python viewer's non-export updates:
 saved Settings, welcome/recent-file actions, HD input compatibility and Class 3,
 Probe selection, and companion synchronization between paired tabs. Figure
-Studio/export updates, CCG, and the separate Free-Moving alpha are excluded.
+Studio/export updates and the separate Free-Moving alpha are excluded.
+
+Open **Add-ons…** on the welcome screen or in a document to install optional
+tools from the GitHub add-on catalog. **Check for updates** refreshes the catalog.
+Each user chooses what to install and can open, update, or remove each tool there.
+
+- **Cross-correlogram** loads sorted units from a server-side recording session
+  and plots rates in Hz for pairs of two or three selected units. Each plot can
+  be saved as an SVG.
+- **Annotate ROI** opens the current RF map’s probe geometry. Load or create
+  a named ROI, select units individually or by region, then save and download
+  `<name>_unit.npy`. The viewer remembers the last saved ROI name.
+- **Generate probe and waveforms** reads a Kilosort folder and optional calibrated
+  raw AP recording, then provides a ZIP of the chosen probe and waveform files.
 
 Open **Settings…** on the welcome screen or use the gear button in the viewer
 (**Command/Ctrl+,**). Its General, RF Map, Waveform, and Tuning Curve sections
@@ -25,9 +38,12 @@ Gaussian smoothing, without inventing counts or exposure.
 The Web implementation contains a FastAPI backend in `backend/` and a
 React/Vite frontend in `frontend/`. The backend owns its figure renderer and
 does not import the analysis repository or the Python/Tk implementation.
-The published Web package remains at `1.10.2`, one feature generation behind
-the Python `1.11.0` reference; `web` remains an artifact/tag identity rather than
-a version suffix.
+Version 1.10.3 routes viewer keyboard commands consistently with Command or Ctrl.
+Use the arrow keys to navigate units and timeline bins, 1–3 to switch views,
+and ? for the shortcut list. Editing a field or using a native select preserves
+its keyboard behavior. Escape dismisses the active dialog before acting on the
+document. Figure Composer and displayed-data export remain on Command/Ctrl+E
+and Command/Ctrl+Shift+E respectively.
 
 Version 1.10.2 aligns HD tuning curves with clockwise-increasing RF azimuths
 in both the viewer and figure exports: RF −90° matches HD 270°, RF 90° matches
@@ -170,3 +186,10 @@ Deployment scripts remain scoped to the existing production identity and
 storage root. From `~/Developer/rfmapping_gui/web`, follow
 [`deploy/README.md`](deploy/README.md). A normal release is staged first;
 activation is an explicit separate action.
+
+To verify keyboard behavior in Chromium, build the frontend, activate the Web
+backend environment, then run `npx playwright-core install chromium` and
+`npm run test:keyboard` in `web/frontend`. The check starts a loopback server
+and opens a temporary two-unit RF file. In a full repository checkout,
+`npm run test:utilities` exercises all three tools in Chromium using synthetic
+recording inputs and archives built from the official add-on sources.

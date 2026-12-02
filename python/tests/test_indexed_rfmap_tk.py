@@ -110,12 +110,15 @@ def test_switch_document_cancels_old_reader_and_ignores_late_results(indexed_vie
 
 
 def test_close_window_does_not_wait_for_disk(indexed_viewer):
-    app, started, release, _, _ = indexed_viewer
+    app, started, release, _, json_path = indexed_viewer
     app.update()
     assert started.wait(3)
+    other = app._open_json_window(json_path)
     before = time.monotonic()
     app.destroy()
+    app.destroy()
     assert time.monotonic() - before < 0.25
+    assert other.winfo_exists()
     release.set()
 
 

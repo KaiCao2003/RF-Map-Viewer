@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from starlette.concurrency import run_in_threadpool
 
 from .asgi_access_gate import install_access_gate
+from .scientific_utilities import register_science_routes
+from .utility_store import UtilityStore, register_store_routes
 from .companions import (
     companion_for_positions,
     discover_companions,
@@ -61,7 +63,7 @@ from .waveforms import (
 )
 
 
-WEB_VERSION = "1.10.2"
+WEB_VERSION = "1.10.4"
 
 
 class StrictRequest(BaseModel):
@@ -259,6 +261,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         prefix="/rfmapping",
     )
     application.state.services = services
+    store = UtilityStore(configured)
+    application.state.utility_store = store
+    register_store_routes(application, store)
+    register_science_routes(application, store, configured, lambda dataset_id: _get_record(services, dataset_id))
 
     @application.get("/api/health")
     def health() -> dict[str, Any]:
@@ -293,7 +299,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         path: str = Query(default=""),
         cursor: str | None = Query(default=None),
         limit: int | None = Query(default=None, ge=1),
-        kind: Literal["rf-json", "tuning-json", "positions-csv"] = Query(
+        kind: Literal["rf-json", "tuning-json", "positions-csv", "directory", "ap-binary"] = Query(
             default="rf-json"
         ),
     ) -> dict[str, Any]:

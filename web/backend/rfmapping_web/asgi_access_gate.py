@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode
@@ -148,6 +149,9 @@ class AccessGateMiddleware:
                 ):
                     await self._security_error("invalid_csrf", scope, receive, send)
                     return
+            scope.setdefault("state", {})["rf_browser_session"] = hashlib.sha256(
+                token.encode("utf-8")
+            ).hexdigest()
             await self.app(scope, receive, send)
             return
 

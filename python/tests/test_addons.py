@@ -1,0 +1,338 @@
+import hashlib
+import io
+import json
+import time
+from dataclasses import replace
+from unittest import mock
+from urllib.error import HTTPError
+from zipfile import ZipFile
+
+import pytest
+
+from addon_test_support import release_package
+from rfmapping_viewer import addons
+
+
+def wait_for_job(window, *, installed=None):
+    deadline = time.monotonic() + 4
+    def done():
+        return not window.busy and (installed is None or installed in window.installed)
+    while not done() and time.monotonic() < deadline:
+        window.update()
+        time.sleep(.01)
+    assert done()
+
+
+def test_install_restart_update_and_uninstall(tmp_path):
+    root = tmp_path / "addons"
+    store = addons.AddonStore(root)
+    assert store.installed() == {}
+    item, payload = release_package("ccg")
+    store.install(item, payload)
+    first_module = store.module("ccg")
+    reopened = addons.AddonStore(root)
+    assert reopened.installed() == {"ccg": item}
+    original = reopened.module("ccg")
+    assert first_module.analysis.__package__ == first_module.__name__
+    assert original.analysis.__package__ == original.__name__
+    assert callable(original.open_tool)
+    output = io.BytesIO()
+    with ZipFile(output, "w") as archive:
+        archive.writestr("__init__.py", "def open_tool(application): return 'updated'")
+    updated_bytes = output.getvalue()
+    updated = replace(item, version="2.0.0", asset="ccg-2.0.0.zip", sha256=hashlib.sha256(updated_bytes).hexdigest())
+    with pytest.raises(ValueError, match="SHA-256"):
+        reopened.install(updated, payload)
+    assert reopened.installed() == {"ccg": item}
+    reopened.install(updated, updated_bytes)
+    assert reopened.module("ccg").open_tool(None) == "updated"
+    assert addons.AddonStore(root).installed() == {"ccg": updated}
+    reopened.remove(updated)
+    with pytest.raises(ValueError, match="Install"):
+        reopened.module("ccg")
+    assert list(root.glob("*/*.zip")) == []
+
+
+def test_latest_catalog_uses_highest_stable_addon_tag():
+    item, _ = release_package("roi")
+    tags = ["python-v3.0.0", "addons-v1.9.0", "addons-v1.10.0", "addons-v2.0.0-beta"]
+    tag = "addons-v1.10.0"
+    release = {"tag_name": tag, "draft": False, "prerelease": False,
+               "assets": [{"name": name, "state": "uploaded"} for name in ("addons.json", item.asset)]}
+    replies = {
+        f"{addons.API}/git/matching-refs/tags/addons-v": [{"ref": "refs/tags/" + value} for value in tags],
+        f"{addons.API}/releases/tags/{tag}": release,
+        f"{addons.DOWNLOAD}/{tag}/addons.json": {"schema": 1, "addons": [vars(item)]},
+    }
+    with mock.patch.object(addons, "fetch", side_effect=lambda url: json.dumps(replies[url])):
+        assert addons.catalog() == ("addons-v1.10.0", {"roi": item})
+
+
+@pytest.mark.parametrize("unavailable", ["tag only", "draft", "prerelease", "catalog missing",
+                                         "catalog uploading", "full index uploading", "catalog 404", "utility missing"])
+def test_catalog_keeps_previous_release_until_new_tag_is_published(unavailable):
+    item, _ = release_package("roi")
+    newest, previous = "addons-v2.0.0", "addons-v1.0.0"
+    refs = [{"ref": f"refs/tags/{tag}"} for tag in (previous, newest)]
+    catalog_payload = {"schema": 1, "addons": [vars(item)]}
+    assets = [{"name": name, "state": "uploaded"} for name in ("addons.json", item.asset)]
+
+    def fetch(url):
+        if url.endswith("matching-refs/tags/addons-v"):
+            return json.dumps(refs)
+        if url.endswith("/addons.json"):
+            if newest in url and unavailable == "catalog 404":
+                raise HTTPError(url, 404, "Not Found", {}, None)
+            return json.dumps(catalog_payload)
+        tag = url.split("/releases/tags/")[1]
+        release = {"tag_name": tag, "draft": False, "prerelease": False, "assets": assets}
+        if tag == newest:
+            if unavailable == "tag only":
+                raise HTTPError(url, 404, "Not Found", {}, None)
+            if unavailable in {"draft", "prerelease"}:
+                release[unavailable] = True
+            if unavailable == "catalog missing":
+                release["assets"] = assets[1:]
+            if unavailable == "catalog uploading":
+                release["assets"] = [{"name": "addons.json", "state": "starter"}, assets[1]]
+            if unavailable == "full index uploading":
+                release["assets"] = assets + [{"name": "addons-v2.json", "state": "starter"}]
+            if unavailable == "utility missing":
+                release["assets"] = assets[:1]
+        return json.dumps(release)
+
+    with mock.patch.object(addons, "fetch", side_effect=fetch):
+        assert addons.catalog() == (previous, {"roi": item})
+
+
+def test_catalog_reports_network_errors():
+    refs = [{"ref": "refs/tags/addons-v1.0.0"}]
+    error = HTTPError(addons.API, 403, "Rate Limited", {}, None)
+    with mock.patch.object(addons, "fetch", side_effect=[json.dumps(refs), error]):
+        with pytest.raises(HTTPError) as raised:
+            addons.catalog()
+    assert raised.value is error
+
+
+def test_legacy_receipts_and_new_catalog_presentation():
+    item, _ = release_package("roi")
+    legacy = vars(item).copy()
+    legacy.pop("symbol")
+    legacy.pop("tint")
+    legacy.pop("api_version")
+    legacy.pop("contributes")
+    assert addons.Addon.parse(legacy).symbol == "puzzlepiece.extension"
+    assert addons.Addon.parse(legacy).api_version == 0
+    assert addons.Addon.parse(legacy).compatible
+    assert item.symbol == "scope"
+    assert item.tint == "purple"
+    older = replace(item, version="1.0.0")
+    assert item.update_available(older)
+    assert older.version in item.version_label(older)
+    assert item.version in item.version_label(older)
+
+
+def test_untrusted_metadata_cannot_supply_download_or_install_paths():
+    item, _ = release_package("ccg")
+    for changes in ({"asset": "../ccg.zip"}, {"id": "../ccg"}, {"sha256": "invalid"}):
+        with pytest.raises(ValueError):
+            addons.Addon.parse(vars(item) | changes)
+
+
+def test_published_index_discovers_extensions_and_preserves_legacy_packages(tmp_path):
+    from addon_test_support import ROOT
+    from release.build_addons import build_addons
+
+    build_addons(ROOT / "addons", tmp_path)
+    legacy = json.loads((tmp_path / "addons.json").read_bytes())
+    legacy_items = {entry["id"]: addons.Addon.parse(entry) for entry in legacy["addons"]}
+    assert set(legacy_items) == {"ccg", "companions", "roi"}
+    assert all(item.api_version == 0 for item in legacy_items.values())
+    tag = "addons-v1.0.5"
+    assets = [{"name": path.name, "state": "uploaded"} for path in tmp_path.iterdir()]
+    replies = {
+        f"{addons.API}/git/matching-refs/tags/addons-v": json.dumps([{"ref": "refs/tags/" + tag}]),
+        f"{addons.API}/releases/tags/{tag}": json.dumps({
+            "tag_name": tag, "draft": False, "prerelease": False, "assets": assets}),
+        f"{addons.DOWNLOAD}/{tag}/addons-v2.json": (tmp_path / "addons-v2.json").read_bytes(),
+    }
+    with mock.patch.object(addons, "fetch", side_effect=replies.__getitem__):
+        release_tag, items = addons.catalog()
+    assert release_tag == tag
+    assert items["file_labels"].contributes == ("command", "file_labels")
+    assert items["file_labels"].compatible
+    assert all(items[key].sha256 == item.sha256 for key, item in legacy_items.items())
+
+
+@pytest.mark.parametrize("override", [{"api_version": 3}, {"contributes": ["future_hook"]}])
+def test_future_addon_is_visible_but_cannot_be_installed(tmp_path, override):
+    base, content = release_package("ccg")
+    item = addons.Addon.parse(vars(base) | override)
+    assert not item.compatible
+    assert "requires a newer viewer" in item.version_label(None)
+    with pytest.raises(ValueError, match="newer viewer"):
+        addons.AddonStore(tmp_path).install(item, content)
+    assert not list(tmp_path.iterdir())
+
+
+def test_contributions_are_dispatched_by_capability_and_isolate_provider_errors(tmp_path, caplog):
+    from rfmapping_viewer.addon_api import AddonDocument, AddonRuntime
+
+    application = mock.Mock()
+    application.addons = store = addons.AddonStore(tmp_path / "addons")
+    document = AddonDocument(tmp_path / "rf.json", "ProbeA", (0, 2))
+    refresh = mock.Mock()
+    runtime = AddonRuntime(application, lambda: document, refresh)
+
+    def install(key, hooks, code):
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("__init__.py", code)
+        data = buffer.getvalue()
+        item = addons.Addon(key, key.title(), "", "1.0.0", key + "-1.0.0.zip",
+                           hashlib.sha256(data).hexdigest(), api_version=1, contributes=hooks)
+        store.install(item, data)
+        return item
+
+    install("bad", ("file_labels",), "def file_labels(host, doc): return 'bad result'")
+    install("tool", ("command",), "def open_tool(host): return host.active_document()")
+    item = install("arbitrary", ("file_labels",), """
+def file_labels(host, doc):
+    assert host.data_dir.name == "arbitrary" and host.data_dir.is_dir()
+    return [doc.probe_name, str(doc.shank_ids[-1]), doc.probe_name]
+""")
+    assert runtime.open_command("tool") == document
+    with pytest.raises(ValueError, match="no menu command"):
+        runtime.open_command("arbitrary")
+    assert runtime.file_labels(document) == ("ProbeA", "2")
+    assert "Cannot display file labels from bad" in caplog.text
+    store.remove(item)
+    runtime.refresh_providers()
+    assert runtime.file_labels(document) == ()
+
+
+def test_tampered_installation_is_rejected_before_import(tmp_path):
+    item, payload = release_package("roi")
+    store = addons.AddonStore(tmp_path)
+    store.install(item, payload)
+    (tmp_path / item.id / item.asset).write_bytes(b"changed")
+    with pytest.raises(ValueError, match="verification"):
+        store.module("roi")
+
+
+def test_manager_lists_available_tools_and_only_adds_an_installed_command(tmp_path):
+    import rfmapping_gui as gui
+    from gui_test_support import tk_test_root
+
+    tk_test_root()
+    item, payload = release_package("ccg")
+    with mock.patch.object(gui, "viewer_settings_path", return_value=tmp_path / "settings.json"):
+        viewer = gui.RFMViewer()
+    application = viewer._app_root._rfm_application
+    parent = viewer._menu
+    if gui.sys.platform == "darwin":
+        parent = parent.nametowidget(parent.entrycget("RF Map Viewer", "menu"))
+    menu = parent.nametowidget(parent.entrycget("Utilities", "menu"))
+
+    def labels():
+        menu.tk.call(menu.cget("postcommand"))
+        return [menu.entrycget(i, "label") for i in range(menu.index("end") + 1)
+                if menu.type(i) == "command"]
+
+    try:
+        assert labels() == ["Add-ons…"]
+        with mock.patch.object(addons, "catalog", return_value=("addons-v1.0.0", {item.id: item})):
+            menu.invoke("Add-ons…")
+            window = application.addons_window
+            wait_for_job(window)
+        if window.native_view is not None:
+            install = lambda: window.native_view.buttons[(item.id, "get")].performClick_(None)
+            remove = lambda: window._remove(item.id)
+        else:
+            assert window.list.item(item.id, "values") == (f"Available {item.version}",)
+            install = window.install.invoke
+            remove = window.remove.invoke
+        with mock.patch.object(addons, "fetch", return_value=payload):
+            install()
+            wait_for_job(window, installed=item.id)
+        assert "Cross-correlogram…" in labels()
+        with mock.patch.object(application, "open_crosscorrelogram") as open_tool:
+            menu.invoke("Cross-correlogram…")
+            open_tool.assert_called_once()
+        remove()
+        assert labels() == ["Add-ons…"]
+    finally:
+        application.quit()
+
+
+def test_standalone_utility_exits_and_does_not_load_rf_without_request(tmp_path):
+    import rfmapping_gui as gui
+
+    rf = tmp_path / "context.rfmap"
+    rf.write_bytes(b"unused context")
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr("__init__.py", """
+import tkinter as tk
+def open_tool(application):
+    assert application.utility_source.name == "context.rfmap"
+    window = tk.Toplevel(application.root)
+    window.after(50, window.destroy)
+    return window
+""")
+    blob = buffer.getvalue()
+    item = addons.Addon("custom", "Custom", "Test", "1.0.0", "custom-1.0.0.zip", hashlib.sha256(blob).hexdigest())
+    addons.AddonStore(tmp_path / "addons").install(item, blob)
+    with (mock.patch.object(gui, "viewer_settings_path", return_value=tmp_path / "settings.json"),
+          mock.patch.object(gui, "RFMappingData", side_effect=AssertionError("read RF data"))):
+        assert gui.main(["--utility", "custom", "--rf", str(rf)]) == 0
+        assert gui.main(["--utility", "missing"]) == 2
+
+
+def test_native_view_uses_shared_jobs_and_detaches_before_closing(tmp_path):
+    from gui_test_support import tk_test_root
+    from rfmapping_viewer import addons_window
+
+    root = tk_test_root()
+    item, payload = release_package("ccg")
+    catalog = {item.id: item}
+    view_class = mock.Mock()
+    view = view_class.return_value
+    with (mock.patch.object(addons_window, "_native_view_class", return_value=view_class),
+          mock.patch.object(addons, "catalog", return_value=("addons-v1.0.0", catalog)) as fetch_catalog):
+        changed = mock.Mock()
+        window = addons_window.AddonsWindow(root, addons.AddonStore(tmp_path), on_change=changed)
+        owner, refresh, install, remove = view_class.call_args.args
+        assert owner is window
+        try:
+            view.update.assert_called_with({}, {}, True, "Checking GitHub releases…")
+            wait_for_job(window)
+            view.update.assert_called_with(catalog, {}, False, "1 add-on · 0 installed")
+            changed.assert_not_called()
+            with mock.patch.object(addons, "fetch", return_value=payload) as fetch:
+                install(item.id)
+                view.update.assert_called_with(catalog, {}, True, f"Downloading {item.name}…")
+                with mock.patch.object(addons_window.messagebox, "showinfo"):
+                    window.request_close()
+                assert window.winfo_exists()
+                refresh()
+                wait_for_job(window)
+                fetch.assert_called_once_with(f"{addons.DOWNLOAD}/addons-v1.0.0/{item.asset}")
+                fetch_catalog.assert_called_once()
+            view.update.assert_called_with(catalog, catalog, False, f"{item.name} {item.version} installed.")
+            changed.assert_called_once_with()
+            fetch_catalog.side_effect = OSError("Catalog offline")
+            refresh()
+            wait_for_job(window)
+            view.update.assert_called_with(catalog, catalog, False, "Catalog offline")
+            remove(item.id)
+            view.update.assert_called_with(catalog, {}, False, f"{item.name} removed.")
+            assert changed.call_count == 2
+            refresh()
+            callback = window._poll_id
+            window.request_close()
+            assert callback not in root.tk.call("after", "info")
+            view.detach.assert_called_once_with()
+        finally:
+            if window.winfo_exists():
+                window.destroy()

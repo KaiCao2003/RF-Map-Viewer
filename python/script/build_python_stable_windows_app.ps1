@@ -11,14 +11,15 @@ $ProgressPreference = "SilentlyContinue"
 
 $AppName = "RF Map Viewer"
 $ExecutableName = "RF Map Viewer.exe"
-$AppVersion = "1.11.1"
-# Windows VERSIONINFO components are 16-bit; macOS uses build 111001.
-$AppBuild = "11101"
+$AppVersion = "1.11.21"
+# Windows VERSIONINFO components are 16-bit.
+$AppBuild = "11122"
 $ReleaseEdition = "Full"
 $ReleaseFlavor = "full"
 $Architecture = "x64"
 
 $PyInstallerVersion = "6.21.0"
+$CertifiVersion = "2026.11.20"
 $NumpyVersion = "2.4.6"
 $PillowVersion = "12.3.0"
 $TkinterDnD2Version = "0.6.2"
@@ -45,10 +46,10 @@ $MetadataAuditor = Join-Path $ScriptDir "verify_python_stable_release_metadata.p
 $VersionVerifier = Join-Path $RepoRoot "release\verify_versions.py"
 $VersionManifest = Join-Path $RepoRoot "release\versions.json"
 
-$PortableName = "RF_Map_Viewer-python-$AppVersion-$ReleaseFlavor-windows-$Architecture-portable.zip"
-$SetupBaseName = "RF_Map_Viewer-python-$AppVersion-$ReleaseFlavor-windows-$Architecture-setup"
+$PortableName = "RF_Map_Viewer-python-$AppVersion-$ReleaseFlavor-windows-$Architecture-build$AppBuild-portable.zip"
+$SetupBaseName = "RF_Map_Viewer-python-$AppVersion-$ReleaseFlavor-windows-$Architecture-build$AppBuild-setup"
 $SetupName = "$SetupBaseName.exe"
-$ChecksumName = "SHA256SUMS-python-$AppVersion-$ReleaseFlavor-windows-$Architecture.txt"
+$ChecksumName = "SHA256SUMS-python-$AppVersion-$ReleaseFlavor-windows-$Architecture-build$AppBuild.txt"
 $DistDir = Join-Path $RootDir "dist\windows"
 $PortablePath = Join-Path $DistDir $PortableName
 $SetupPath = Join-Path $DistDir $SetupName
@@ -293,6 +294,9 @@ $Manifest = Get-Content -LiteralPath $VersionManifest -Raw | ConvertFrom-Json
 $StableManifest = $Manifest.components.python_stable
 Assert-Equal $StableManifest.windows_release_version $AppVersion "manifest Python stable Windows release"
 Assert-Equal $StableManifest.windows_build $AppBuild "manifest Python stable Windows build"
+Assert-Equal $StableManifest.windows_portable_artifact $PortableName "portable artifact name"
+Assert-Equal $StableManifest.windows_installer_artifact $SetupName "installer artifact name"
+Assert-Equal $StableManifest.windows_checksum $ChecksumName "checksum name"
 Assert-Equal $StableManifest.edition $ReleaseEdition "manifest Python stable edition"
 Assert-Equal $StableManifest.artifact_flavor $ReleaseFlavor "manifest Python stable flavor"
 
@@ -323,6 +327,7 @@ Assert-File $BuildPython "build Python"
 
 & $BuildPython -m pip install --disable-pip-version-check `
     "pyinstaller==$PyInstallerVersion" `
+    "certifi==$CertifiVersion" `
     "numpy==$NumpyVersion" `
     "pillow==$PillowVersion" `
     "tkinterdnd2==$TkinterDnD2Version" `
@@ -344,6 +349,7 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 expected = {
     "PyInstaller": "$PyInstallerVersion",
+    "certifi": "$CertifiVersion",
     "numpy": "$NumpyVersion",
     "Pillow": "$PillowVersion",
     "tkinterdnd2": "$TkinterDnD2Version",
@@ -440,6 +446,8 @@ $ReadmeDataArgument = "$ReadmePath;."
     --workpath $PyInstallerWork `
     --specpath $PyInstallerSpec `
     --additional-hooks-dir $HooksDir `
+    --hidden-import pynapple `
+    --hidden-import tkinter.simpledialog `
     --hidden-import matplotlib.backends.backend_tkagg `
     --add-data $ReadmeDataArgument `
     $GuiPath
@@ -462,9 +470,24 @@ $StageApp = Join-Path $StageDir "App"
 $StageResources = Join-Path $StageDir "Resources"
 New-Item -ItemType Directory -Path $StageApp, $StageResources -Force | Out-Null
 Copy-Item -Path (Join-Path $FrozenSource "*") -Destination $StageApp -Recurse -Force
+$Updater = Join-Path $StageApp "RFMapUpdater.exe"
+& go -C (Join-Path $RepoRoot "release\updater") build -trimpath `
+    -ldflags "-s -w -H=windowsgui -X main.component=python -X main.currentVersion=$AppVersion -X main.currentBuild=$AppBuild" -o $Updater .
+Assert-NativeSuccess "Windows updater build"
+$UpdaterIdentity = & $Updater identity | Out-String
+Assert-Equal $UpdaterIdentity.Trim() "python $AppVersion $AppBuild" "updater identity"
+$PackageFiles = Get-ChildItem -LiteralPath $StageApp -File -Recurse -Force | ForEach-Object {
+    $_.FullName.Substring($StageApp.Length + 1).Replace('\', '/')
+}
+[System.IO.File]::WriteAllLines((Join-Path $StageApp "rfmap-files.txt"), [string[]]$PackageFiles)
 Copy-Item -LiteralPath $ReadmePath -Destination (Join-Path $StageResources "README.md") -Force
+Copy-Item -LiteralPath $InstallerIcon -Destination $StageResources -Force
 
 $StageExecutable = Join-Path $StageApp $ExecutableName
+$AddonSmoke = Join-Path $BuildRoot "addon-smoke"
+& $BuildPython (Join-Path $RepoRoot "release\build_addons.py") $AddonSmoke
+Assert-NativeSuccess "release add-on catalog generation"
+Invoke-WindowedSmoke $StageExecutable @("--self-test-addons", "`"$AddonSmoke`"") "frozen add-on install and CCG" (Join-Path $BuildRoot "addon-smoke.json")
 Invoke-FrozenSmoke `
     $StageExecutable `
     $SmokeJson `
@@ -478,7 +501,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Zip = [System.IO.Compression.ZipFile]::OpenRead($PortablePath)
 try {
     $ZipEntries = @($Zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-    foreach ($RequiredEntry in @("App/$ExecutableName", "Resources/README.md")) {
+    foreach ($RequiredEntry in @("App/$ExecutableName", "App/RFMapUpdater.exe", "App/rfmap-files.txt", "Resources/README.md", "Resources/RFMappingViewer.ico")) {
         if ($ZipEntries -cnotcontains $RequiredEntry) {
             Fail "portable ZIP is missing $RequiredEntry"
         }
@@ -540,6 +563,16 @@ Invoke-FrozenSmoke `
     "installed application"
 Assert-WindowsVersionResource $InstalledExecutable "installed executable"
 Assert-File (Join-Path $InstallDir "Resources\README.md") "installed README"
+Assert-File (Join-Path $InstallDir "rfmap-setup.ini") "Windows Setup update marker"
+$ClassesKey = "HKLM:\SOFTWARE\Classes"
+$OpenCommand = (Get-Item -LiteralPath "$ClassesKey\RFMapViewer.Document\shell\open\command").GetValue("")
+Assert-Equal $OpenCommand ('"{0}" "%1"' -f $InstalledExecutable) "Explorer open command"
+foreach ($Extension in @(".rfmap", ".json")) {
+    $Handlers = Get-Item -LiteralPath "$ClassesKey\$Extension\OpenWithProgids"
+    if ($Handlers.GetValueNames() -notcontains "RFMapViewer.Document") {
+        Fail "Explorer Open with registration is missing for $Extension"
+    }
+}
 
 $Uninstaller = Join-Path $InstallDir "unins000.exe"
 Assert-File $Uninstaller "Windows uninstaller"

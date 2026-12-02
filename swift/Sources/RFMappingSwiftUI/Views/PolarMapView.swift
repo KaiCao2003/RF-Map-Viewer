@@ -22,6 +22,9 @@ struct PolarMapView: View {
                         kind: kind,
                         drawInteraction: false
                     )
+                    if kind != .delay {
+                        drawSavedRFPolar(context: &context, store: store, layout: layout, resultOnly: kind == .results)
+                    }
                 }
                 PolarInteractionLayer(store: store, layout: layout, size: size)
             }
@@ -32,7 +35,8 @@ struct PolarMapView: View {
                     matrix: plot.matrix,
                     xGroups: plot.xGroups,
                     yGroups: plot.yGroups,
-                    valueDescription: { _, _, value in
+                    valueDescription: { y, x, value in
+                        if kind == .results { return store.savedResultCellDescription(y: plot.yGroups[y], x: plot.xGroups[x]) }
                         if kind == .delay {
                             return value.map { String(format: "%.1f milliseconds", $0) } ?? "no delay"
                         }
@@ -48,6 +52,8 @@ struct PolarMapView: View {
         switch kind {
         case .rf:
             store.currentHeatmapPlot()
+        case .results:
+            store.resultsHeatmapPlot()
         case .delay:
             store.delayHeatmapPlot(floor: store.responseFloor)
         }
@@ -61,7 +67,16 @@ struct PolarMapView: View {
 struct PolarLayout {
     let center: CGPoint
     let scale: CGFloat
-    let totalDegrees: Double
+    let azimuthEdges: [Double]
+    var totalDegrees: Double { abs((azimuthEdges.last ?? 0) - (azimuthEdges.first ?? 0)) }
+
+    func theta(at edge: Int) -> Double { (90 - azimuthEdges[edge]) * .pi / 180 }
+
+    var thetaEdges: [Double] {
+        guard let last = xGroups.last, last.end + 1 < azimuthEdges.count else { return [] }
+        return xGroups.map { theta(at: $0.start) } + [theta(at: last.end + 1)]
+    }
+
     let xGroups: [AxisGroup]
     let yGroups: [AxisGroup]
     let ringRows: [Int]
@@ -111,7 +126,6 @@ struct PolarInteractionLayer: View {
 }
 
 func makePolarLayout(size: CGSize, store: RFMappingStore, plot: HeatmapPlot) -> PolarLayout {
-    let totalDegrees = store.data?.inferTotalDeg() ?? 360.0
     let rowCount = max(1, plot.yGroups.count)
     let ringSpan = polarRingSpan(rowCount: rowCount)
     let radiusUnits = CGFloat(innerBlankRows + polarPadRows)
@@ -133,7 +147,7 @@ func makePolarLayout(size: CGSize, store: RFMappingStore, plot: HeatmapPlot) -> 
     return PolarLayout(
         center: center,
         scale: scale,
-        totalDegrees: totalDegrees,
+        azimuthEdges: store.data?.azimuthEdges ?? [],
         xGroups: plot.xGroups,
         yGroups: plot.yGroups,
         ringRows: ringRows,
@@ -150,11 +164,12 @@ private func drawPolar(
     drawInteraction: Bool = true
 ) {
     let isDelay = kind == .delay
+    let resultOnly = kind == .results
     drawTitle(
         context: &context,
         title: isDelay
             ? "Polar delay map - peak displayed bin center"
-            : "Polar RF map - \(store.currentMatrixLabel())",
+            : (resultOnly ? "Saved RF results · \(store.savedResultInterval)" : "Polar RF map - \(store.currentMatrixLabel())"),
         subtitle: "total_deg inferred: \(String(format: "%.0f", layout.totalDegrees)); radius: \(store.polarRadiusMode.rawValue)"
     )
 
@@ -169,8 +184,10 @@ private func drawPolar(
         lineWidth: 0.5
     )
 
-    let thetaEdges = (0...layout.xGroups.count).map {
-        Double.pi / 180.0 * (90.0 + layout.totalDegrees / 2.0 - layout.totalDegrees * Double($0) / Double(layout.xGroups.count))
+    let thetaEdges = layout.thetaEdges
+    guard !thetaEdges.isEmpty else {
+        context.draw(Text("Angular coordinates unavailable"), at: layout.center)
+        return
     }
 
     for (ringIndex, displayRow) in layout.ringRows.enumerated() {
@@ -189,7 +206,7 @@ private func drawPolar(
                 thetaStart: thetaEdges[col],
                 thetaEnd: thetaEdges[col + 1]
             )
-            context.fill(path, with: .color(fill))
+            context.fill(path, with: .color(resultOnly ? .white : fill))
         }
     }
 
@@ -222,7 +239,7 @@ private func drawPolar(
         at: CGPoint(x: layout.center.x, y: layout.center.y + outer + 22),
         anchor: .center
     )
-    drawColorbar(
+    if !resultOnly { drawColorbar(
         context: &context,
         x: layout.center.x + outer + 34,
         y: layout.center.y - min(220, outer * 2) / 2,
@@ -231,7 +248,7 @@ private func drawPolar(
         high: plot.high,
         palette: isDelay ? nil : store.palette,
         suffix: isDelay ? " ms" : store.valueMode.suffix
-    )
+    ) }
 }
 
 func polarCellPath(
@@ -279,8 +296,10 @@ func polarPath(for cell: CellRef, layout: PolarLayout) -> Path? {
           let col = layout.xGroups.firstIndex(where: { $0.start <= cell.xStart && cell.xStart <= $0.end }) else {
         return nil
     }
-    let thetaStart = Double.pi / 180.0 * (90.0 + layout.totalDegrees / 2.0 - layout.totalDegrees * Double(col) / Double(layout.xGroups.count))
-    let thetaEnd = Double.pi / 180.0 * (90.0 + layout.totalDegrees / 2.0 - layout.totalDegrees * Double(col + 1) / Double(layout.xGroups.count))
+    let group = layout.xGroups[col]
+    guard group.end + 1 < layout.azimuthEdges.count else { return nil }
+    let thetaStart = layout.theta(at: group.start)
+    let thetaEnd = layout.theta(at: group.end + 1)
     return polarCellPath(
         center: layout.center,
         scale: layout.scale,
@@ -307,21 +326,15 @@ func polarCell(at point: CGPoint, layout: PolarLayout) -> (ring: Int, cell: Cell
     let ring = Int(floor((radius - Double(innerBlankRows)) / ringSpan))
     guard layout.ringRows.indices.contains(ring) else { return nil }
     let displayRow = layout.ringRows[ring]
-    var thetaDegrees = atan2(dy, dx) * 180.0 / Double.pi
-    let start = 90.0 + layout.totalDegrees / 2.0
-    let col: Int
-    if layout.totalDegrees >= 359.999 {
-        let rel = (start - thetaDegrees).truncatingRemainder(dividingBy: 360.0)
-        col = Int(rel / (layout.totalDegrees / Double(layout.xGroups.count)))
-    } else {
-        let end = 90.0 - layout.totalDegrees / 2.0
-        while thetaDegrees > start { thetaDegrees -= 360.0 }
-        while thetaDegrees < end { thetaDegrees += 360.0 }
-        guard end <= thetaDegrees && thetaDegrees <= start else { return nil }
-        col = Int((start - thetaDegrees) / (layout.totalDegrees / Double(layout.xGroups.count)))
-    }
-    let safeCol = max(0, min(layout.xGroups.count - 1, col))
+    guard let first = layout.azimuthEdges.first, let last = layout.azimuthEdges.last else { return nil }
+    let azimuth = 90 - atan2(dy, dx) * 180 / .pi
+    let direction = last > first ? 1.0 : -1.0
+    let offset = ((azimuth - first) * direction).truncatingRemainder(dividingBy: 360)
+    let delta = offset < 0 ? offset + 360 : offset
+    guard delta < abs(last - first), let col = layout.xGroups.firstIndex(where: {
+        (layout.azimuthEdges[$0.end + 1] - first) * direction > delta
+    }) else { return nil }
     let yGroup = layout.yGroups[displayRow]
-    let xGroup = layout.xGroups[safeCol]
+    let xGroup = layout.xGroups[col]
     return (ring, CellRef(yStart: yGroup.start, yEnd: yGroup.end, xStart: xGroup.start, xEnd: xGroup.end))
 }

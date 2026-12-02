@@ -1,21 +1,22 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.11.5`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.11.22`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
 
 ## User Guide — Stable RF Map Viewer
 
-This guide is for the read-only Python/Tk RF Map Viewer. It walks through a
+This guide is for the Python/Tk RF Map Viewer. It walks through a
 typical session from opening an RF map to inspecting units and exporting the
 current view.
 
 **At a glance:** open an RF map, choose a unit, select an RF time window, then
 use the RF, Delay / RGB, or Timeline view to inspect the response, or RF Results
 to inspect saved detections. Companion
-files add probe positions, head-direction tuning, and local waveforms. The RF
-input is never edited; exports are created only when you request them.
+files add probe positions, head-direction tuning, and local waveforms. Viewing
+and exporting leave the RF file intact. Saving in File Labels writes only the
+custom label metadata.
 
 ### Contents
 
@@ -27,6 +28,7 @@ input is never edited; exports are created only when you request them.
 - [Add head-direction and waveform companions](#add-head-direction-and-waveform-companions)
 - [Compare viewer windows](#compare-viewer-windows)
 - [Export data and figures](#export-data-and-figures)
+- [Install utilities](#install-utilities)
 - [Cross-correlogram utility](#cross-correlogram-utility)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [When something is unavailable](#when-something-is-unavailable)
@@ -34,16 +36,25 @@ input is never edited; exports are created only when you request them.
 ### Open an RF map
 
 1. Launch **RF Map Viewer**. If no document is supplied, a nonmodal welcome
-   window shows **Open RF Map…** and **Recent Documents**. The file chooser
-   opens only when you request it, so **Utilities → Cross-correlogram…** is
-   available immediately without opening an RF map.
+   window shows **Open…** above the recent recording list. Use the arrow keys
+   to select a recording and Return to open it. **Utilities → Add-ons…** is available here before opening a recording.
 2. Choose a current RF mapping document (.rfmap or .json). You can also use
-   **Open…** in the toolbar or **File → Open RF Map in New Window…** to open
-   another recording while keeping the current window available.
+   **Open…** in the toolbar or **File → Open RF Map…** to open another recording.
 3. Wait for the first unit to appear. Large indexed .rfmap archives show a
    cache indicator while later units load. You can inspect units as they
    become available; **Export…** becomes available after the archive cache
    finishes. If caching reports an error, use **Retry**.
+
+By default each RF map opens in its own window. Choose **Tab** under **Settings → General → Open RF maps in** to open files in the current window. The **+** beside the document tabs always opens a file in a new tab. Each tab retains its unit, plot and display settings. Right-click a tab to create or join a named color group. Click a group name to fold or expand it, or right-click it to edit its name and color. Drag a tab onto another to reorder it and join its group. The down arrow lists every open tab with its full path. Groups last for the current session.
+
+Use **File → Reload Current Document** (**⌘R**) after updating a recording's
+files. The current unit and display controls stay selected, with a separate
+progress bar at the bottom right. Indexed RF maps reload the current unit first,
+then alternate through its left and right neighbors to both ends. Previously
+loaded unit plots remain available until their replacements arrive. JSON RF,
+tuning curves, probe geometry, waveforms, and saved RF results are replaced
+after their full read; a failed read keeps the previous display. Changed RF
+coordinates or time bins require a complete RF load before replacement.
 
 On macOS, recent documents use the application's native `NSDocumentController`
 history. Open one from the welcome window or **File → Open Recent**.
@@ -65,14 +76,14 @@ signature. Ordinary JSON RF maps remain supported.
 | Top toolbar | Move to the previous or next unit, choose a unit, open another map, or open Figure Composer. |
 | Plot controls | Choose the displayed metric, target time width, and RF time window. The controls shown depend on the selected view. |
 | Main tabs | **RF**, **Delay / RGB**, and **Timeline** show different summaries of the selected unit. |
-| Left sidebar | Pair windows, view the Probe layout, select units by location, and inspect the local waveform. |
+| Left sidebar | View the Probe layout, select units by location, and inspect the local waveform. |
 | Selected-cell details | Read the selected spatial cell's coordinates, response values, peak interval, and delay. |
 | Status bar | See loading, cache progress, and the result of an export. |
 
 Use the app's **Settings…** command (**⌘,** on macOS; **View → Settings…**
 where that menu is shown) to save defaults for future viewer windows.
-Settings are grouped under **General**, **RF Map**, **Waveform**, and
-**Tuning Curve**.
+Settings are grouped under **General**, **RF Map**, **Waveform**,
+**Tuning Curve**, and **Paths**.
 
 ### Choose units and use the Probe layout
 
@@ -108,29 +119,16 @@ The Probe view shows channels and units with known positions:
 Units without usable positions remain part of the RF data but cannot be
 selected by clicking or included by a Probe-region filter.
 
-**Annotate ADN…** opens a larger probe view with the complete attached unit
-positions, including units absent from the current RF file. Draw a freehand
-loop to add units to the ADN selection; the dot position determines inclusion.
-Use **Undo** or **Clear selection** to revise it, and the depth zoom buttons
-and scrollbar for dense regions. Hover a dot in either probe view to see its
-unit **ID**, **x**, and **y** in µm.
+Install **Annotate ROI** from **Utilities → Add-ons…**. With a recording and
+its probe geometry open, launch the tool and choose the ROI name. Draw a loop
+to add units, or edit the selection by unit ID. HD class checkboxes control
+which points the loop can select. The depth controls help separate dense units.
 
-**Save ADN** writes `session/data/adn_neuron.npy`. The NumPy structured array
-has `probe` (Unicode) and `unit_id` (int64) fields, so Probe A and B can share
-one session file without mixing identical unit IDs. Saving replaces the
-current probe's list and preserves other probes. Reopening the annotation
-window reloads the saved IDs. RF, tuning, and position source files are unchanged.
-
-```python
-adn = np.load(session / "data" / "adn_neuron.npy", allow_pickle=False)
-unit_ids = adn["unit_id"][adn["probe"] == "ProbeA"]
-```
-
-Enable **Only ADN** to load this recording/probe's saved list and restrict
-unit navigation, probe dots, and new Figure Studio sessions. RF-quality filters
-still apply, but never change the saved anatomical selection. Switching the
-document resets Only ADN; synced windows retain their own recording/probe
-annotations. A synced unit outside the ADN list appears unavailable.
+**Save ROI** writes `session/data/<name>_unit.npy`. Each row records the probe
+and unit ID. Saving one probe preserves the others. The viewer remembers the
+chosen label for future sessions. Existing ADN annotations can still be read.
+Select the ROI filter in **View** to restrict navigation and Figure Studio to
+the saved units for the current probe.
 
 ### Read the views
 
@@ -150,6 +148,16 @@ triangles at the axis edge. Unit matching uses recorded IDs. This tab does not
 run detection. Legacy 1D projections require their saved analysis provenance.
 Use **Reload** after the analysis producer updates the files.
 
+New analysis outputs keep each source in a kind directory, for example
+`ProbeA/regular/regular_261019_1.rfmap`. Beside it, the viewer reads
+`rf_2d_ext.npz`, `rf_1d_ext.npz`, `rf_2d_inh.npz`, and `rf_1d_inh.npz`, with
+optional `analysis_ext.json` and `analysis_inh.json` for QC and provenance.
+The same layout applies to bar, rotation, egocentric, allocentric-pixel-bin,
+and free-moving sources. Source-named sidecars remain supported for older
+layouts. The layout determines the names; a missing new result does not
+cause an older file to be substituted. Independent `unitList_*.npy` files
+are not required by the viewer: saved result archives contain the unit IDs.
+
 **Settings → RF Map → Saved RF overlay** adds saved detections to RF as colored
 bin borders. Check **Excitatory 2D**, **Excitatory 1D**, **Inhibitory 2D** and
 **Inhibitory 1D** independently; all four can be shown together. Excitatory
@@ -158,6 +166,10 @@ borders are solid (green/yellow/orange); inhibitory borders are dashed
 width and colors in Settings. Borders retain the original detection bins when the RF display
 combines bins; orange marks only an actual original-bin intersection. The saved
 detection interval appears beside the RF response interval.
+
+The **RF overlap** switch and checked overlay layers remember their last use
+automatically, including after closing and reopening the app. Hiding overlays
+keeps the layer selection.
 
 In **Settings → General → Visible tabs**, show or hide RF, Delay / RGB,
 Timeline and RF Results. At least one tab must remain visible. The preference
@@ -171,6 +183,15 @@ and count-rate peak delay. If display bins combine multiple source cells, the
 reported index ranges describe that group. **Saved results** contains detection
 parameters, QC, source paths and compatibility diagnostics. Closing Inspector
 keeps the document open.
+
+**Saved results** shows the mean, SD, and numerical threshold in Hz for each
+selected result layer. Excitatory and inhibitory results with the same saved
+baseline share one mean/SD row, followed by their separate thresholds. The
+baseline describes the saved analysis window and processing, such as
+**Smoothing 1**; changing the current display controls does not change it.
+For older files without saved detector statistics, computed current-source
+mean/SD do not reconstruct the original detector statistics. Missing or
+unsupported window/reference provenance is shown as unavailable.
 
 **Delay / RGB** summarizes response timing over the full recorded time axis.
 The Delay map colors each spatial location by the center of its peak
@@ -229,6 +250,12 @@ The RF map is the primary document. Head-direction tuning curves, Probe
 positions, and local average waveforms are optional companion data and are
 never required to open the RF map.
 
+Automatic waveform and unit-position discovery follows the **RF session**,
+independently of the selected Tuning Curve Session. Missing RF companions
+remain unavailable even if the HD session has matching unit IDs. A legacy
+global positions directory cannot override a known recording's session;
+explicitly attaching a position file remains available.
+
 - **HD tuning curve:** the viewer can discover a matching tuning_curves.tc
   or tuning_curves.json, or you can choose **File → Attach Tuning Curves…**.
   Saved HD classes 0–3 are supported; Class 3 appears in the tuning-panel badge,
@@ -251,12 +278,17 @@ remains usable. Attach the matching file or continue without that view.
 
 ### Compare viewer windows
 
-Open a second RF map, then enable **Sync viewer windows** in each window's
-sidebar. Paired windows synchronize unit navigation, selected spatial cell,
-time selection, RF windows, and display settings. Each window continues to
-show its own recording. When a selected cluster is absent or filtered in one
-file, that window reports it as unavailable rather than substituting a
-different unit.
+Open **Sync…** in a document and select the other files to compare. Use
+**Command-click** on macOS or **Ctrl-click** to select multiple rows, then
+choose **Sync selected**. The active document supplies the initial view.
+**Sync group N…** reopens the selection and offers **Leave group**. Open
+**Sync…** from an ungrouped document to make another independent group.
+Documents opened later start ungrouped. File labels also appear in the sync picker and the document tab menu when available.
+
+Within each sync group, documents share unit navigation, spatial cell, time
+selection, RF windows, and display controls. A missing or filtered cluster is
+shown as unavailable in the affected recording. Tab group colors organize the
+workspace independently of these synchronization settings.
 
 ### Export data and figures
 
@@ -272,7 +304,13 @@ multi-page figure layout:
 
 1. Choose **All** or individual units. The available unit list
    follows the active unit and Probe filters.
-2. Choose the output format: **PDF**, **PNG**, or **SVG**.
+2. Choose **PDF**, **PNG**, or **SVG**, then choose a **Figure style**.
+   **Detailed** is the default and includes the page title, unit ID, and plot
+   settings. Choose **Slides / poster** for white, unboxed panels with the
+   axes, units, scales, and curve labels needed to read each plot. A page with
+   one plot exports with a narrow white margin, ready to place in a slide.
+   Pages with several plots keep the spacing you set in the editor. Add titles
+   and captions in your slide or poster layout.
 3. Add pages, give each page a clear name, and add the desired plot types.
    Drag a view on the page to move it. Drag its lower-right corner to resize,
    or choose **Small**, **Wide**, **Tall**, **Large**, or **Full** from the
@@ -283,6 +321,11 @@ multi-page figure layout:
 4. Choose the destination and select **Export**. Every selected unit receives
    the same page template. Check the page count and destination reported when
    the export finishes.
+
+On Cartesian maps from the square-stimulus experiments, **Slides / poster**
+labels elevation in degrees relative to the middle stimulus row, increasing
+upward. The heatmap cells retain their original values. Fine-resolution moving
+stimuli can have a horizontal axis in screen pixels.
 
 **Normalize per unit** is on by default. Each unit uses its own RF color range
 and waveform amplitude range, matching the main viewer; the numeric values and
@@ -297,7 +340,7 @@ track cached plot pixels immediately; a fresh render follows on release.
 
 Use **Layout → Save Layout…** (**⌘S**) to save a `.rfmlayout` file, and
 **Layout → Load Layout…** (**⌘⇧L**) to restore it. Layouts include page names,
-plot types, positions, sizes, normalization, output format, RF sum/subtraction
+plot types, positions, sizes, normalization, output format, figure style, RF sum/subtraction
 ranges, Timeline range and active bin, time-bin grouping, spatial grouping,
 palette, smoothing, and HD display settings. Loading keeps the current source,
 attached companions, and selected units. The source's time and spatial axes
@@ -310,9 +353,43 @@ different state, or load saved layout settings. Indexed RF maps must finish
 caching before multi-unit figure export is available. PDF creates a multi-page file; PNG and SVG create
 page-based output directories with a manifest. SVG embeds a lossless PNG.
 
+### Install utilities
+
+Open **Utilities → Add-ons…** from Welcome or an open document. The catalog
+loads from GitHub. On macOS, choose **Get** or **Update** beside a utility.
+Use its **More options → Remove…** menu to uninstall it. Installed tools also
+work offline.
+
+**File Labels** displays labels below the RF plot. Open **Utilities → File
+Labels…** to add or remove custom labels, one per line. Every open view of
+the same file reloads when you save. The editor stores custom labels in the
+RF file, so copies and renamed files carry them. Both JSON and indexed RF
+files can be opened by viewers without this add-on. Older profile labels
+are available to save into the original file. The add-on also shows known probe and shank
+identifiers from the RF metadata, file path, or loaded probe and waveform
+companions. With channel geometry, the shank list covers the probe's
+recorded channels.
+
+**Generate probe and waveforms** takes a Kilosort folder. Choose a probe,
+an output folder (normally the session's `data` directory) and one or both outputs.
+
+- **Probe positions** writes `spike_position/ProbeA/positions.probe` (or
+  `ProbeB`) and channel geometry. Positions use the median x/y of spikes
+  on the unit's most frequent shank in the chosen sorting. A session-specific
+  sorting produces session-local positions. Use the concatenated sorting
+  for positions across sessions. The default selection uses curated
+  good units. Choose all units to include unlabeled clusters.
+- **Waveforms** reads the corresponding interleaved little-endian int16 AP
+  recording. Enter its actual sampling rate, channel count including sync
+  channels, and µV per count. The generator uses the Kilosort channel map
+  and spike samples to average up to 500 complete snippets per unit,
+  spanning 0.5 ms before to 1.5 ms after each spike. It writes a schema-v4
+  companion in `waveform/ProbeA` or `waveform/ProbeB`. Existing output
+  directories are protected. Reload the RF document after generation.
+
 ### Cross-correlogram utility
 
-On macOS, open **RF Map Viewer → Utilities → Cross-correlogram…** to compare
+Install **Cross-correlogram** from **Add-ons…**, then open it from **Utilities** to compare
 two or three units from one session and probe. Choose the session folder, the
 probe, and the units; two units produce one pair and three units produce all
 three pairwise plots. The default bin width is 1 ms and the default window is
@@ -328,22 +405,26 @@ document.
 
 ### Keyboard shortcuts
 
-Open **Help → Keyboard Shortcuts** for the in-app list.
+Open **Help → Keyboard Shortcuts** for the in-app list. Use **Ctrl** in place
+of **⌘** on Windows. NumLock and ScrollLock do not disable viewer shortcuts.
 
 | Shortcut | Action |
 | --- | --- |
 | ← / → or [ / ] | Previous / next available unit |
 | ↑ / ↓ | Previous / next timeline bin |
 | Shift+, / Shift+. | Coarser / finer target time width |
-| 1 / 2 / 3 / 4 | Switch between visible tabs in order |
+| 1 / 2 / 3 / 4 | Switch between visible plot tabs in order |
+| ⌘1–8 / ⌘9 (or Ctrl) | Select a document tab by position / select the last tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous document tab |
 | Shift+1 / Shift+2 | Toggle excitatory 1D / 2D overlay |
-| Shift+0 | Clear all RF overlays |
+| Shift+0 | Show / hide RF overlays while keeping selected layers |
 | F | Invert Y |
 | P / Shift+P | Toggle Polar layout / cycle palette |
 | - | Toggle RF Sum / A − B |
 | D | Show or hide Display Options |
 | ⌘⇧. | Show or hide units filtered by RF bins |
 | ⌘O | Open an RF map |
+| ⌘T | Open an RF map in a new tab |
 | ⌘E | Open Figure Composer |
 | ⇧⌘E | Export displayed data as CSV |
 | Esc | Close waveform zoom, clear Probe region, or restore the full Timeline range |
@@ -364,6 +445,149 @@ Open **Help → Keyboard Shortcuts** for the in-app list.
   displayed as zero.
 
 ---
+
+## Python 1.11.19 for macOS and Windows
+
+Figure Studio offers Detailed and Slides / poster output. Slides / poster keeps
+scientific axes, units and color scales while omitting acquisition and processing
+details. Export uses the current probe region and unit filters and records the
+companion files used to render the plots.
+
+RF polar plots and click selection use calibrated azimuth bins. The Inspector
+reports the displayed smoothed values. RF matrix export protects open recording
+inputs, and saved RF overlays check their recording and probe identity. The ROI
+annotation add-on supports selecting a unit by ID and prompts before closing
+with unsaved changes. The macOS build is 111019 and the Windows build is 11120.
+
+## Stable viewer 1.11.18: saved-result coordinate matching
+
+Saved RF detections now check their recorded coordinates against the open RF
+document. A shifted or reversed grid with the same dimensions is reported as
+incompatible instead of placing masks and centers on incorrect locations.
+Legacy results without coordinate metadata remain supported. macOS build: 111018.
+
+## Stable viewer 1.11.17: macOS source synchronization
+
+The macOS app includes the current Linux-validated viewer source: kind-directory
+RF results, configurable result paths, shared Inspector baseline statistics,
+numerical thresholds in Hz, and companion loading progress. Analysis summaries
+can use distinct 1D/2D drop-bin settings. The update preserves the existing
+macOS shortcuts, waveform zoom, ADN utility, and document reload behavior.
+macOS Apple Silicon build: 111017.
+
+## Stable viewer 1.11.16: shared result statistics and loading progress
+
+**Inspector → Saved results** groups results by dimension and exact analysis
+window. Excitatory and inhibitory thresholds and result status remain separate.
+Mean/SD appear once only when their origin, baseline provenance, and numerical
+values match. Different baselines remain explicitly labeled.
+
+Per-unit saved baseline mean/SD are read directly using their recorded unit IDs.
+Saved Smoothing 1 values remain separate from computed native RF statistics.
+Each threshold shows its signed SD formula and the corresponding Hz cutoff
+from that baseline. Invalid saved values remain unavailable; the viewer does
+not rerun detection or substitute unsmoothed values for a saved baseline.
+
+Loading progress identifies tuning curves, probe geometry, and waveform work.
+Reload also identifies saved-result loading while retaining the RF unit count.
+The progress indicator remains active through companion loading so RF unit
+loading alone is not presented as completion of the whole document.
+
+The release includes macOS Apple Silicon build 111016 and Windows x64 build
+11117 from the same viewer source. RF analysis and source data are unchanged.
+
+## Stable viewer 1.11.14: concise Inspector results
+
+Inspector stays above its owning viewer so clicking or navigating the RF map
+does not hide it. Result summaries put saved threshold multipliers, computed
+mean/SD in Hz, detection status, and the saved analysis window together.
+Detailed paths, algorithm parameters, and provenance remain available separately.
+
+Mean/SD retain their current-source interpretation and calculation. Original
+detector statistics are not reconstructed. The release includes macOS Apple
+Silicon build 111014 and Windows x64 build 11115 from the same viewer source.
+
+## Stable viewer 1.11.13: Inspector result statistics
+
+**View → Inspector… → Saved results** shows the saved SD threshold multiplier
+and **computed current-source mean-rate statistics**, separately for 1D and 2D
+results. The computed mean and standard deviation use the saved analysis time
+window and recorded spatial reference.
+
+Original detector numerical statistics and temporal aggregation were not saved.
+The computed values therefore describe the current RF source; they are not a
+reconstruction of the original detector's mean/SD. Missing or unsupported
+window/reference provenance is shown as unavailable instead of substituting
+current display settings. The viewer does not rerun RF detection or change
+source data.
+
+The release includes macOS Apple Silicon build 111013 and Windows x64 build
+11114 from the same viewer source.
+
+## Stable viewer 1.11.12: configurable RF result paths
+
+**Settings → Paths** controls the regex used to recognize RF documents stored
+in a kind directory and select their saved result filenames. The editor
+validates regex syntax, restores the default rule, and previews the paths for
+the current RF document. RF Results, saved overlays, and reload use the same
+configuration. RF source data and saved analysis files remain read-only.
+
+The regex matches the complete immediate parent-folder/file-stem pair, such as
+`regular/regular_261019_1`, without the extension. Use `/` on both platforms.
+Matched `.rfmap` and `.json` documents read `rf_2d_ext.npz`, `rf_1d_ext.npz`,
+`rf_2d_inh.npz`, and `rf_1d_inh.npz` from the source directory; optional analysis
+summaries are `analysis_ext.json` and `analysis_inh.json`. Documents that do not
+match retain source-named results. A missing result never selects a different
+layout. An empty or invalid regex cannot be saved.
+
+The release includes macOS Apple Silicon build 111012 and Windows x64 build
+11113 from the same viewer source.
+
+## Stable viewer 1.11.10: Windows build 11112
+
+Windows uses the same 1.11.10 application version as macOS. Build 11112 retains
+all four fixes from the superseded Windows 1.11.11 package: Figure Studio
+previews, binary input hashing, Windows Arial fonts, and CSV Save dialog focus.
+The build number appears in Windows download filenames so earlier artifacts
+and their checksums remain available unchanged.
+
+## Superseded Windows viewer 1.11.11
+
+Windows build 11111 fixes a blank Figure Studio preview caused by themed
+preview frames covering their plots. Added panels render on the composition
+canvas, including HD tuning curves. Export manifests hash the original input
+bytes in binary mode on Windows, and image exports resolve the installed
+Arial fonts for readable labels. CSV Save dialogs stay attached to the
+active document window.
+
+## Stable viewer 1.11.10
+
+Version 1.11.10 is also available on Windows x64 (build 11110), with the same
+ADN annotation, overlay, Inspector, and reload features. Use Ctrl+R on Windows.
+
+Version 1.11.10 remembers live overlay selections, reloads with ⌘R while keeping
+existing plots visible, and loads indexed RF units outward from the current
+unit. The waveform panel has a single-line header and a taller plot. Native
+macOS full screen can expand beyond the display size recorded at launch.
+
+## Stable viewer 1.11.9
+
+Version 1.11.9 restores plot keyboard focus after closing Annotate ADN, so
+Left and Right immediately resume unit navigation.
+
+## Stable viewer 1.11.8
+
+Version 1.11.8 repaints the covered plots when leaving waveform zoom on macOS,
+so one Escape restores the main view without enlarged waveform remnants.
+
+## Stable viewer 1.11.7
+
+Version 1.11.7 moves ADN annotation to Utilities, adds HD-class colors and
+filters to its probe view, and keeps the sidebar available for waveform.
+The RF overlap master switch hides and restores the selected layers without
+changing their checks.
+
+Version 1.11.6 adds the probe unit-info hover preference.
 
 ## Stable viewer 1.11.5
 
@@ -535,7 +759,7 @@ edge. Each window uses the selected
 metric and spatial pooling/smoothing before subtraction; negative differences
 display as **NaN** in gray, while zero remains zero. The same result and both
 windows are included in displayed-data CSV and Figure Composer exports.
-Pair Windows also synchronizes the subtraction mode and both windows. The
+Documents in a sync group also synchronize the subtraction mode and both RF windows. The
 zero-spike unit filter continues to use window A. RF windows do not restrict
 the timeline or alter Delay / RGB.
 
@@ -545,7 +769,8 @@ values, available while an input has focus.
 
 **Display → RF overlap** has independent checkboxes for excitatory and inhibitory
 **2D** and **1D** saved outlines. **Shift+1** and **Shift+2** toggle the excitatory
-**1D** and **2D** layers; **Shift+0** clears all four, even while Display is folded. These
+**1D** and **2D** layers. The **RF overlap** master checkbox or **Shift+0** shows or
+hides all selected layers without changing their checkboxes, even while Display is folded. These
 controls apply to the current window; save defaults in **Settings → RF Map**.
 
 Press **Command+Shift+.** (or use **View → Show Filtered Units / Hide Units
@@ -565,14 +790,21 @@ Opening the app without a path shows the native file chooser. Release packages
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.11.5` / `111005`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.11.22` / `111022`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh
 ```
 
-Stable 1.11.1 targets Windows x64 as a portable ZIP and an Inno Setup installer
-(Windows build 11101). On a Windows build host with Python 3.14, PyInstaller,
+The packaged macOS and Windows viewers enable **Auto Update** by default.
+Use **Settings → General** to turn it off or check manually. Background checks
+run at startup at most once a day. A downloaded update installs on quit or
+immediately with **Update Now**. **Skip This Version** suppresses that release.
+Windows Setup uses the normal Windows elevation prompt. Portable updates
+preserve the extraction location and personal files. Both builders require Go 1.25 or later.
+
+Version 1.11.21 targets Windows x64 as a portable ZIP and an Inno Setup installer
+(Windows build 11122). On a Windows build host with Python 3.14, PyInstaller,
 and Inno Setup 6 installed, build and smoke-test both artifacts with:
 
 ```powershell
@@ -581,9 +813,12 @@ script/build_python_stable_windows_app.ps1
 
 The Windows artifacts are:
 
-- `RF_Map_Viewer-python-1.11.1-full-windows-x64-portable.zip`
-- `RF_Map_Viewer-python-1.11.1-full-windows-x64-setup.exe`
-- `SHA256SUMS-python-1.11.1-full-windows-x64.txt`
+- `RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-portable.zip`
+- `RF_Map_Viewer-python-1.11.21-full-windows-x64-build11122-setup.exe`
+- `SHA256SUMS-python-1.11.21-full-windows-x64-build11122.txt`
+
+Setup registers RF Map Viewer in File Explorer’s **Open with** menu for RF
+`.rfmap` and `.json` files. Use **Ctrl+Shift+W** to close all viewer windows.
 
 The versioned outputs are written under `dist/windows/`; the builder verifies
 the portable executable and a silent temporary installation with the RF

@@ -189,6 +189,63 @@ def _write_fixture(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.mark.parametrize("filename,metadata,expected", [
+    ("renamed", {"isRotation": True, "isFineResolution": True, "screenDeg": 270}, ("px", "°", 270, True)),
+    ("renamed", {"isBackgroundMoving": True, "isFineResolution": False}, ("°", "°", 36, True)),
+    ("egocentric_unitsSpikeCounts_260630_3", {}, ("px", "°", 360, True)),
+    ("rotation_30_unitsSpikeCounts_260630_3", {}, ("°", "°", 36, True)),
+    ("allocentric_pixelbins_unitsSpikeCounts_260630_3", {}, ("°", "°", 36, True)),
+    ("regular_unitsSpikeCounts_260630_3", {}, ("°", "°", 36, True)),
+    ("bar_3deg_260630_3", {}, ("°", "°", 36, False)),
+    ("custom", {"xUnits": "cm", "yUnits": "deg"}, ("cm", "°", None, False)),
+    ("custom", {"xUnits": "px"}, ("px", "", None, False)),
+    ("custom", {}, ("", "", 36, False)),
+])
+def test_rf_figure_axes_follow_source_geometry(tmp_path, filename, metadata, expected):
+    source = _write_fixture(tmp_path)
+    payload = json.loads(source.read_text())
+    payload.update(metadata)
+    if expected[0] == "px":
+        payload["xPositions"] = [0, 1, 2]
+    path = tmp_path / f"{filename}.json"
+    path.write_text(json.dumps(payload))
+    data = RFMappingData(path)
+    assert figure_composer_module._rf_figure_axes(data) == expected
+
+
+@pytest.mark.parametrize("groups,expected_y", [(((1, 1), (0, 0)), (0, 12)), (((0, 1),), (6,))])
+def test_poster_cartesian_ticks_match_native_row_groups(tmp_path, groups, expected_y):
+    data = RFMappingData(_write_fixture(tmp_path))
+    snapshot = replace(_snapshot(), y_groups=groups, x_unit="°", y_unit="°", square_stimulus=True)
+    composer = SimpleNamespace(snapshot=snapshot, data=data)
+    plots = tuple(PlotSpec(kind) for kind in (
+        PlotKind.RF_CARTESIAN, PlotKind.DELAY_CARTESIAN, PlotKind.RGB_CARTESIAN,
+        PlotKind.RF_POLAR, PlotKind.TIMELINE_CURRENT,
+    ))
+    detailed, clean = FigureExportWindow._resolved_export_pages(
+        composer, (ExportPage("Detailed", plots), ExportPage("Poster", plots, include_details=False)), None,
+    )
+    for raw, poster in zip(detailed.plots[:3], clean.plots[:3]):
+        assert "x_label" not in raw.options and "y_label" not in raw.options
+        assert poster.options["x_label"] == "Azimuth" and poster.options["y_label"] == "Elevation"
+        assert tuple(poster.options["y_values"]) == expected_y
+        assert tuple(raw.options["y_values"]) == tuple(6 - y for y in expected_y)
+    assert clean.plots[3:] == detailed.plots[3:]
+    provider = GUIFigureDataProvider(data, snapshot)
+    assert provider(17, clean.plots[0]).data == provider(17, detailed.plots[0]).data
+    assert data.y_positions == [-6, 6]
+
+
+def test_uncalibrated_pixel_positions_remain_available_in_cartesian(tmp_path):
+    data = RFMappingData(_write_fixture(tmp_path))
+    snapshot = replace(_snapshot(), x_unit="px", total_degrees=None)
+    provider = GUIFigureDataProvider(data, snapshot)
+    assert provider(17, PlotSpec(PlotKind.RF_CARTESIAN)).options["x_unit"] == "px"
+    polar = provider(17, PlotSpec(PlotKind.RF_POLAR))
+    assert "unavailable" in polar.data
+    assert polar.options["unavailable_label"] == "No angular calibration"
+
+
 def _write_probe_fixture(tmp_path: Path) -> tuple[Path, Path]:
     data_root = tmp_path / "260630_3" / "data"
     rf_parent = data_root / "rfmapping" / "good" / "-100_400_1ms" / "ProbeA"
@@ -1114,6 +1171,27 @@ def test_frozen_file_hash_rejects_changed_source(tmp_path: Path) -> None:
     source.write_text("modified after load", encoding="utf-8")
     with np.testing.assert_raises_regex(RuntimeError, "changed after it was loaded"):
         export_inputs_module._hash_frozen_file(identity)
+
+
+@pytest.mark.parametrize(
+    "contents",
+    (
+        b"header\r\nrow\r\nend\r\n",
+        b"header\x1atail after the DOS end-of-file marker\r\n",
+        bytes(range(256)) * 8193 + b"\r\nfinal chunk\x1afinal byte",
+    ),
+    ids=("crlf", "ctrl-z", "multiple-binary-chunks"),
+)
+def test_frozen_file_hash_preserves_every_source_byte(tmp_path: Path, contents: bytes) -> None:
+    source = tmp_path / "scientific-input.bin"
+    source.write_bytes(contents)
+    identity = export_inputs_module.FrozenFileIdentity.capture(source)
+
+    digest = export_inputs_module._hash_frozen_file(identity)
+
+    assert digest == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert identity.metadata(digest)["sizeBytes"] == len(contents)
+    assert digest != hashlib.sha256(contents.split(b"\x1a")[0].replace(b"\r\n", b"\n")).hexdigest()
 
 
 def test_frozen_file_hash_keeps_windows_path_and_handle_domains_separate(

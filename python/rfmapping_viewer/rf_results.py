@@ -3,12 +3,31 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
 
 import numpy as np
+
+
+DEFAULT_RF_RESULT_LAYOUT_PATTERN = (
+    r"(?P<kind>regular|bar_\d+(?:\.\d+)?deg|"
+    r"(?:rotation|egocentric|allocentric_pixelbins)(?:_30)?|free_moving)"
+    r"/(?P=kind)_\d{6}_\d+"
+)
+
+
+def validate_rf_result_layout_pattern(pattern: str) -> str:
+    """Validate the expression matched against parent-directory/source-stem."""
+    if not isinstance(pattern, str) or not pattern.strip():
+        raise ValueError("Saved RF layout regex must not be empty.")
+    try:
+        re.compile(pattern)
+    except re.error as exc:
+        raise ValueError(f"Saved RF layout regex is invalid: {exc}") from exc
+    return pattern
 
 
 @dataclass(frozen=True)
@@ -18,12 +37,16 @@ class RFResultSource:
     x_positions: tuple[float, ...]
     y_positions: tuple[float, ...]
     time_bin_edges: tuple[float, ...]
+    layout_pattern: str = DEFAULT_RF_RESULT_LAYOUT_PATTERN
 
     @classmethod
-    def from_document(cls, data) -> RFResultSource:
+    def from_document(
+        cls, data, *, layout_pattern: str = DEFAULT_RF_RESULT_LAYOUT_PATTERN,
+    ) -> RFResultSource:
         return cls(
             Path(data.path).resolve(), tuple(data.unit_pool),
             tuple(data.x_positions), tuple(data.y_positions), tuple(data.time_bin_edges),
+            layout_pattern,
         )
 
 
@@ -70,13 +93,28 @@ class SavedRFResult:
         return {name: qc[name][index] for name in ("zero_bins", "valid_bins", "keep")}
 
 
-def rf_result_path(source_path: str | Path, *, dimension="2d", rf_type="excitatory") -> Path:
+def _uses_kind_directory(source: Path, layout_pattern: str) -> bool:
+    """Match the portable parent/stem pair that selects short sidecar names."""
+    return (
+        source.suffix.lower() in {".rfmap", ".json"}
+        and re.fullmatch(layout_pattern, f"{source.parent.name}/{source.stem}") is not None
+    )
+
+
+def rf_result_path(
+    source_path: str | Path, *, dimension="2d", rf_type="excitatory",
+    layout_pattern: str = DEFAULT_RF_RESULT_LAYOUT_PATTERN,
+) -> Path:
     """Match the upstream four-sidecar naming contract exactly."""
     if dimension not in {"1d", "2d"} or rf_type not in {"excitatory", "inhibitory"}:
         raise ValueError("Choose 1d/2d and excitatory/inhibitory")
     source = Path(source_path)
     if source.suffix.lower() == ".npz":
         raise ValueError("Select the source RF document, not a result .npz")
+    validate_rf_result_layout_pattern(layout_pattern)
+    if _uses_kind_directory(source, layout_pattern):
+        polarity = "inh" if rf_type == "inhibitory" else "ext"
+        return source.with_name(f"rf_{dimension}_{polarity}.npz")
     stem = source.stem + ("_inhibitory" if rf_type == "inhibitory" else "")
     return source.with_name(stem + ("_1d" if dimension == "1d" else "") + ".npz")
 
@@ -97,16 +135,43 @@ def _ids(value, label: str) -> tuple[int, ...]:
     return result
 
 
+def _check_source_path(saved: object, current: Path) -> None:
+    if not isinstance(saved, str) or not saved:
+        raise ValueError("Invalid source_path for this RF document")
+    old = Path(saved.replace("\\", "/"))
+    if old.name != current.name:
+        raise ValueError("Saved source_path filename does not match this RF document")
+    # Session-relative locations survive remounts and distinguish ON/OFF data,
+    # probes and sessions with otherwise identical filenames and dimensions.
+    def session_tail(path):
+        for i, part in enumerate(path.parts):
+            if re.fullmatch(r"\d{6,8}_\d+", part):
+                return path.parts[i:]
+    old_session, current_session = session_tail(old), session_tail(current)
+    if old_session and current_session and old_session != current_session:
+        raise ValueError("Saved source_path session or recording location does not match this RF document")
+    def probe(path):
+        return next((part.casefold() for part in path.parts if re.fullmatch(r"probe[a-z]+", part, re.I)), None)
+    old_probe, current_probe = probe(old), probe(current)
+    if old_probe and current_probe and old_probe != current_probe:
+        raise ValueError("Saved source_path probe does not match this RF document")
+
+
 def _summary(source: RFResultSource, path: Path, ids: tuple[int, ...], manifest, dimension, rf_type):
-    stem = source.path.stem + ("_inhibitory" if rf_type == "inhibitory" else "")
-    summary_path = source.path.with_name(stem + "_analysis.json")
+    if _uses_kind_directory(source.path, source.layout_pattern):
+        polarity = "inh" if rf_type == "inhibitory" else "ext"
+        summary_path = source.path.with_name(f"analysis_{polarity}.json")
+    else:
+        stem = source.path.stem + ("_inhibitory" if rf_type == "inhibitory" else "")
+        summary_path = source.path.with_name(stem + "_analysis.json")
     if not summary_path.exists():
         return None
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     # A recording and its sidecars may be copied from /mnt to /Volumes. The
     # saved path is provenance, not an instruction to read the original root.
-    if not isinstance(summary, dict) or Path(summary.get("source_path", "")).name != source.path.name:
-        raise ValueError("Analysis summary source_path filename does not match this RF document")
+    if not isinstance(summary, dict):
+        raise ValueError("Analysis summary must be an object")
+    _check_source_path(summary.get("source_path"), source.path)
     parameters = summary.get("parameters", {})
     if not isinstance(parameters, dict):
         raise ValueError("Analysis summary parameters must be an object")
@@ -117,7 +182,10 @@ def _summary(source: RFResultSource, path: Path, ids: tuple[int, ...], manifest,
             or not np.allclose(requested_time, manifest["time_range_s"], rtol=0, atol=1e-12)):
         raise ValueError("Analysis summary time range differs from the saved result")
     saved_parameters = manifest["parameters"]
-    for name in ("drop_bins", "wrap_x", "is_shuffle", "exclude_zero_bins"):
+    drop_bins = parameters.get(f"drop_bins_{dimension}", parameters.get("drop_bins"))
+    if drop_bins != saved_parameters.get("drop_bins"):
+        raise ValueError(f"Analysis summary drop_bins_{dimension} differs from the saved result")
+    for name in ("wrap_x", "is_shuffle", "exclude_zero_bins"):
         if parameters.get(name) != saved_parameters.get(name):
             raise ValueError(f"Analysis summary {name} differs from the saved result")
     if parameters.get(f"cluster_forming_z_{dimension}") != saved_parameters.get("cluster_forming_z"):
@@ -148,7 +216,10 @@ def _summary(source: RFResultSource, path: Path, ids: tuple[int, ...], manifest,
 
 
 def load_saved_rf_result(source: RFResultSource, *, dimension="2d", rf_type="excitatory") -> SavedRFResult:
-    path = rf_result_path(source.path, dimension=dimension, rf_type=rf_type)
+    path = rf_result_path(
+        source.path, dimension=dimension, rf_type=rf_type,
+        layout_pattern=source.layout_pattern,
+    )
     fields = {"schema_version", "mask_2d", "center_2d", "unit_ids", "manifest_json", "cache_key"}
     try:
         with np.load(path, allow_pickle=False) as archive:
@@ -184,6 +255,8 @@ def load_saved_rf_result(source: RFResultSource, *, dimension="2d", rf_type="exc
         raise ValueError("Each nonempty RF needs a center inside its mask")
     if not set(ids).issubset(source.unit_ids):
         raise ValueError("Saved unit IDs are absent from this RF document")
+    if "source_path" in manifest:
+        _check_source_path(manifest["source_path"], source.path)
     if manifest.get("schema_name") != "rfmapping-rf-result":
         raise ValueError("Unknown saved RF result manifest")
     if manifest.get("grid_shape") != list(mask.shape[1:]) or manifest.get("storage_shape") != list(mask.shape):
@@ -225,6 +298,12 @@ def load_saved_rf_result(source: RFResultSource, *, dimension="2d", rf_type="exc
         raise ValueError("Saved 1-D result has an unknown collapsed axis")
     if mask.shape[1:] != expected_shape:
         raise ValueError("Saved result grid does not match this RF document's axes")
+    coordinate_names = ("x_positions", "y_positions") if dimension == "2d" or projected else (f"{axis}_positions",)
+    # A direct 1-D result's collapsed coordinate is a producer placeholder;
+    # its retained axis and every full-grid axis must keep their saved order.
+    for name in coordinate_names:
+        if name in manifest and not np.array_equal(manifest[name], getattr(source, name)):
+            raise ValueError(f"Saved result {name} do not match this RF document's axes")
     for array in arrays:
         array.setflags(write=False)
     return SavedRFResult(path, source, dimension, rf_type, ids, mask, center,

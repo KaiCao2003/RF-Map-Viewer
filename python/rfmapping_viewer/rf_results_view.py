@@ -2,12 +2,94 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass, replace
+
 import numpy as np
 
 from rfmapping_viewer.constants import SINGLETON_Y_REFERENCE_COLUMNS, SINGLETON_Y_REFERENCE_ROWS
-from rfmapping_viewer.rf_results import RFResultSource, SavedRFResult
+from rfmapping_viewer.rf_results import DEFAULT_RF_RESULT_LAYOUT_PATTERN, RFResultSource, SavedRFResult
 from rfmapping_viewer.rf_result_overlay import RFResultOverlayCache
+from rfmapping_viewer.rf_result_statistics import ResultStatistics, result_statistics, result_statistics_text
 from rfmapping_viewer.tk_support import tk, ttk
+
+
+@dataclass(frozen=True)
+class ResultSummary:
+    dimension: str
+    rf_type: str
+    unit_id: int
+    status_kind: str
+    status: str
+    window: str = ""
+    centers: str = ""
+    detected_bins: int | None = None
+    statistics: ResultStatistics | None = None
+    warning: str = ""
+    time_range_s: tuple[float, float] | None = None
+
+
+@dataclass(frozen=True)
+class ResultSummaryGroup:
+    dimension: str
+    window: str
+    rows: tuple[ResultSummary, ...]
+    shared_statistics: ResultStatistics | None
+
+
+def group_result_summaries(summaries) -> list[ResultSummaryGroup]:
+    """Share values only when both provenance and numerical statistics agree."""
+    grouped = {}
+    for summary in summaries:
+        key = (summary.unit_id, summary.dimension, summary.time_range_s)
+        grouped.setdefault(key, []).append(summary)
+    groups = []
+    for rows in grouped.values():
+        first = rows[0]
+        shared = first.statistics
+        if (shared is None or shared.error is not None or not shared.basis_key
+                or shared.mean_hz is None or shared.sd_hz is None):
+            shared = None
+        elif any(
+            row.statistics is None or row.statistics.error is not None
+            or row.statistics.origin != shared.origin or row.statistics.basis_key != shared.basis_key
+            or row.statistics.mean_hz != shared.mean_hz or row.statistics.sd_hz != shared.sd_hz
+            for row in rows[1:]
+        ):
+            shared = None
+        groups.append(ResultSummaryGroup(first.dimension, first.window, tuple(rows), shared))
+    return groups
+
+
+def _result_summary(result: SavedRFResult, unit_id: int, statistics: ResultStatistics | None) -> ResultSummary:
+    saved = result.for_unit(unit_id)
+    qc = result.unit_qc(unit_id)
+    detected_bins = int(saved[0].sum()) if saved is not None else None
+    if qc is not None and not qc["keep"]:
+        status_kind, status = "excluded", "Excluded by QC"
+    elif saved is None:
+        status_kind, status = "missing_unit", "Unit not saved"
+    elif detected_bins == 0:
+        status_kind, status = "empty", "No RF detected"
+    else:
+        status_kind, status = "detected", f"{detected_bins} detected " + ("bin" if detected_bins == 1 else "bins")
+    centers = []
+    if saved is not None:
+        if result.dimension == "2d":
+            centers = [f"({result.source.x_positions[x]:g}, {result.source.y_positions[y]:g})"
+                       for y, x in zip(*saved[1].nonzero())]
+        else:
+            positions = result.source.x_positions if result.axis == "x" else result.source.y_positions
+            centers = [f"{result.axis.upper()} {positions[index]:g}" for index in saved[1].nonzero()[0]]
+    center_text = "; ".join(centers[:3])
+    if len(centers) > 3:
+        center_text += f"; +{len(centers) - 3} more"
+    first, last = result.manifest["time_range_s"]
+    return ResultSummary(
+        result.dimension, result.rf_type, unit_id, status_kind, status,
+        window=f"{first * 1000:g}–{last * 1000:g} ms", centers=center_text,
+        detected_bins=detected_bins, statistics=statistics, warning=result.summary_warning or "",
+        time_range_s=(float(first), float(last)),
+    )
 
 
 def _cell_edges(positions) -> np.ndarray:
@@ -21,8 +103,8 @@ def _cell_edges(positions) -> np.ndarray:
                  values[-1] + (values[-1] - midpoints[-1])]
 
 
-def draw_saved_rf_result(figure, result: SavedRFResult, unit_id: int) -> bool:
-    """Plot one saved detection in physical source coordinates, without analysis."""
+def draw_saved_rf_result(figure, result: SavedRFResult, unit_id: int, *, flip_y: bool = False) -> bool:
+    """Plot saved coordinates in the viewer's source-row order, without analysis."""
     import matplotlib as mpl
     from matplotlib.colors import ListedColormap
 
@@ -51,9 +133,16 @@ def draw_saved_rf_result(figure, result: SavedRFResult, unit_id: int) -> bool:
         axes.set(xlabel=f"{result.axis.upper()} position", ylabel="RF membership", ylim=(-.08, 1.18), yticks=[0, 1])
         axes.legend(facecolor="white", framealpha=1, edgecolor="#d2d2d7", labelcolor="#1d1d1f", loc="upper right")
     else:
-        axes.pcolormesh(_cell_edges(result.source.x_positions), _cell_edges(result.source.y_positions), mask,
+        x_edges = _cell_edges(result.source.x_positions)
+        y_edges = _cell_edges(result.source.y_positions)
+        axes.pcolormesh(x_edges, y_edges, mask,
                         shading="flat", cmap=ListedColormap(["white", color]), vmin=0, vmax=1)
         rows_count, columns_count = mask.shape
+        axes.set_xlim(x_edges[0], x_edges[-1])
+        if rows_count > 1:
+            # The Tk RF canvas starts with source row 0 at the top. Numeric
+            # autoscaling would silently reverse ascending source Y positions.
+            axes.set_ylim((y_edges[0], y_edges[-1]) if flip_y else (y_edges[-1], y_edges[0]))
         # Match RF's square display bins and its singleton-y presentation.
         axes.set_box_aspect(
             SINGLETON_Y_REFERENCE_ROWS / SINGLETON_Y_REFERENCE_COLUMNS
@@ -75,11 +164,13 @@ def draw_saved_rf_result(figure, result: SavedRFResult, unit_id: int) -> bool:
 class RFResultsPane(ttk.Frame):
     """Saved-result selectors for the viewer's shared spatial canvas."""
 
-    def __init__(self, parent, data=None, *, controls_parent=None, on_change=None):
+    def __init__(self, parent, data=None, *, controls_parent=None, on_change=None, on_reload=None,
+                 layout_pattern=DEFAULT_RF_RESULT_LAYOUT_PATTERN):
         super().__init__(parent)
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         self.on_change = on_change
+        self.layout_pattern = layout_pattern
         self.source = None
         self.cache = None
         self.unit_id = None
@@ -97,15 +188,28 @@ class RFResultsPane(ttk.Frame):
             control.pack(side="left", padx=(0, 10))
             control.bind("<<ComboboxSelected>>", self._selection_changed)
         ttk.Label(self.controls, textvariable=self.status, style="Muted.TLabel").pack(side="left")
-        ttk.Button(self.controls, text="Reload", command=self.refresh).pack(side="right", padx=(10, 0))
+        ttk.Button(self.controls, text="Reload", command=on_reload or self.refresh).pack(side="right", padx=(10, 0))
         self.set_document(data)
 
     def set_document(self, data):
-        self.source = RFResultSource.from_document(data) if data is not None else None
+        self.data = data
+        self.source = RFResultSource.from_document(
+            data, layout_pattern=self.layout_pattern,
+        ) if data is not None else None
         self.cache = RFResultOverlayCache(self.source) if self.source is not None else None
         self.unit_id = None
         self.status.set("")
         self.details.set("")
+        self.summaries: list[ResultSummary] = []
+
+    def set_layout_pattern(self, pattern: str) -> None:
+        if pattern == self.layout_pattern:
+            return
+        self.layout_pattern = pattern
+        if self.source is not None:
+            self.source = replace(self.source, layout_pattern=pattern)
+            self.cache = RFResultOverlayCache(self.source)
+        self._selection_changed()
 
     def set_unit(self, unit_id):
         self.unit_id = unit_id
@@ -121,7 +225,8 @@ class RFResultsPane(ttk.Frame):
             self.cache.clear()
         self._selection_changed()
 
-    def update_details(self, *, mode=None, rf_type=None, layers=None):
+    def update_details(self, *, mode=None, rf_type=None, layers=None, include_statistics=False):
+        self.summaries = []
         if self.cache is None or self.unit_id is None:
             self.status.set("No unit selected")
             self.details.set("")
@@ -138,7 +243,11 @@ class RFResultsPane(ttk.Frame):
             result = self.cache.result(dimension, rf_type)
             if result is None:
                 unavailable.append(f"{rf_type} {dimension.upper()}")
-                details.append(self.cache.error(dimension, rf_type) or "No saved result")
+                error = self.cache.error(dimension, rf_type) or "No saved result"
+                details.append(error)
+                self.summaries.append(ResultSummary(
+                    dimension, rf_type, self.unit_id, "unavailable", "Result unavailable", warning=error,
+                ))
                 continue
             interval = result.manifest["time_range_s"]
             text = f"{interval[0] * 1000:g}–{interval[1] * 1000:g} ms"
@@ -151,7 +260,11 @@ class RFResultsPane(ttk.Frame):
             qc = result.unit_qc(self.unit_id)
             details.append(f"{dimension.upper()} {rf_type} · {text}\n{result.path}")
             details.append(f"Unit {self.unit_id}: " + (f"{int(saved[0].sum())} detected bins" if saved is not None else "not in saved results"))
+            statistics = result_statistics(result, self.data, self.unit_id) if include_statistics else None
+            self.summaries.append(_result_summary(result, self.unit_id, statistics))
             if saved is not None:
+                if include_statistics:
+                    details.append(result_statistics_text(result, self.data, self.unit_id, statistics=statistics))
                 if dimension == "2d":
                     centers = [(self.source.x_positions[x], self.source.y_positions[y])
                                for y, x in zip(*saved[1].nonzero())]

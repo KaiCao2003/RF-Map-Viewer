@@ -13,12 +13,14 @@ from rfmapping_viewer.adn_selection import load_adn_units, save_adn_units
 from rfmapping_viewer.figure_composer import FigureViewerSnapshot, _figure_snapshot_metadata
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.settings import ViewerSettings
+from addon_test_support import install_test_tools
 from gui_test_support import current_rf_payload, tk_test_root
 
 
 @pytest.fixture
 def make_viewer(tmp_path):
     tk_test_root()
+    install_test_tools(tmp_path, "roi")
     viewers = []
     settings = ViewerSettings(
         auto_load_probe_layout=False,
@@ -68,7 +70,8 @@ def make_viewer(tmp_path):
         for root in roots:
             windows = list(root._rfm_viewer_windows)
             if windows:
-                windows[0]._quit_application()
+                with mock.patch.object(gui.messagebox, "askyesnocancel", return_value=False):
+                    windows[0]._quit_application()
 
 
 def select_adn(viewer, unit_ids):
@@ -106,8 +109,8 @@ def test_only_adn_changes_navigation_probe_dots_and_figure_snapshot(make_viewer)
     assert snapshot.visible_unit_ids == (7,)
     assert snapshot.only_adn is True
     assert snapshot.adn_unit_ids == (7, 99)
-    assert _figure_snapshot_metadata(viewer.data, snapshot)["adnFilter"] == {
-        "enabled": True, "unitIds": [7, 99], "probe": "ProbeA",
+    assert _figure_snapshot_metadata(viewer.data, snapshot)["roiFilter"] == {
+        "name": "ROI", "enabled": True, "unitIds": [7, 99], "probe": "ProbeA",
     }
 
     dots = [
@@ -139,7 +142,7 @@ def test_probe_hover_reports_unit_id_and_physical_coordinates(make_viewer):
         for item in viewer.probe_canvas.find_withtag("hover")
         if viewer.probe_canvas.type(item) == "text"
     ]
-    assert texts == ["ID: 7\nx: 7.5 µm\ny: 120 µm"]
+    assert texts == ["Unit ID: 7\nx: 7.5 µm\ny: 120 µm"]
     left, top, right, bottom = viewer.probe_canvas.bbox("hover")
     assert 0 <= left < right <= viewer.probe_canvas.winfo_width()
     assert 0 <= top < bottom <= viewer.probe_canvas.winfo_height()
@@ -160,7 +163,7 @@ def test_annotation_dialog_receives_full_geometry_not_rf_subset(make_viewer):
     viewer = make_viewer()
     assert [unit.unit_id for unit in viewer.probe_geometry.units] == [8, 7]
     select_adn(viewer, [7])
-    with mock.patch.object(gui, "ADNAnnotationWindow") as dialog:
+    with mock.patch.object(viewer._app_root._rfm_application.addons.module("roi"), "ROIAnnotationWindow") as dialog:
         viewer._open_adn_annotation()
     args = dialog.call_args.args
     assert args[0] is viewer
@@ -188,9 +191,8 @@ def test_paired_selection_cannot_clear_only_adn_filter(make_viewer):
     viewer = make_viewer()
     paired = make_viewer(master=viewer._app_root)
     select_adn(viewer, [7])
-    viewer.pair_windows_var.set(True)
-    viewer._on_pair_windows_toggled()
-    assert viewer._app_root._rfm_pairing_enabled
+    viewer._set_sync_partners([paired])
+    assert viewer._pair_group is paired._pair_group
     assert not paired.only_adn_var.get()
     assert 8 in paired._unit_navigation_ids()
 
@@ -264,7 +266,7 @@ def test_annotation_save_reloads_ids_and_updates_viewer_without_losing_other_pro
     assert load_adn_units(viewer._adn_path, "ProbeA") == {7, 99}
     assert viewer.adn_unit_ids == {7, 99}
     assert viewer._unit_navigation_ids() == [7]
-    assert "Saved 2 ADN units" in dialog.status_var.get()
+    assert "Saved 2 ROI units" in dialog.status_var.get()
     dialog.destroy()
 
     reopened = open_annotation(viewer)
@@ -287,7 +289,7 @@ def test_annotation_zoom_and_scroll_preserve_hover_and_lasso_coordinates(make_vi
         for item in dialog.canvas.find_withtag("hover")
         if dialog.canvas.type(item) == "text"
     ]
-    assert texts == ["ID: 99\nx: 20 µm\ny: 130 µm"]
+    assert texts == ["Unit ID: 99\nx: 20 µm\ny: 130 µm"]
 
     draw_lasso(dialog, [(0, 110), (30, 110), (30, 140), (0, 140)])
     assert dialog.selected_ids == {7, 99}
@@ -335,3 +337,121 @@ def test_source_switch_closes_annotation_and_resets_only_adn(make_viewer):
     assert viewer._adn_path != original_adn_path
     assert viewer._unit_navigation_ids() == [8, 7]
     assert load_adn_units(original_adn_path, "ProbeA") == {7}
+
+
+def test_studio_captures_intersection_with_probe_rectangle(make_viewer):
+    viewer = make_viewer()
+    select_adn(viewer, [7, 8, 99])
+    viewer._apply_spatial_region(gui.SpatialRegion.from_corners(0, 100, 20, 150))
+    assert FigureViewerSnapshot.capture(viewer).visible_unit_ids == (7,)
+    viewer._apply_spatial_region(gui.SpatialRegion.from_corners(0, 0, 1, 1))
+    assert FigureViewerSnapshot.capture(viewer).visible_unit_ids == ()
+
+
+def test_save_and_undo_shortcuts_respect_unit_entry(make_viewer):
+    viewer = make_viewer()
+    dialog = open_annotation(viewer)
+    key = "Command" if dialog.tk.call("tk", "windowingsystem") == "aqua" else "Control"
+    entry = dialog.unit_id_entry
+    entry.focus_force()
+    dialog.update()
+    entry.insert(0, "7")
+    entry.event_generate("<Return>")
+    entry.event_generate(f"<{key}-z>")
+    dialog.update()
+    assert dialog.selected_ids == {7}
+    entry.event_generate(f"<{key}-s>")
+    dialog.update()
+    assert load_adn_units(viewer._adn_path, "ProbeA") == {7}
+    dialog.canvas.focus_force()
+    dialog.update()
+    dialog.canvas.event_generate(f"<{key}-z>")
+    dialog.update()
+    assert dialog.selected_ids == set()
+    dialog.destroy()
+
+
+def test_keyboard_annotation_and_close_choices(make_viewer):
+    viewer = make_viewer()
+    dialog = open_annotation(viewer)
+    dialog.unit_id_entry.insert(0, "7")
+    dialog.unit_id_entry.focus_force()
+    dialog.update()
+    dialog.unit_id_entry.event_generate("<Return>")
+    dialog.update()
+    assert dialog.selected_ids == {7}
+    with mock.patch.object(gui.messagebox, "askyesnocancel", return_value=None):
+        dialog.request_close()
+    assert dialog.winfo_exists()
+    with mock.patch.object(gui.messagebox, "askyesnocancel", return_value=True):
+        dialog.request_close()
+    assert not dialog.winfo_exists()
+    assert load_adn_units(viewer._adn_path, "ProbeA") == {7}
+    reopened = open_annotation(viewer)
+    reopened._clear()
+    with mock.patch.object(gui.messagebox, "askyesnocancel", return_value=False):
+        reopened.request_close()
+    assert load_adn_units(viewer._adn_path, "ProbeA") == {7}
+
+
+def test_rejects_foreign_probe_and_preserves_original(make_viewer, tmp_path):
+    viewer = make_viewer()
+    geometry = viewer.probe_geometry
+    foreign = tmp_path / "ProbeB" / "positions.csv"
+    foreign.parent.mkdir()
+    foreign.write_bytes(geometry.positions_path.read_bytes())
+    with mock.patch.object(gui.messagebox, "showerror"):
+        assert not viewer._load_probe_geometry_path(foreign)
+    assert viewer.probe_geometry is geometry
+
+
+def test_csv_export_rejects_hardlink_to_loaded_probe(make_viewer, tmp_path):
+    viewer = make_viewer()
+    positions = viewer.probe_geometry.positions_path
+    original = positions.read_bytes()
+    target = tmp_path / "selected.csv"
+    target.hardlink_to(positions)
+    with (
+        mock.patch.object(gui.filedialog, "asksaveasfilename", return_value=str(target)),
+        mock.patch.object(gui.messagebox, "showerror") as error,
+        mock.patch.object(gui.messagebox, "showinfo") as info,
+    ):
+        viewer._export_current_matrix()
+    assert "recording inputs" in error.call_args.args[1]
+    info.assert_not_called()
+    assert target.samefile(positions) and positions.read_bytes() == original
+
+
+def test_late_background_probe_cannot_replace_manual_probe(make_viewer, tmp_path):
+    viewer = make_viewer()
+    manual = viewer.probe_geometry
+    older_path = tmp_path / "positions.csv"
+    older_path.write_text("unit_index,unit_id,x_um,y_um\n0,8,0,0\n")
+    older, identities = viewer.data.read_probe_geometry(older_path)
+    viewer.settings = replace(viewer.settings, auto_load_probe_layout=True)
+    viewer.show_probe_layout_var.set(True)
+    viewer._optional_result_queue.put(dict(
+        generation=viewer._optional_autoload_generation, data_path=viewer.data.path,
+        probe_geometry=older, probe_identities=identities,
+    ))
+    viewer._poll_optional_results()
+    assert viewer.probe_geometry is manual
+    assert viewer.data.probe_geometry() is manual
+
+
+def test_switch_roi_updates_filter_and_remembers_name_for_new_windows(make_viewer):
+    viewer = make_viewer()
+    select_adn(viewer, [7])
+    original_path = viewer._adn_path
+    window = open_annotation(viewer)
+    with mock.patch("tkinter.simpledialog.askstring", return_value="Anterior thalamus"):
+        window._change_roi()
+    assert viewer.roi_name == "Anterior thalamus"
+    assert viewer._adn_path.name == "Anterior thalamus_unit.npy"
+    assert viewer.adn_unit_ids == set()
+    assert load_adn_units(original_path, "ProbeA") == {7}
+    window.selected_ids = {8}
+    assert window._save()
+    assert viewer.adn_unit_ids == {8}
+    second = make_viewer(master=viewer._app_root)
+    assert second._adn_path == viewer._adn_path

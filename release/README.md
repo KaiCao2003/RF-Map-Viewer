@@ -10,16 +10,26 @@ The Free-Moving alpha application has been retired from the active source and
 release workflow. Its historical Git tags and published artifacts are retained.
 The Python package and generic launcher now identify the stable viewer.
 
-Python 1.11.5 adds four independent excitatory/inhibitory 2D/1D overlay
-checkboxes and supports multiple saved RF component centers. It targets macOS
-Apple Silicon, build 111005. The published Windows
-release remains 1.11.2, build 11102, from its separate packaging commit.
+Python 1.11.19 (macOS build 111019 and Windows build 11120) and
+Swift 1.11.1 (build 111001) include automatic GitHub updates and an opt-in
+utility catalog. Desktop builders require Go 1.25 or later. The independent
+`addons-v*` tags publish a catalog and a separate archive for each utility.
+Set each changed add-on's version and contributions in `addons/catalog.json`
+before publishing a new catalog tag. The release contains both the current
+Python desktop index and the compatibility index for previous viewers.
+[Python add-on API and publishing](../contracts/python-addons.md).
+Figure Studio adds compact slides and poster output, and
+exports the current probe region and unit selection.
 
-Python 1.11.2 adds configurable saved RF overlays and aligned RF/Results plots,
-restores native macOS welcome controls, and supports trackpad scrolling in
-Settings and Timeline. Unit and response details move to View → Inspector, and
-missing companion panels start folded. The macOS build is 111002; Windows
-remains at 1.11.1.
+Python 1.11.18 rejects saved RF detections whose recorded coordinates differ
+from the open RF document, including shifted or reversed grids with unchanged
+dimensions. Legacy results without coordinate metadata remain supported.
+The macOS Apple Silicon build is 111018.
+
+Swift 1.11.0 aligns the core viewer with Python 1.11.18: presentation-based Hz,
+saved results and statistics, full Reload, persistent overlay visibility, and
+HD-class-aware ADN annotation. Its macOS build is 111000. CCG and the newer
+Python Figure Studio/PDF features remain outside this update.
 
 Python 1.11.1 corrects RF Hz to counts divided by saved
 presentation counts and response-window seconds, adds the saved RF Results
@@ -32,20 +42,22 @@ component tag and artifact name:
 
 | Component | Release | Tag | Channel |
 | --- | --- | --- | --- |
-| Python stable (macOS) | `1.11.5` | `python-v1.11.5` | stable |
-| Python stable (Windows x64) | `1.11.2` | `python-v1.11.2` | stable |
-| Swift | `1.10.4` | `swift-v1.10.4` | stable |
-| Web | `1.10.2` | `web-v1.10.2` | stable |
+| Python stable (macOS Apple Silicon) | `1.11.22` | `python-v1.11.22` | stable |
+| Python stable (Windows x64) | `1.11.21` | `python-v1.11.21` | stable |
+| Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
+| Web | `1.10.4` | `web-v1.10.4` | stable |
 
 Published downloads and checksums are available from the repository
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases). The root
 [`README.md`](../README.md#downloads) links directly to each component archive.
 
+Web 1.10.4 adds optional CCG, ROI annotation, and probe/waveform generation through **Add-ons…** on the welcome screen and in each document.
+
 Python stable 1.11.0 adds Figure Studio with draggable/resizable preset frames,
 saved `.rfmlayout` compositions, current-unit previews, and per-unit export
 scaling. It also updates saved settings, HD Class 3 compatibility, and the
-Close All/Welcome lifecycle. The Web source ports the non-export viewer updates;
-its published package remains at 1.10.2 until a separate Web release.
+Close All/Welcome lifecycle. Web 1.10.3 includes the non-export viewer updates and keeps editing and dialog
+keyboard commands scoped to the focused control.
 
 Python stable 1.10.4, Swift 1.10.3, and Web 1.10.2 align HD tuning and RF azimuth
 as clockwise angles: RF −90° corresponds to HD 270°, RF 90° to HD 90°, and 0° to 0°.
@@ -106,14 +118,9 @@ selection, the schema-v4 SpikeInterface waveform viewer/exporter, and matching
 rectangle/polar and palette keyboard shortcuts.
 
 Each active component records a `feature_generation_offset` from the Python
-stable reference. Swift and Web use offset `-1` from Python 1.11,
-retaining their `1.10.x` series. The manifest records their released versions
+stable reference. Swift uses offset `0` for the aligned `1.11.x` core viewer;
+Web retains offset `-1` and its `1.10.x` series. The manifest records released versions
 independently of unreleased source updates.
-
-The Windows 1.11.2 packages were published from commit
-[`2e517d0`](https://github.com/KaiCao2003/RF-Map-Viewer/commit/2e517d05737cf297704c7e3df9ac735d09f42e1c).
-This macOS release branch retains the prior Windows packaging declarations;
-they do not describe those separately published assets.
 
 `versions.json` is the canonical machine-readable manifest. Validate every
 runtime, package, and build declaration from the repository root with:

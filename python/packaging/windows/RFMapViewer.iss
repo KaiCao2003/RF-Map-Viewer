@@ -3,11 +3,11 @@
 #define MyAppExecutable "RF Map Viewer.exe"
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.11.1"
+  #define MyAppVersion "1.11.21"
 #endif
 
 #ifndef MyAppBuild
-  #define MyAppBuild "11101"
+  #define MyAppBuild "11122"
 #endif
 
 #ifndef SourceRoot
@@ -19,7 +19,7 @@
 #endif
 
 #ifndef OutputBaseFilename
-  #define OutputBaseFilename "RF_Map_Viewer-python-" + MyAppVersion + "-full-windows-x64-setup"
+  #define OutputBaseFilename "RF_Map_Viewer-python-" + MyAppVersion + "-full-windows-x64-build" + MyAppBuild + "-setup"
 #endif
 
 [Setup]
@@ -40,6 +40,7 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=admin
 CloseApplications=yes
+ChangesAssociations=yes
 RestartApplications=no
 UninstallDisplayIcon={app}\App\{#MyAppExecutable}
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
@@ -65,6 +66,19 @@ Source: "{#SourceRoot}\Resources\*"; DestDir: "{app}\Resources"; Flags: ignoreve
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\App\{#MyAppExecutable}"; WorkingDir: "{app}\Resources"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\App\{#MyAppExecutable}"; WorkingDir: "{app}\Resources"; Tasks: desktopicon
+
+[Registry]
+Root: HKA; Subkey: "Software\Classes\RFMapViewer.Document"; ValueType: string; ValueData: "RF Map document"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\RFMapViewer.Document\DefaultIcon"; ValueType: string; ValueData: """{app}\App\{#MyAppExecutable}"",0"
+Root: HKA; Subkey: "Software\Classes\RFMapViewer.Document\shell\open\command"; ValueType: string; ValueData: """{app}\App\{#MyAppExecutable}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\.rfmap\OpenWithProgids"; ValueType: string; ValueName: "RFMapViewer.Document"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\.json\OpenWithProgids"; ValueType: string; ValueName: "RFMapViewer.Document"; ValueData: ""; Flags: uninsdeletevalue
+
+[INI]
+Filename: "{app}\rfmap-setup.ini"; Section: "Install"; Key: "Type"; String: "Setup"
+
+[UninstallDelete]
+Type: files; Name: "{app}\rfmap-setup.ini"
 
 [Run]
 Filename: "{app}\App\{#MyAppExecutable}"; WorkingDir: "{app}\Resources"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent

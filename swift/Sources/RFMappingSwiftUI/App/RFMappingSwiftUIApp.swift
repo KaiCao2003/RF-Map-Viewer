@@ -27,6 +27,7 @@ final class WindowRouter {
     private var preparedDocuments: [UUID: RFMappingData] = [:]
     private weak var welcomeWindow: NSWindow?
     private var dismissWelcomeImporter: (() -> Void)?
+    var openWelcomeWindow: (() -> Void)?
 
     func registerWelcomeWindow(_ window: NSWindow, dismissImporter: @escaping () -> Void = {}) {
         welcomeWindow = window
@@ -151,6 +152,17 @@ struct RFMappingCommandActions {
     let toggleSubtract: () -> Void
     let toggleDisplayOptions: () -> Void
     let toggleFilteredUnits: () -> Void
+    let toggleOverlayLayer: (RFOverlayLayer?) -> Void
+    let showInspector: () -> Void
+    let showSettings: () -> Void
+    let reloadDocument: () -> Void
+    let refreshROI: () -> Void
+    let setOnlyADN: (Bool) -> Void
+    let utilityArguments: (String) -> [String]
+    let roiName: String
+    let onlyADN: Bool
+    let canAnnotateADN: Bool
+    let visibleTabs: [PlotTab]
 }
 
 struct RFMappingOpenActions {
@@ -203,6 +215,12 @@ struct RFMappingSwiftUIApp: App {
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
 
+        Window("Utility Add-ons", id: "utility-addons") {
+            AddOnsView()
+        }
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
+
         WindowGroup("Figure Export Composer", for: FigureExportRequest.self) { request in
             FigureExportWindow(request: request.wrappedValue)
         }
@@ -248,6 +266,7 @@ private struct RFMappingWelcomeWindow: View {
                 }
             }
             .task {
+                WindowRouter.shared.openWelcomeWindow = { openWindow(id: "welcome") }
                 WindowRouter.shared.install { request in
                     openWindow(id: "rf-map-document", value: request)
                 }
@@ -299,6 +318,7 @@ private struct RFMappingWindow: View {
     @State private var store: RFMappingStore
     @State private var pairingCoordinator: WindowPairingCoordinator
     @State private var pairingWindowID: UUID
+    @ObservedObject private var addons = ViewerAddOns.shared
     private let initialURL: URL?
 
     init(request: DocumentWindowRequest?) {
@@ -306,7 +326,8 @@ private struct RFMappingWindow: View {
         let prepared = request.flatMap { WindowRouter.shared.takePreparedDocument(for: $0.id) }
         let store = RFMappingStore(
             initialData: prepared,
-            loadDefault: false
+            loadDefault: false,
+            deferCompanionLoading: true
         )
         _store = State(initialValue: store)
         _pairingCoordinator = State(initialValue: WindowPairingCoordinator.shared)
@@ -341,6 +362,12 @@ private struct RFMappingWindow: View {
         }
         .onDisappear {
             pairingCoordinator.unregister(id: pairingWindowID)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if addons.installed["roi"] != nil { store.refreshROI() }
+        }
+        .onChange(of: addons.installed["roi"] != nil) { _, installed in
+            if !installed && store.onlyADN { store.setOnlyADN(false) }
         }
         .onChange(of: store.viewerSyncState) { _, state in
             pairingCoordinator.synchronizedStateDidChange(state, from: pairingWindowID)
@@ -382,7 +409,18 @@ private struct RFMappingWindow: View {
             cyclePalette: store.cyclePalette,
             toggleSubtract: { store.setRFSubtractEnabled(!store.rfSubtractEnabled) },
             toggleDisplayOptions: { store.showDisplayOptions.toggle() },
-            toggleFilteredUnits: { store.setRFUnitQualityFilterEnabled(!store.rfFilterUnitsWithZeroBins) }
+            toggleFilteredUnits: { store.setRFUnitQualityFilterEnabled(!store.rfFilterUnitsWithZeroBins) },
+            toggleOverlayLayer: store.toggleOverlayLayer,
+            showInspector: { store.inspectorRequest += 1 },
+            showSettings: { store.isShowingSettings = true },
+            reloadDocument: { Task { await store.reloadDocument() } },
+            refreshROI: store.refreshROI,
+            setOnlyADN: store.setOnlyADN,
+            utilityArguments: store.utilityArguments,
+            roiName: store.roiName,
+            onlyADN: store.onlyADN,
+            canAnnotateADN: store.adnSelectionURL != nil && store.adnProbeName != nil,
+            visibleTabs: store.visibleTabs
         )
     }
 
@@ -479,12 +517,20 @@ private struct WindowCloseObserver: NSViewRepresentable {
 
 @MainActor
 private struct RFMappingCommands: Commands {
+    @ObservedObject private var updates = DesktopUpdates.shared
+    @ObservedObject private var addons = ViewerAddOns.shared
     @FocusedValue(\.rfMappingCommands) private var actions
     @FocusedValue(\.rfMappingOpenActions) private var openActions
     @Environment(\.openWindow) private var openWindow
     @State private var recents = RecentDocuments.shared
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            if updates.available {
+                Toggle("Auto Update", isOn: $updates.enabled)
+                Button(updates.checkLabel) { updates.check(manual: true) }
+            }
+        }
         CommandGroup(replacing: .newItem) {
             Button("Open RF Map…") { openActions?.openRFMap() }
                 .keyboardShortcut("o", modifiers: [.command])
@@ -510,6 +556,16 @@ private struct RFMappingCommands: Commands {
                 recents.refresh()
                 WindowRouter.shared.showWelcome { openWindow(id: "welcome") }
             }
+            Divider()
+            Button("Reload") { actions?.reloadDocument() }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(actions == nil)
+        }
+
+        CommandGroup(after: .windowArrangement) {
+            Button("Close All Windows") {
+                for window in NSApp.windows where window.isVisible { window.performClose(nil) }
+            }.keyboardShortcut("w", modifiers: [.command, .option])
         }
 
         CommandGroup(after: .saveItem) {
@@ -542,10 +598,26 @@ private struct RFMappingCommands: Commands {
 
         CommandMenu("View") {
             Group {
-                ForEach(Array(PlotTab.allCases.enumerated()), id: \.element) { index, tab in
+                ForEach(Array((actions?.visibleTabs ?? PlotTab.allCases).enumerated()), id: \.element) { index, tab in
                     Button("\(tab.rawValue) (\(index + 1))") { actions?.selectTab(index) }
                 }
                 Divider()
+                Button("Inspector…") { actions?.showInspector() }
+                Button("Settings…") { actions?.showSettings() }
+                    .keyboardShortcut(",", modifiers: .command)
+                if addons.installed["roi"] != nil {
+                    Toggle("Only \(actions?.roiName ?? "ROI")", isOn: Binding(
+                        get: { actions?.onlyADN ?? false },
+                        set: { actions?.setOnlyADN($0) }
+                    ))
+                    .disabled(actions?.canAnnotateADN != true)
+                }
+                Menu("RF overlap") {
+                    ForEach(RFOverlayLayer.allCases) { layer in
+                        Button("Toggle " + layer.title) { actions?.toggleOverlayLayer(layer) }
+                    }
+                    Button("Show / Hide RF Overlap") { actions?.toggleOverlayLayer(nil) }
+                }
                 Button("Invert Y (F)") { actions?.toggleFlipY() }
                 Button("Toggle Rectangle / Polar (P)") { actions?.toggleSpatialFormat() }
                 Button("Cycle Palette (Shift-P)") { actions?.cyclePalette() }
@@ -555,6 +627,22 @@ private struct RFMappingCommands: Commands {
                     .keyboardShortcut(".", modifiers: [.command, .shift])
             }
             .disabled(actions == nil)
+        }
+
+        CommandMenu("Utilities") {
+            Button("Manage Add-ons…") { openWindow(id: "utility-addons") }
+            if !addons.installed.isEmpty { Divider() }
+            ForEach(addons.installed.values.sorted { $0.name < $1.name }) { item in
+                Button(item.name + "…") {
+                    let context = actions
+                    Task {
+                        await addons.launch(item, arguments: context?.utilityArguments(item.id) ?? [],
+                                            showProgress: { openWindow(id: "utility-addons") },
+                                            onExit: { if item.id == "roi" { context?.refreshROI() } })
+                    }
+                }
+                .disabled(addons.busy != nil || (item.id == "roi" && actions?.canAnnotateADN != true))
+            }
         }
 
         CommandGroup(after: .help) {
@@ -579,6 +667,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        DesktopUpdates.shared.check()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        ViewerAddOns.shared.reloadInstalled()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        DesktopUpdates.shared.willTerminate()
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
@@ -600,7 +697,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        false
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { windowRouter.showWelcome { windowRouter.openWelcomeWindow?() } }
+        return true
     }
 }
 
@@ -698,7 +800,7 @@ private struct WindowShortcutMonitor: NSViewRepresentable {
                 case "-": actions.toggleSubtract(); return true
                 case "d": actions.toggleDisplayOptions(); return true
                 case "?": showKeyboardShortcuts(); return true
-                case "1", "2", "3":
+                case "1", "2", "3", "4":
                     actions.selectTab(Int(character!)! - 1)
                     return true
                 default: return false
@@ -706,6 +808,9 @@ private struct WindowShortcutMonitor: NSViewRepresentable {
             }
 
             if modifiers == [.shift] {
+                if event.keyCode == 18 { actions.toggleOverlayLayer(.excitatory1D); return true }
+                if event.keyCode == 19 { actions.toggleOverlayLayer(.excitatory2D); return true }
+                if event.keyCode == 29 { actions.toggleOverlayLayer(nil); return true }
                 if character == "," || character == "<" { actions.decreaseResolution(); return true }
                 if character == "." || character == ">" { actions.increaseResolution(); return true }
                 if character == "p" { actions.cyclePalette(); return true }
@@ -730,7 +835,9 @@ private func showKeyboardShortcuts() {
     ← / →   Previous / next unit
     ↑ / ↓   Previous / next timeline bin
     Shift+, / Shift+.   Coarser / finer time resolution (one source bin)
-    1–3   Switch plot tab
+    1–4   Switch visible plot tab
+    Shift-1 / Shift-2   Toggle excitatory 1D / 2D overlay
+    Shift-0   Show / hide RF overlays
     F   Invert Y
     P   Toggle rectangular / polar layout
     Shift-P   Cycle palette

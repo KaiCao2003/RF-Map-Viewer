@@ -52,6 +52,7 @@ private struct RFMappingPayload: Decodable {
     let yPositions: [Double]
     let timeBinEdges: [Double]
     let occupancyTimeSec: OccupancyTimePayload
+    let stimulusPresentationCounts: OccupancyTimePayload?
     let occupancyTimeSecSize: [Int]
     let responseUnits: String
     let responseNormalization: String
@@ -67,6 +68,7 @@ private struct RFMappingPayload: Decodable {
         case yPositions
         case timeBinEdges
         case occupancyTimeSec
+        case stimulusPresentationCounts
         case occupancyTimeSecSize
         case responseUnits
         case responseNormalization
@@ -123,6 +125,9 @@ private struct RFMappingPayload: Decodable {
         )
         timeBinEdges = try container.decode([Double].self, forKey: .timeBinEdges)
         occupancyTimeSec = try Self.decodeOccupancyTime(from: container)
+        stimulusPresentationCounts = container.contains(.stimulusPresentationCounts)
+            ? try Self.decodeOccupancyTime(from: container, key: .stimulusPresentationCounts)
+            : nil
         // MATLAB JSON and indexed exports can omit these descriptive markers.
         // Explicit values (including null) must still satisfy the raw-count
         // contract; the actual occupancy dimensions are validated below.
@@ -153,30 +158,31 @@ private struct RFMappingPayload: Decodable {
     }
 
     private static func decodeOccupancyTime(
-        from container: KeyedDecodingContainer<CodingKeys>
+        from container: KeyedDecodingContainer<CodingKeys>,
+        key: CodingKeys = .occupancyTimeSec
     ) throws -> OccupancyTimePayload {
-        guard container.contains(.occupancyTimeSec) else {
+        guard container.contains(key) else {
             throw RFMappingError.invalidData(
-                "occupancyTimeSec is required by the current RF map schema."
+                "\(key.rawValue) is required by the current RF map schema."
             )
         }
-        let isNull = try container.decodeNil(forKey: .occupancyTimeSec)
+        let isNull = try container.decodeNil(forKey: key)
         guard !isNull else {
             throw RFMappingError.invalidData(
-                "occupancyTimeSec cannot be null in the current RF map schema."
+                "\(key.rawValue) cannot be null in the current RF map schema."
             )
         }
-        if let matrix = try? container.decode([[Double]].self, forKey: .occupancyTimeSec) {
+        if let matrix = try? container.decode([[Double]].self, forKey: key) {
             return .matrix(matrix)
         }
-        if let vector = try? container.decode([Double].self, forKey: .occupancyTimeSec) {
+        if let vector = try? container.decode([Double].self, forKey: key) {
             return .vector(vector)
         }
-        if let scalar = try? container.decode(Double.self, forKey: .occupancyTimeSec) {
+        if let scalar = try? container.decode(Double.self, forKey: key) {
             return .scalar(scalar)
         }
         throw RFMappingError.invalidData(
-            "occupancyTimeSec must be a y-by-x numeric array."
+            "\(key.rawValue) must be a y-by-x numeric array."
         )
     }
 
@@ -227,6 +233,8 @@ struct RFSpatialObservations: Sendable {
     let count: Double
     let occupancyTimeSeconds: Double
     let sourcePixelCount: Int
+    var stimulusPresentationCount: Double? = nil
+    var responseExposureSeconds: Double? = nil
 }
 
 /// Header decoding and individual archive reads run on workers. Loaded RFMap
@@ -262,6 +270,7 @@ final class RFMappingData: @unchecked Sendable {
     private struct SpatialExposure {
         let pixelIndices: [Int]
         let occupancyTimeSeconds: Double
+        let stimulusPresentationCount: Double?
     }
 
     private struct SpatialExposureCache {
@@ -281,9 +290,13 @@ final class RFMappingData: @unchecked Sendable {
     let unitPool: [Int]
     private let unitIndexLookup: [Int: Int]
     let xPositions: [Double]
+    let azimuthEdges: [Double]
+    let xPositionsArePixels: Bool
     let yPositions: [Double]
     let timeBinEdges: [Double]
     let occupancyTimeSeconds: [[Double]]
+    let stimulusPresentationCounts: [[Double]]?
+    var supportsMeanFiringRate: Bool { stimulusPresentationCounts != nil }
     let responseUnits: String
     let responseNormalization: String
     let spikeCountDefinition: String
@@ -414,6 +427,12 @@ final class RFMappingData: @unchecked Sendable {
             nY: nY,
             nX: nX
         )
+        let presentations: [[Double]]?
+        if let savedPresentations = payload.stimulusPresentationCounts {
+            presentations = try Self.normalizeOccupancyTime(savedPresentations, nY: nY, nX: nX)
+        } else {
+            presentations = nil
+        }
         let sourceMetadata = payload.metadata
         let initialCounts: [[[[Double]]]]
         if let archive {
@@ -431,6 +450,7 @@ final class RFMappingData: @unchecked Sendable {
                 yPositions: payload.yPositions,
                 timeBinEdgesSeconds: payload.timeBinEdges,
                 occupancyTimeSeconds: normalizedOccupancyTime,
+                stimulusPresentationCounts: presentations,
                 metadata: sourceMetadata,
                 sourceURL: url
             )
@@ -439,9 +459,13 @@ final class RFMappingData: @unchecked Sendable {
         unitPool = payload.unitPool
         unitIndexLookup = Dictionary(uniqueKeysWithValues: payload.unitPool.enumerated().map { ($0.element, $0.offset) })
         xPositions = payload.xPositions
+        let axis = Self.spatialAxis(payload.xPositions, metadata: sourceMetadata, url: url)
+        azimuthEdges = axis.edges
+        xPositionsArePixels = axis.pixels
         yPositions = payload.yPositions
         timeBinEdges = payload.timeBinEdges
         occupancyTimeSeconds = normalizedOccupancyTime
+        stimulusPresentationCounts = presentations
         responseUnits = payload.responseUnits
         responseNormalization = payload.responseNormalization
         spikeCountDefinition = payload.spikeCountDefinition
@@ -495,6 +519,7 @@ final class RFMappingData: @unchecked Sendable {
         let y = yPositions
         let edges = timeBinEdges
         let occupancy = occupancyTimeSeconds
+        let presentations = stimulusPresentationCounts
         let sourceMetadata = metadata
         let sourceURL = url
         let task = Task.detached(priority: .utility) {
@@ -508,6 +533,7 @@ final class RFMappingData: @unchecked Sendable {
                 yPositions: y,
                 timeBinEdgesSeconds: edges,
                 occupancyTimeSeconds: occupancy,
+                stimulusPresentationCounts: presentations,
                 metadata: sourceMetadata,
                 sourceURL: sourceURL
             )
@@ -554,14 +580,71 @@ final class RFMappingData: @unchecked Sendable {
         (timeBinEdges[binIndex] + timeBinEdges[binIndex + 1]) * 500.0
     }
 
-    func inferTotalDeg() -> Double {
-        guard nX > 1 else { return 360.0 }
-        let diffs = (0..<(nX - 1)).map { xPositions[$0 + 1] - xPositions[$0] }
-        let step = compensatedSum(diffs) / Double(diffs.count)
-        if diffs.allSatisfy({ abs($0 - step) < 1e-6 }) && abs(step) > 1e-9 {
-            return abs(step) * Double(nX)
+    /// Raw coordinates remain authoritative for Cartesian maps and saved masks.
+    /// Each angular sector extends halfway to its neighbouring stimulus centers.
+    static func spatialAxis(_ positions: [Double], metadata: [String: RFMapJSONValue], url: URL)
+        -> (edges: [Double], pixels: Bool) {
+        let name = url.deletingPathExtension().lastPathComponent.lowercased()
+        let movingFile = name.hasPrefix("rotation_") || name.hasPrefix("egocentric_")
+        let moving = (metadata["isRotation"] ?? .bool(name.hasPrefix("rotation_"))) == .bool(true)
+            || (metadata["isBackgroundMoving"] ?? .bool(name.hasPrefix("egocentric_"))) == .bool(true)
+        let fine = (metadata["isFineResolution"] ?? .bool(movingFile && !name.hasPrefix("rotation_30_")
+            && !name.hasPrefix("egocentric_30_"))) == .bool(true)
+        let pixels: Bool
+        if case .string(let text) = metadata["xUnits"] {
+            let unit = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            pixels = ["px", "pixel", "pixels"].contains(unit)
+            if !pixels && !["", "°", "deg", "degree", "degrees"].contains(unit) { return ([], false) }
+        } else { pixels = moving && fine }
+        func positive(_ key: String) -> Double? {
+            guard case .number(let value) = metadata[key], value.isFinite, value > 0 else { return nil }
+            return value
         }
-        return abs((xPositions.last ?? 0.0) - (xPositions.first ?? 0.0))
+        let extent = positive("screenDeg") ?? positive("total_deg")
+        var centers = positions
+        var singletonSpan = min(extent ?? 360, 360)
+        if pixels {
+            guard let span = extent ?? (moving && fine && movingFile ? 360 : nil),
+                  let width = positive("screenWidthPix") ?? (moving && fine ? positions.max().map { $0 + 1 } : nil),
+                  span <= 360, width > 0 else { return ([], true) }
+            centers = positions.map { $0 * span / width - span / 2 }
+            singletonSpan = span / width
+        }
+        guard let first = centers.first else { return ([], pixels) }
+        if centers.count == 1 {
+            let halfSpan = singletonSpan / 2
+            return ([first - halfSpan, first + halfSpan], pixels)
+        }
+        var steps = zip(centers.dropFirst(), centers).map { $0 - $1 }
+        func isMonotonic(_ steps: [Double]) -> Bool {
+            steps.allSatisfy { $0 > 0 } || steps.allSatisfy { $0 < 0 }
+        }
+        if !isMonotonic(steps) {
+            // Some native arrays start mid-turn and cross 360° in column order.
+            steps = steps.map { step in
+                guard abs(step) > 180 else { return step }
+                let remainder = (step + 180).truncatingRemainder(dividingBy: 360)
+                return (remainder < 0 ? remainder + 360 : remainder) - 180
+            }
+            guard isMonotonic(steps) else { return ([], pixels) }
+            for index in steps.indices { centers[index + 1] = centers[index] + steps[index] }
+        }
+        let last = centers[centers.count - 1]
+        var edges = [first - steps[0] / 2]
+        edges += zip(centers, steps).map { $0 + $1 / 2 }
+        edges.append(last + steps[steps.count - 1] / 2)
+        guard edges.allSatisfy(\.isFinite), abs(last - first) < 360 else { return ([], pixels) }
+        // On irregular circular grids the seam is the midpoint across the wrap.
+        if abs(edges[edges.count - 1] - edges[0]) > 360 {
+            let turn = last > first ? 360.0 : -360.0
+            edges[0] = (first + last - turn) / 2
+            edges[edges.count - 1] = edges[0] + turn
+        }
+        return (edges, pixels)
+    }
+
+    func inferTotalDeg() -> Double {
+        abs((azimuthEdges.last ?? 0) - (azimuthEdges.first ?? 0))
     }
 
     func metrics(for unitIndex: Int) -> UnitMetrics {
@@ -584,6 +667,7 @@ final class RFMappingData: @unchecked Sendable {
         var totalSpikes = 0.0
         var bestY = 0
         var bestX = 0
+        var strongestValue = -Double.infinity
 
         for yIndex in 0..<nY {
             var totalRow: [Double] = []
@@ -626,9 +710,14 @@ final class RFMappingData: @unchecked Sendable {
                 maxTotal = max(maxTotal, cellTotal)
                 let occupancy = occupancyTimeSeconds[yIndex][xIndex]
                 if occupancy > 0 {
-                    let firingRate = cellTotal / occupancy
-                    if maxFiringRate == nil || firingRate > (maxFiringRate ?? -.infinity) {
-                        maxFiringRate = firingRate
+                    let exposure = stimulusPresentationCounts.map {
+                        $0[yIndex][xIndex] * timeSpanSeconds(start: 0, end: nBins - 1)
+                    }
+                    let rate = exposure.flatMap { $0 > 0 ? cellTotal / $0 : nil }
+                    if let rate { maxFiringRate = max(maxFiringRate ?? rate, rate) }
+                    let value = supportsMeanFiringRate ? rate : cellTotal
+                    if let value, value > strongestValue {
+                        strongestValue = value
                         bestY = yIndex
                         bestX = xIndex
                     }
@@ -755,7 +844,7 @@ final class RFMappingData: @unchecked Sendable {
         guard !timeGroups.isEmpty, !yGroups.isEmpty, !xGroups.isEmpty else { return [] }
         let frames = countWindows(unitIndex: unitIndex, timeGroups: timeGroups)
         let exposures = spatialExposures(yGroups: yGroups, xGroups: xGroups)
-        return frames.map { frame in
+        return frames.enumerated().map { index, frame in
             exposures.map { row in
                 row.map { exposure in
                     RFSpatialObservations(
@@ -763,7 +852,11 @@ final class RFMappingData: @unchecked Sendable {
                             frame[$0 / self.nX][$0 % self.nX]
                         }),
                         occupancyTimeSeconds: exposure.occupancyTimeSeconds,
-                        sourcePixelCount: exposure.pixelIndices.count
+                        sourcePixelCount: exposure.pixelIndices.count,
+                        stimulusPresentationCount: exposure.stimulusPresentationCount,
+                        responseExposureSeconds: exposure.stimulusPresentationCount.map {
+                            $0 * self.timeSpanSeconds(start: timeGroups[index].start, end: timeGroups[index].end)
+                        }
                     )
                 }
             }
@@ -799,7 +892,10 @@ final class RFMappingData: @unchecked Sendable {
                 }
                 return SpatialExposure(
                     pixelIndices: indices,
-                    occupancyTimeSeconds: compensatedSum(occupancy)
+                    occupancyTimeSeconds: compensatedSum(occupancy),
+                    stimulusPresentationCount: stimulusPresentationCounts.map { presentations in
+                        compensatedSum(indices.map { presentations[$0 / nX][$0 % nX] })
+                    }
                 )
             }
         }
@@ -861,6 +957,7 @@ final class RFMappingData: @unchecked Sendable {
         end: Int,
         valueMode: ResponseValueMode
     ) throws -> Double? {
+        try requireValueMode(valueMode)
         let low = max(0, min(nBins - 1, min(start, end)))
         let high = max(0, min(nBins - 1, max(start, end)))
         let count = rangeCount(
@@ -876,7 +973,8 @@ final class RFMappingData: @unchecked Sendable {
         case .spikeCount:
             return count
         case .meanFiringRate:
-            return count / occupancy
+            let exposure = stimulusPresentationCounts![yIndex][xIndex] * timeSpanSeconds(start: low, end: high)
+            return exposure > 0 ? count / exposure : nil
         }
     }
 
@@ -886,6 +984,7 @@ final class RFMappingData: @unchecked Sendable {
         end: Int,
         valueMode: ResponseValueMode
     ) throws -> OptionalMatrix {
+        try requireValueMode(valueMode)
         let low = max(0, min(nBins - 1, min(start, end)))
         let high = max(0, min(nBins - 1, max(start, end)))
         let prefix = prefixValues(for: unitIndex)
@@ -907,7 +1006,8 @@ final class RFMappingData: @unchecked Sendable {
                 case .spikeCount:
                     return count
                 case .meanFiringRate:
-                    return count / occupancy
+                    let exposure = stimulusPresentationCounts![yIndex][xIndex] * timeSpanSeconds(start: low, end: high)
+                    return exposure > 0 ? count / exposure : nil
                 }
             }
         }
@@ -926,6 +1026,7 @@ final class RFMappingData: @unchecked Sendable {
         let xEnd = max(0, min(nX - 1, max(xGroup.start, xGroup.end)))
         var counts: [Double] = []
         var occupancies: [Double] = []
+        var presentations: [Double] = []
         counts.reserveCapacity((yEnd - yStart + 1) * (xEnd - xStart + 1))
         occupancies.reserveCapacity(counts.capacity)
         for yIndex in yStart...yEnd {
@@ -940,13 +1041,26 @@ final class RFMappingData: @unchecked Sendable {
                     end: end
                 ))
                 occupancies.append(occupancy)
+                if let counts = stimulusPresentationCounts {
+                    presentations.append(counts[yIndex][xIndex])
+                }
             }
         }
         return RFSpatialObservations(
             count: compensatedSum(counts),
             occupancyTimeSeconds: compensatedSum(occupancies),
-            sourcePixelCount: counts.count
+            sourcePixelCount: counts.count,
+            stimulusPresentationCount: stimulusPresentationCounts.map { _ in compensatedSum(presentations) },
+            responseExposureSeconds: stimulusPresentationCounts.map { _ in
+                compensatedSum(presentations) * timeSpanSeconds(start: start, end: end)
+            }
         )
+    }
+
+    private func requireValueMode(_ mode: ResponseValueMode) throws {
+        if mode == .meanFiringRate && !supportsMeanFiringRate {
+            throw RFMappingError.invalidData("Mean firing rate requires saved stimulusPresentationCounts.")
+        }
     }
 
     private func prefixRangeCount(

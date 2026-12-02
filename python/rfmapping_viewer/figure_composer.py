@@ -60,6 +60,8 @@ from rfmapping_viewer.figure_workspace import FigurePageCanvas
 from rfmapping_viewer.figure_recipe import make_figure_layout, parse_figure_layout
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.settings import normalize_hd_bin_count
+from rfmapping_viewer.keyboard import bind_action
+from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
 from rfmapping_viewer.tk_support import filedialog, messagebox, tk, ttk
 
 from typing import TYPE_CHECKING
@@ -132,6 +134,12 @@ def composer_unit_checkbox_hit(
     return row_text_x <= event_x < row_text_x + checkbox_hit_width
 
 
+def _rf_figure_axes(data: RFMappingData) -> tuple[str, str, float | None, bool]:
+    axes = data.spatial_axes
+    return axes.x_unit, axes.y_unit, axes.span, axes.square_stimulus
+
+
+
 @dataclass(frozen=True)
 class FigureViewerSnapshot:
     """Immutable viewer settings used by preview and final figure rendering."""
@@ -147,7 +155,7 @@ class FigureViewerSnapshot:
     polar_radius: str
     timeline_polar: bool
     selected_cell: CellRef | None
-    total_degrees: float
+    total_degrees: float | None
     timeline_range_start: int = 0
     timeline_range_end: int = -1
     timeline_active_bin: int = 0
@@ -158,16 +166,22 @@ class FigureViewerSnapshot:
     unit_filter_enabled: bool = False
     zero_bin_threshold: int = 1
     visible_unit_ids: tuple[int, ...] | None = None
+    roi_name: str = "ROI"
     only_adn: bool = False
     adn_unit_ids: tuple[int, ...] = ()
     waveform_channel_mode: str = "same_x_column"
 
     rf_subtract_source_range: AxisGroup | None = None
+    include_details: bool = True
+    x_unit: str = ""
+    y_unit: str = ""
+    square_stimulus: bool = False
 
     @classmethod
     def capture(cls, viewer: RFMViewer) -> FigureViewerSnapshot:
         source_start, source_end = viewer._source_bins_for_time_controls()
         timeline_range_start, timeline_range_end = viewer._display_range_indices()
+        x_unit, y_unit, total_degrees, square_stimulus = _rf_figure_axes(viewer.data)
         return cls(
             value_mode=viewer.value_mode_var.get(),
             rf_source_start=source_start,
@@ -181,7 +195,10 @@ class FigureViewerSnapshot:
             polar_radius=viewer.polar_radius_var.get(),
             timeline_polar=bool(viewer.polar_layout_var.get()),
             selected_cell=viewer.selected_cell,
-            total_degrees=viewer.data.infer_total_deg(),
+            total_degrees=total_degrees,
+            x_unit=x_unit,
+            y_unit=y_unit,
+            square_stimulus=square_stimulus,
             timeline_range_start=timeline_range_start,
             timeline_range_end=timeline_range_end,
             timeline_active_bin=max(
@@ -198,7 +215,8 @@ class FigureViewerSnapshot:
                 viewer.settings.rf_filter_units_with_zero_bins
             ),
             zero_bin_threshold=int(viewer.settings.rf_zero_bin_threshold),
-            visible_unit_ids=tuple(viewer._local_visible_unit_ids()),
+            visible_unit_ids=tuple(viewer._exportable_unit_ids()),
+            roi_name=viewer.roi_name,
             only_adn=bool(viewer.only_adn_var.get()),
             adn_unit_ids=tuple(sorted(viewer.adn_unit_ids)),
             waveform_channel_mode=viewer.waveform_channel_mode_var.get(),
@@ -256,6 +274,15 @@ class GUIFigureDataProvider:
             )
 
         kind = template.kind
+        if self.snapshot.total_degrees is None and (
+            kind in {PlotKind.RF_POLAR, PlotKind.DELAY_POLAR, PlotKind.RGB_POLAR}
+            or (kind is PlotKind.TIMELINE_CURRENT and self.snapshot.timeline_polar)
+        ):
+            return replace(
+                template,
+                data={"unavailable": "Polar view needs an angular calibration for X."},
+                options={**template.options, "unavailable_label": "No angular calibration"},
+            )
         options = dict(template.options)
         options.setdefault("palette", self.snapshot.palette)
         options.setdefault("total_degrees", self.snapshot.total_degrees)
@@ -266,6 +293,7 @@ class GUIFigureDataProvider:
             PlotKind.TIMELINE_CURRENT,
         }:
             options.setdefault("inner_blank_rows", INNER_BLANK_ROWS)
+            options.setdefault("angular_edges_deg", self.data.spatial_axes.grouped_edges(self.snapshot.x_groups))
         if kind in {PlotKind.RF_CARTESIAN, PlotKind.RF_POLAR}:
             payload = self._rf_matrix(unit_idx, polar=kind is PlotKind.RF_POLAR)
             bounds = self.shared_rf_scale
@@ -343,8 +371,8 @@ class GUIFigureDataProvider:
                     for start, end in self.snapshot.y_groups
                 ],
             )
-            options.setdefault("x_unit", "°")
-            options.setdefault("y_unit", "°")
+            options.setdefault("x_unit", self.snapshot.x_unit)
+            options.setdefault("y_unit", self.snapshot.y_unit)
             options.setdefault("show_axes", True)
         if kind in {PlotKind.DELAY_CARTESIAN, PlotKind.DELAY_POLAR}:
             options.setdefault("value_unit", "ms")
@@ -800,7 +828,7 @@ def _figure_snapshot_metadata(data: RFMappingData, snapshot: FigureViewerSnapsho
     if snapshot.unit_filter_enabled:
         filter_rules.append("hide when zero-bin count is greater than or equal to threshold")
     if snapshot.only_adn:
-        filter_rules.append("keep only saved ADN unit IDs for this probe")
+        filter_rules.append(f"keep only saved {snapshot.roi_name} unit IDs for this probe")
     return {
         "valueMode": snapshot.value_mode,
         "valueUnit": value_mode_unit(snapshot.value_mode),
@@ -824,6 +852,8 @@ def _figure_snapshot_metadata(data: RFMappingData, snapshot: FigureViewerSnapsho
         "timeGroups": [list(group) for group in snapshot.time_groups],
         "xPositions": list(data.x_positions),
         "yPositions": list(data.y_positions),
+        "xUnits": snapshot.x_unit,
+        "yUnits": snapshot.y_unit,
         "xGroups": [list(group) for group in snapshot.x_groups],
         "yGroups": [list(group) for group in snapshot.y_groups],
         "smoothRadius": snapshot.smooth_radius,
@@ -855,7 +885,8 @@ def _figure_snapshot_metadata(data: RFMappingData, snapshot: FigureViewerSnapsho
                 if int(unit_id) not in visible_unit_ids
             ],
         },
-        "adnFilter": {
+        "roiFilter": {
+            "name": snapshot.roi_name,
             "enabled": snapshot.only_adn,
             "unitIds": list(snapshot.adn_unit_ids),
             "probe": probe_name_for_json(data.path),
@@ -909,7 +940,7 @@ class FigureExportWindow(tk.Toplevel):
         # The composer is a recipe for one immutable source session.  Never
         # combine its captured provider with indices from a JSON subsequently
         # selected in the still-interactive parent viewer.
-        self.data = viewer.data
+        self.data = viewer.data.figure_data_snapshot()
         self.snapshot = FigureViewerSnapshot.capture(viewer)
         self.unit_ids = self.snapshot.visible_unit_ids or ()
         if not self.unit_ids:
@@ -972,21 +1003,36 @@ class FigureExportWindow(tk.Toplevel):
         return PlotKind.TIMELINE_CURRENT
 
     def _build(self) -> None:
+        aqua = apply_macos_window_style(self)
         style = ttk.Style(self)
-        style.configure("Studio.TFrame", background="#f5f5f5")
-        style.configure("Studio.TLabel", background="#f5f5f5", foreground="#242424")
-        style.configure("StudioSection.TLabel", background="#f5f5f5",
-                        foreground="#666666", font=("TkDefaultFont", 11))
-        style.configure("StudioMuted.TLabel", background="#f5f5f5", foreground="#666666")
-        self.configure(background="#f5f5f5")
+        if aqua:
+            sidebar_style = "MacWindow.TFrame"
+            panel_style = "MacSurface.TFrame"
+            label_style = "MacWindow.TLabel"
+            family = self.tk.call("font", "actual", "TkDefaultFont", "-family")
+            style.configure("StudioSection.TLabel", background="systemWindowBackgroundColor",
+                            foreground="systemLabelColor", font=(family, -13, "bold"))
+            style.configure("StudioMuted.TLabel", background="systemWindowBackgroundColor",
+                            foreground="systemSecondaryLabelColor", font="TkSmallCaptionFont")
+        else:
+            sidebar_style = panel_style = "Studio.TFrame"
+            label_style = "Studio.TLabel"
+            style.configure("Studio.TFrame", background="#f5f5f5")
+            style.configure("Studio.TLabel", background="#f5f5f5", foreground="#242424")
+            style.configure("StudioSection.TLabel", background="#f5f5f5",
+                            foreground="#666666", font=("TkDefaultFont", 11))
+            style.configure("StudioMuted.TLabel", background="#f5f5f5", foreground="#666666")
+            self.configure(background="#f5f5f5")
         self.columnconfigure(1, weight=1)
         self.rowconfigure(0, weight=1)
-        left = ttk.Frame(self, padding=(16, 16, 14, 8), style="Studio.TFrame")
+        left = ttk.Frame(self, padding=(16, 16, 14, 8), style=sidebar_style)
         left.grid(row=0, column=0, sticky="nsew")
         left.columnconfigure(0, weight=1)
         left.rowconfigure(1, weight=3, minsize=90)
         left.rowconfigure(4, weight=2, minsize=65)
-        center = ttk.Frame(self, padding=(0, 12, 16, 8), style="Studio.TFrame")
+        if aqua:
+            ttk.Separator(left, orient="vertical").place(relx=1, rely=0, relheight=1, anchor="ne", bordermode="outside")
+        center = ttk.Frame(self, padding=(14 if aqua else 0, 12, 16, 8), style=panel_style)
         center.grid(row=0, column=1, sticky="nsew")
         center.columnconfigure(0, weight=1)
         center.rowconfigure(2, weight=1)
@@ -994,13 +1040,17 @@ class FigureExportWindow(tk.Toplevel):
         def listbox(parent, height):
             return tk.Listbox(
                 parent, exportselection=False, width=22, height=height,
-                background="white", foreground="#242424",
-                selectbackground="#e6e6e6", selectforeground="#242424",
-                relief="flat", borderwidth=0, highlightthickness=0,
+                background="systemTextBackgroundColor" if aqua else "white",
+                foreground="systemLabelColor" if aqua else "#242424",
+                selectbackground="systemSelectedTextBackgroundColor" if aqua else "#e6e6e6",
+                selectforeground="systemSelectedTextColor" if aqua else "#242424",
+                relief="flat", borderwidth=0, highlightthickness=1 if aqua else 0,
+                **({"highlightbackground": "systemSeparatorColor", "highlightcolor": "systemKeyboardFocusIndicatorColor"}
+                   if aqua else {}),
                 activestyle="none",
             )
 
-        ttk.Label(left, text="Units", style="StudioSection.TLabel").grid(
+        ttk.Label(left, text="Units", style="StudioSection.TLabel", **symbol_options(self, "list.bullet", 13)).grid(
             row=0, column=0, sticky="w", pady=(0, 8))
         self.unit_list = listbox(left, 8)
         self.unit_list.configure(selectmode="extended")
@@ -1019,38 +1069,53 @@ class FigureExportWindow(tk.Toplevel):
             f"<{modifier}-Shift-Button-1>",
             lambda event: self._on_unit_list_click(event, command=True, shift=True))
         self.unit_list.bind("<<ListboxSelect>>", self._on_unit_list_select)
-        unit_buttons = ttk.Frame(left, style="Studio.TFrame")
+        unit_buttons = ttk.Frame(left, style=sidebar_style)
         unit_buttons.grid(row=2, column=0, sticky="ew", pady=(6, 18))
         for text, command in (("All", self._select_all_units), ("Clear", self._clear_units)):
             ttk.Button(unit_buttons, text=text, width=6, command=command).pack(
                 side="left", padx=(0, 3))
 
-        ttk.Label(left, text="Pages", style="StudioSection.TLabel").grid(
+        ttk.Label(left, text="Pages", style="StudioSection.TLabel", **symbol_options(self, "doc.on.doc", 13)).grid(
             row=3, column=0, sticky="w", pady=(0, 8))
         self.page_list = listbox(left, 4)
         self.page_list.grid(row=4, column=0, sticky="nsew")
         self.page_list.bind("<<ListboxSelect>>", lambda _event: self._on_page_selected())
         self.page_list.bind("<Alt-Up>", lambda _event: self._move_page(-1))
         self.page_list.bind("<Alt-Down>", lambda _event: self._move_page(1))
-        self.page_buttons = ttk.Frame(left, style="Studio.TFrame")
+        self.page_buttons = ttk.Frame(left, style=sidebar_style)
         self.page_buttons.grid(row=5, column=0, sticky="ew", pady=(6, 18))
-        for text, command in (("+", self._add_page), ("−", self._remove_page)):
-            ttk.Button(self.page_buttons, text=text, width=3, command=command).pack(
+        for text, symbol, label, command in (("+", "plus", "Add page", self._add_page),
+                                              ("−", "minus", "Remove page", self._remove_page)):
+            ttk.Button(self.page_buttons, text=label if aqua else text, width=3, command=command,
+                       **symbol_options(self, symbol, 13, compound="none")).pack(
                 side="left", padx=(0, 3))
 
+        output_controls = ttk.Frame(left, style=sidebar_style)
+        output_controls.grid(row=6, column=0, sticky="ew", pady=(0, 8))
+        output_controls.columnconfigure(1, weight=1)
+        ttk.Label(output_controls, text="File type", style=label_style).grid(
+            row=0, column=0, sticky="w", padx=(0, 8))
         self.format_var = tk.StringVar(self, value="PDF")
-        format_combo = ttk.Combobox(left, state="readonly", values=("PDF", "PNG", "SVG"),
-                                    textvariable=self.format_var, width=18)
-        format_combo.grid(row=6, column=0, sticky="ew", pady=(0, 8))
+        format_combo = ttk.Combobox(output_controls, state="readonly", values=("PDF", "PNG", "SVG"),
+                                    textvariable=self.format_var, width=13)
+        format_combo.grid(row=0, column=1, sticky="ew")
         format_combo.bind("<<ComboboxSelected>>", lambda _event: self._on_format_changed())
+        ttk.Label(output_controls, text="Figure style", style=label_style).grid(
+            row=1, column=0, sticky="w", pady=(6, 0), padx=(0, 8))
+        self.figure_style_combo = ttk.Combobox(output_controls, state="readonly",
+                                               values=("Detailed", "Slides / poster"), width=13)
+        self.figure_style_combo.grid(row=1, column=1, sticky="ew", pady=(6, 0))
+        self.figure_style_combo.current(0 if self.snapshot.include_details else 1)
+        self.figure_style_combo.bind("<<ComboboxSelected>>", self._on_figure_style_changed)
         self.normalize_per_unit_var = tk.BooleanVar(self, value=True)
         ttk.Checkbutton(left, text="Normalize per unit", variable=self.normalize_per_unit_var,
-                        command=self._on_normalization_changed).grid(
+                        command=self._on_normalization_changed, style="MacWindow.TCheckbutton" if aqua else "TCheckbutton").grid(
                             row=7, column=0, sticky="w")
 
-        navigation = ttk.Frame(center, style="Studio.TFrame")
+        navigation = ttk.Frame(center, style=panel_style)
         navigation.grid(row=0, column=0, sticky="ew", pady=(0, 10))
-        ttk.Button(navigation, text="‹", width=3,
+        ttk.Button(navigation, text="Previous unit" if aqua else "‹", width=3,
+                   **symbol_options(self, "chevron.left", 12, compound="none"),
                    command=lambda: self._step_preview_unit(-1)).pack(side="left")
         self.preview_unit_var = tk.StringVar(self, value=f"Unit {self.current_unit_id}")
         self.preview_unit_combo = ttk.Combobox(
@@ -1059,30 +1124,34 @@ class FigureExportWindow(tk.Toplevel):
         self.preview_unit_combo.pack(side="left", padx=3)
         self.preview_unit_combo.bind("<<ComboboxSelected>>",
             lambda _event: self._set_preview_unit(self.unit_ids[self.preview_unit_combo.current()]))
-        ttk.Button(navigation, text="›", width=3,
+        ttk.Button(navigation, text="Next unit" if aqua else "›", width=3,
+                   **symbol_options(self, "chevron.right", 12, compound="none"),
                    command=lambda: self._step_preview_unit(1)).pack(side="left")
         self.page_name_var = tk.StringVar(self, value="Page 1")
         page_name_entry = ttk.Entry(navigation, textvariable=self.page_name_var, width=20)
         page_name_entry.pack(side="right")
+        if aqua:
+            ttk.Label(navigation, text="Page name", style="MacCaption.TLabel").pack(side="right", padx=(0, 6))
         page_name_entry.bind("<Return>", self._rename_page)
         page_name_entry.bind("<FocusOut>", self._rename_page)
 
-        toolbar = ttk.Frame(center, style="Studio.TFrame")
+        toolbar = ttk.Frame(center, style=panel_style)
         toolbar.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        toolbar.columnconfigure(0, weight=1)
         self.available_kinds = [definition.kind for definition in PLOT_KIND_REGISTRY.values()]
         self.view_combo = ttk.Combobox(toolbar, state="readonly", width=24,
             values=tuple(PLOT_KIND_REGISTRY[kind.value].label for kind in self.available_kinds))
         self.view_combo.current(0)
-        self.view_combo.pack(side="left")
-        ttk.Button(toolbar, text="Add", width=5, command=self._add_plot).pack(
-            side="left", padx=(6, 12))
+        self.view_combo.grid(row=0, column=0, sticky="ew")
+        ttk.Button(toolbar, text="Add", width=5, command=self._add_plot).grid(
+            row=0, column=1, padx=(6, 12))
         self.remove_plot_button = ttk.Button(toolbar, text="Remove", width=7,
                                               command=self._remove_plot)
-        self.remove_plot_button.pack(side="left")
+        self.remove_plot_button.grid(row=0, column=2)
         self.frame_size_var = tk.StringVar(self, value="Full")
         self.frame_size_combo = ttk.Combobox(toolbar, state="readonly", values=tuple(FRAME_PRESETS),
                                              textvariable=self.frame_size_var, width=9)
-        self.frame_size_combo.pack(side="left", padx=(6, 0))
+        self.frame_size_combo.grid(row=0, column=3, padx=(6, 0))
         self.frame_size_combo.bind("<<ComboboxSelected>>", lambda _event: self._resize_selected_plot())
         layout_button = ttk.Menubutton(toolbar, text="Layout", width=7)
         self.layout_menu = tk.Menu(layout_button, tearoff=False)
@@ -1091,26 +1160,34 @@ class FigureExportWindow(tk.Toplevel):
         self.layout_menu.add_command(label="Save Layout…", command=self._save_layout,
                                      accelerator=f"{modifier}-s")
         layout_button.configure(menu=self.layout_menu)
-        layout_button.pack(side="right", padx=(6, 0))
-        ttk.Button(toolbar, text="Arrange", command=self._auto_arrange).pack(side="right")
+        layout_button.grid(row=0, column=5, padx=(6, 0))
+        ttk.Button(toolbar, text="Arrange", command=self._auto_arrange).grid(row=0, column=4)
 
-        self.preview_label = tk.Label(center, background="#eeeeee", borderwidth=0)
-        self.preview_label.grid(row=2, column=0, sticky="nsew")
-        self.page_canvas = FigurePageCanvas(self.preview_label, on_select=self._select_plot,
+        # A Label repaint can cover its child canvas on Windows. Keep the
+        # preview and its status text on the canvas, inside a plain container.
+        self.preview_frame = tk.Frame(center, background="#eeeeee", borderwidth=0)
+        self.preview_frame.grid(row=2, column=0, sticky="nsew")
+        self.page_canvas = FigurePageCanvas(self.preview_frame, on_select=self._select_plot,
             on_change=self._commit_frames,
             on_error=lambda text: self.preview_status.configure(text=text))
         self.page_canvas.pack(fill="both", expand=True)
-        self.preview_status = ttk.Label(center, text="", style="StudioMuted.TLabel")
+        self.preview_status = ttk.Label(center, text="", style="MacCaption.TLabel" if aqua else "StudioMuted.TLabel")
         self.preview_status.grid(row=3, column=0, sticky="w", pady=(4, 0))
 
-        footer = ttk.Frame(self, padding=(16, 8, 16, 12), style="Studio.TFrame")
-        footer.grid(row=1, column=0, columnspan=2, sticky="ew")
+        if aqua:
+            ttk.Separator(self).grid(row=1, column=0, columnspan=2, sticky="ew")
+        footer = ttk.Frame(self, padding=(16, 8, 16, 12), style=sidebar_style)
+        footer.grid(row=2 if aqua else 1, column=0, columnspan=2, sticky="ew")
         footer.columnconfigure(0, weight=1)
         self.destination_var = tk.StringVar(self, value="")
         ttk.Entry(footer, textvariable=self.destination_var).grid(row=0, column=0, sticky="ew")
         ttk.Button(footer, text="Save to…", command=self._choose_destination).grid(
             row=0, column=1, padx=(8, 0))
-        self.export_button = ttk.Button(footer, text="Export", command=self._start_export)
+        self.export_button = ttk.Button(footer, text="Export", command=self._start_export,
+                                        **({"default": "active"} if aqua else {}),
+                                        **symbol_options(self, "square.and.arrow.up"))
+        bind_action(self, "Return", self.export_button.invoke)
+        bind_action(self, "w", self._close)
         self.export_button.grid(row=0, column=2, padx=(12, 0))
         self.export_status = ttk.Label(footer, text="", style="StudioMuted.TLabel")
         self.export_status.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
@@ -1170,6 +1247,7 @@ class FigureExportWindow(tk.Toplevel):
             self._provenance_metadata = None
             self._context_cache.clear()
         self.pages = pages
+        self.figure_style_combo.current(0 if snapshot.include_details else 1)
         self.normalize_per_unit_var.set(normalize_per_unit)
         if self.format_var.get() != output_format:
             self.format_var.set(output_format)
@@ -1307,6 +1385,11 @@ class FigureExportWindow(tk.Toplevel):
     def _on_normalization_changed(self) -> None:
         self.preview_status.configure(text="")
 
+    def _on_figure_style_changed(self, _event=None) -> None:
+        self.snapshot = replace(self.snapshot, include_details=self.figure_style_combo.current() == 0)
+        self._refresh_current_plots(select=self.page_canvas.selected)
+        self._schedule_preview()
+
     def _selected_unit_ids(self) -> tuple[int, ...]:
         return tuple(
             unit_id
@@ -1381,8 +1464,10 @@ class FigureExportWindow(tk.Toplevel):
         if select is not None:
             select = max(0, min(len(plots) - 1, select)) if plots else None
         self._refresh_pages(select=self._selected_page_index())
-        self.page_canvas.set_frames(page["frames"],
-            [PLOT_KIND_REGISTRY[kind.value].label for kind in plots], select)
+        self.page_canvas.set_frames(
+            page["frames"], [PLOT_KIND_REGISTRY[kind.value].label for kind in plots], select,
+            include_details=self.snapshot.include_details,
+        )
         self._on_plot_selected()
 
     def _select_plot(self, index: int) -> None:
@@ -1493,6 +1578,7 @@ class FigureExportWindow(tk.Toplevel):
                         )
                         for plot_index, kind in enumerate(kinds)
                     ),
+                    include_details=self.snapshot.include_details,
                 )
             )
         return tuple(pages)
@@ -1536,12 +1622,22 @@ class FigureExportWindow(tk.Toplevel):
                     options.update(
                         x_values=x_values,
                         y_values=y_values,
-                        x_unit="°",
-                        y_unit="°",
+                        x_unit=self.snapshot.x_unit,
+                        y_unit=self.snapshot.y_unit,
                         show_axes=True,
                         palette=self.snapshot.palette,
                         total_degrees=self.snapshot.total_degrees,
                     )
+                if (not page.include_details and self.snapshot.square_stimulus and
+                    plot.kind in {PlotKind.RF_CARTESIAN, PlotKind.DELAY_CARTESIAN, PlotKind.RGB_CARTESIAN}):
+                    if self.snapshot.y_unit == "°":
+                        # The poster uses upward-positive elevation measured from
+                        # the middle source row, including after grouping or flipping.
+                        y_origin = self.data.y_positions[len(self.data.y_positions) // 2]
+                        options.update(y_label="Elevation", y_values=[y_origin - y for y in y_values])
+                    if (self.snapshot.x_unit == "°" and self.data.x_positions[0] < 0
+                        and math.isclose(-self.data.x_positions[0], self.data.x_positions[-1])):
+                        options["x_label"] = "Azimuth"
                 if plot.kind in {
                     PlotKind.RF_POLAR,
                     PlotKind.DELAY_POLAR,
@@ -1551,6 +1647,7 @@ class FigureExportWindow(tk.Toplevel):
                     # inner-to-outer rows. Freeze matching radial labels and
                     # prohibit a second renderer-side reversal.
                     options.update(
+                        angular_edges_deg=self.data.spatial_axes.grouped_edges(self.snapshot.x_groups),
                         y_values=polar_y_values,
                         inner_blank_rows=INNER_BLANK_ROWS,
                         ring_order="inner_to_outer",
@@ -1567,6 +1664,7 @@ class FigureExportWindow(tk.Toplevel):
                     )
                 if plot.kind is PlotKind.TIMELINE_CURRENT:
                     options.update(
+                        angular_edges_deg=self.data.spatial_axes.grouped_edges(self.snapshot.x_groups),
                         polar=self.snapshot.timeline_polar,
                         inner_blank_rows=INNER_BLANK_ROWS,
                         palette=self.snapshot.palette,
@@ -1636,7 +1734,7 @@ class FigureExportWindow(tk.Toplevel):
                 ):
                     title = f"{self._base_data_provider.probe_geometry.probe_name} layout"
                 plots.append(replace(plot, title=title, options=options))
-            pages.append(ExportPage(page.name, tuple(plots)))
+            pages.append(replace(page, plots=tuple(plots)))
         return tuple(pages)
 
     def _verify_export_inputs(self) -> None:
@@ -1670,6 +1768,7 @@ class FigureExportWindow(tk.Toplevel):
             tuple(
                 (
                     page.name,
+                    page.include_details,
                     tuple(
                         (plot.kind.value, plot.title, option_key(plot.options))
                         for plot in page.plots
@@ -1814,9 +1913,9 @@ class FigureExportWindow(tk.Toplevel):
                 self._preview_data_provider = GUIFigureDataProvider(self.data, self.snapshot)
             provider = self._preview_data_provider
             preview_pages = tuple(
-                ExportPage(
-                    page.name,
-                    tuple(
+                replace(
+                    page,
+                    plots=tuple(
                         replace(plot, options={**plot.options, "normalize_per_unit": True})
                         for plot in page.plots
                     ),
@@ -1831,8 +1930,8 @@ class FigureExportWindow(tk.Toplevel):
         page_index = self._selected_page_index()
         unit_ids = (self.current_unit_id,)
         pages = self._export_pages(page_index=page_index)
-        available_width = max(480, self.preview_label.winfo_width() - 20)
-        available_height = max(360, self.preview_label.winfo_height() - 20)
+        available_width = max(480, self.preview_frame.winfo_width() - 20)
+        available_height = max(360, self.preview_frame.winfo_height() - 20)
         return unit_ids, pages, page_index, available_width, available_height
 
     def _preview_plan(
@@ -1955,7 +2054,6 @@ class FigureExportWindow(tk.Toplevel):
                     self._preview_photo = self.page_canvas._photo
                 finally:
                     image.close()
-                self.preview_label.configure(text="")
                 self.preview_status.configure(text="")
         # A stale result may arrive before the latest worker. Keep polling until
         # the current generation has either rendered or produced an error.
@@ -1966,7 +2064,6 @@ class FigureExportWindow(tk.Toplevel):
 
     def _show_preview_error(self, exc: Exception) -> None:
         self._preview_photo = None
-        self.preview_label.configure(text=f"Preview unavailable\n{exc}")
         self.page_canvas.set_message(
             "" if not self._current_plot_kinds()
             else f"Preview unavailable\n{exc}"

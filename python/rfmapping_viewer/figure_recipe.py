@@ -145,6 +145,9 @@ def _parse_snapshot(value: object, axes: Mapping) -> dict[str, object]:
     if result["hd_display_bins"] not in HD_BIN_DIVISORS:
         raise ValueError("HD bins must divide the 180-bin source curve.")
     for name in ("total_degrees", "hd_smooth_sigma"):
+        if name == "total_degrees" and settings[name] is None:
+            result[name] = None
+            continue
         result[name] = _number(settings[name], name)
         if result[name] <= 0:
             raise ValueError(f"{name} must be positive.")
@@ -197,6 +200,7 @@ def make_figure_layout(
             for page in valid_pages
         ],
         "normalize_per_unit": _boolean(normalize_per_unit, "Per-unit normalization"),
+        "include_details": _boolean(snapshot.include_details, "Include figure details"),
         "output_format": FigureFormat.coerce(output_format).value,
     }
 
@@ -225,6 +229,12 @@ def parse_figure_layout(
             label = {"time_bin_edges": "time-bin edges", "x_positions": "X positions", "y_positions": "Y positions"}[name]
             raise ValueError(f"Layout {label} do not match the current RF dataset.")
     settings = _parse_snapshot(layout.get("snapshot"), axes)
+    if not data.supports_value_mode(settings["value_mode"]):
+        raise ValueError("This layout requires stimulus presentation counts to calculate Hz.")
+    if current_snapshot.x_unit not in ("", "°") or settings["total_degrees"] is None:
+        # Earlier layouts treated a span measured in screen pixels as degrees.
+        settings["total_degrees"] = current_snapshot.total_degrees
+    settings["include_details"] = _boolean(layout.get("include_details", True), "Include figure details")
     pages = _parse_pages(layout.get("pages"))
     normalized = _boolean(layout.get("normalize_per_unit"), "Per-unit normalization")
     output_format = FigureFormat.coerce(layout.get("output_format")).value.upper()
