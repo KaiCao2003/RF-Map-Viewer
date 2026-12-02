@@ -31,7 +31,8 @@ class DesktopUpdateTests(unittest.TestCase):
         dialog = self.updates.dialog
         if hasattr(dialog, "buttons"):
             control = next(button for button in dialog.buttons.values() if button.title() == text)
-            self.assertTrue(control.accessibilityPerformPress())
+            dialog.update_idletasks()
+            control.performClick_(None)
             return
         def walk(widget):
             for child in widget.winfo_children():

@@ -39,6 +39,10 @@ class RFUpdateContentView(A.NSView):
                                     and event.charactersIgnoringModifiers() == "w"):
             self.cancelOperation_(self)
             return True
+        if event.keyCode() == 48 and not flags & (A.NSEventModifierFlagCommand | A.NSEventModifierFlagControl
+                                                   | A.NSEventModifierFlagOption):
+            self.panel().cycle_focus(-1 if flags & A.NSEventModifierFlagShift else 1)
+            return True
         return super().performKeyEquivalent_(event)
 
 
@@ -48,8 +52,9 @@ class MacUpdatePanel(tk.Toplevel):
     def __init__(self, root, version, scheduled, update_now, on_quit, skip, close):
         super().__init__(root)
         self.title("Software Update")
-        self.geometry("480x174")
-        self.minsize(480, 174)
+        height = 158 if scheduled else 145
+        self.geometry(f"480x{height}")
+        self.minsize(480, height)
         self.resizable(False, False)
         self.close_offer = close
         self.protocol("WM_DELETE_WINDOW", close)
@@ -128,8 +133,12 @@ class MacUpdatePanel(tk.Toplevel):
         self.bind("<Return>", lambda event: self._keyboard_action(update_now))
         self.bind("<Escape>", lambda event: self._keyboard_action(close))
         self.bind("<Command-w>", lambda event: self._keyboard_action(close))
+        self.bind("<Tab>", lambda event: self.cycle_focus(1))
+        self.bind("<Shift-Tab>", lambda event: self.cycle_focus(-1))
+        self.bind("<space>", self.activate_focused)
         self.deiconify()
         self.lift()
+        self.focus_set()
         host.layoutSubtreeIfNeeded()
 
     @staticmethod
@@ -146,6 +155,19 @@ class MacUpdatePanel(tk.Toplevel):
         self.content.addSubview_(button)
         self.buttons[key] = button
         return button
+
+    def cycle_focus(self, step):
+        controls = list(self.buttons.values())
+        focused = self.native_window.firstResponder()
+        index = controls.index(focused) if focused in controls else controls.index(self.buttons["now"])
+        self.native_window.makeFirstResponder_(controls[(index + step) % len(controls)])
+        return "break"
+
+    def activate_focused(self, _event):
+        focused = self.native_window.firstResponder()
+        if focused in self.buttons.values():
+            focused.performClick_(None)
+        return "break"
 
     def destroy(self):
         self.native_window.setDefaultButtonCell_(None)
