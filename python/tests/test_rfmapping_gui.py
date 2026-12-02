@@ -135,6 +135,7 @@ class MacOSLifecycleTests(unittest.TestCase):
         class FakeViewer:
             def __init__(self) -> None:
                 self._viewer_ready = False
+                self.document_path = None
                 self._startup_after = "file-picker"
                 self._startup_generation = 0
                 self._startup_cancel_event = None

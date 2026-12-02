@@ -219,16 +219,16 @@ def test_inspector_is_owned_by_viewer_without_stealing_viewer_focus(stats_app):
     app._show_inspector()
     app.update()
     inspector = app.inspector_window
-    assert str(inspector.transient()) == str(app)
+    assert str(inspector.transient()) == str(app.winfo_toplevel())
     assert not inspector.tk.getboolean(inspector.attributes("-topmost"))
 
     app.lift()
     app.focus_force()
     app.update()
-    assert app.focus_get().winfo_toplevel() is app
+    assert app.focus_get().winfo_toplevel() is app.winfo_toplevel()
     assert inspector.winfo_ismapped()
     if sys.platform in {"win32", "darwin"}:
-        assert inspector.tk.getboolean(inspector.tk.call("wm", "stackorder", inspector, "isabove", app))
+        assert inspector.tk.getboolean(inspector.tk.call("wm", "stackorder", inspector, "isabove", app.winfo_toplevel()))
 
     inspector.withdraw()
     app.update()

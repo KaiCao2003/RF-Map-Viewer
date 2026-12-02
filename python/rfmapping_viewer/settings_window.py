@@ -20,7 +20,7 @@ from rfmapping_viewer.constants import (
 )
 from rfmapping_viewer.display import format_ms
 from rfmapping_viewer.keyboard import bind_action
-from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
+from rfmapping_viewer.macos_style import apply_macos_window_style, configure_workspace_styles, symbol_options
 from rfmapping_viewer.rf_results import (
     DEFAULT_RF_RESULT_LAYOUT_PATTERN,
     rf_result_path,
@@ -62,8 +62,13 @@ class SettingsWindow(tk.Toplevel):
         self._app_root = owner._app_root
         super().__init__(self._app_root)
         self.title("Settings")
-        self.geometry("720x720")
-        self.minsize(720, 640)
+        height = 720
+        if getattr(self._app_root, "_rfm_settings_tab", "General") == "General":
+            height = 460 if self.tk.call("tk", "windowingsystem") == "aqua" else 480
+            if updates and updates.package:
+                height += 80
+        self.geometry(f"720x{height}")
+        self.minsize(720, 430)
         self.transient(owner)
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._create_variables(owner._app_root._rfm_settings)
@@ -81,6 +86,7 @@ class SettingsWindow(tk.Toplevel):
         return result
 
     def _create_variables(self, settings: ViewerSettings) -> None:
+        self.open_files_in_tabs_var = tk.BooleanVar(value=settings.open_files_in_tabs)
         self.rf_result_layout_pattern_var = tk.StringVar(value=settings.rf_result_layout_pattern)
         self.rf_result_path_preview_var = tk.StringVar()
         self.show_tuning_curve_var = tk.BooleanVar(value=settings.show_tuning_curve)
@@ -161,23 +167,24 @@ class SettingsWindow(tk.Toplevel):
 
     def _build(self) -> None:
         self._aqua = apply_macos_window_style(self)
-        self._surface = "MacSurface" if self._aqua else "Settings"
-        if not self._aqua:
-            style = ttk.Style(self)
-            style.configure("Settings.TFrame", background="#ffffff")
-            style.configure("Settings.TLabel", background="#ffffff", foreground="#1d1d1f")
-            style.configure("Settings.TCheckbutton", background="#ffffff", foreground="#1d1d1f")
-            style.configure("SettingsSection.TLabel", background="#ffffff", foreground="#1d1d1f",
-                            font=("TkDefaultFont", 12, "bold"))
+        self.chrome = configure_workspace_styles(self)
+        self.configure(background=self.chrome.background)
+        style = ttk.Style(self)
+        # Retain each platform's notebook tabs; draw the form and margins on
+        # one surface without Aqua's recessed Notebook.client group box.
+        self._notebook_style = "Settings.MacWindow.TNotebook" if self._aqua else "Settings.RFWorkspace.TNotebook"
+        style.layout(self._notebook_style, [("RFWorkspace.fill", {"sticky": "nswe"})])
+        style.configure(self._notebook_style, background=self.chrome.background, relief="flat",
+                        borderwidth=0, padding=0, tabmargins=(0, 0, 0, 9))
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         outer = ttk.Frame(self, padding=(20, 14, 20, 14) if self._aqua else (20, 18, 20, 16),
-                          style="MacWindow.TFrame" if self._aqua else "TFrame")
+                          style=self.chrome.surface)
         outer.grid(row=0, column=0, sticky="nsew")
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(0, weight=1)
 
-        self.notebook = ttk.Notebook(outer, style="MacWindow.TNotebook" if self._aqua else "TNotebook")
+        self.notebook = ttk.Notebook(outer, style=self._notebook_style)
         self.notebook.grid(row=0, column=0, sticky="nsew")
         self.notebook.enable_traversal()
         self._tab_name_by_widget: dict[str, str] = {}
@@ -199,21 +206,21 @@ class SettingsWindow(tk.Toplevel):
         self._install_form_scrolling()
         self.bind("<FocusIn>", self._reveal_form_control, add="+")
 
-        footer = ttk.Frame(outer, style="MacWindow.TFrame" if self._aqua else "TFrame")
+        footer = ttk.Frame(outer, style=self.chrome.surface)
         footer.grid(row=1, column=0, sticky="ew", pady=(16, 0))
         footer.columnconfigure(0, weight=1)
         ttk.Label(
             footer,
             textvariable=self.error_var,
             foreground="#b42318",
-            style="MacWindow.TLabel" if self._aqua else "TLabel",
+            style=self.chrome.caption,
             wraplength=280,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
-        ttk.Button(footer, text="Cancel", command=self._close).grid(
+        ttk.Button(footer, text="Cancel", style=self.chrome.button, command=self._close).grid(
             row=0, column=1, padx=(12, 8)
         )
-        ttk.Button(footer, text="Save", command=self._save, default="active").grid(row=0, column=2)
+        ttk.Button(footer, text="Save", style=self.chrome.action, command=self._save, default="active").grid(row=0, column=2)
         bind_action(self, "s", self._save)
         bind_action(self, "w", self._close)
         self.bind("<Escape>", self._close)
@@ -230,16 +237,26 @@ class SettingsWindow(tk.Toplevel):
             variable.trace_add("write", lambda *_args: self._sync_dependent_controls())
 
     def _new_tab(self, name: str) -> ttk.Frame:
-        page = ttk.Frame(self.notebook, style=f"{self._surface}.TFrame")
+        page = ttk.Frame(self.notebook, style=self.chrome.surface)
         page.columnconfigure(0, weight=1)
         page.rowconfigure(0, weight=1)
-        canvas = tk.Canvas(page, background="systemTextBackgroundColor" if self._aqua else "#ffffff",
+        canvas = tk.Canvas(page, background=self.chrome.background,
                            highlightthickness=0)
         canvas.grid(row=0, column=0, sticky="nsew")
         scrollbar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
-        canvas.configure(yscrollcommand=scrollbar.set)
-        tab = scrollable_form(canvas, f"{self._surface}.TFrame", padding=(22, 18))
+        if name == "General":
+            # The compact pane usually fits. Keep scrolling available for larger system text.
+            def show_scrollbar(first: str, last: str) -> None:
+                scrollbar.set(first, last)
+                if float(first) <= 0.0 and float(last) >= 1.0:
+                    scrollbar.grid_remove()
+                else:
+                    scrollbar.grid()
+            canvas.configure(yscrollcommand=show_scrollbar)
+        else:
+            canvas.configure(yscrollcommand=scrollbar.set)
+        tab = scrollable_form(canvas, self.chrome.surface, padding=(22, 18))
         # Keep forms anchored to the leading edge instead of centering their
         # controls in the available Settings width.
         tab.columnconfigure(0, minsize=210)
@@ -299,7 +316,8 @@ class SettingsWindow(tk.Toplevel):
         return "break"
 
     def _reveal_form_control(self, event: tk.Event) -> None:
-        if not isinstance(event.widget, (ttk.Entry, ttk.Combobox, ttk.Spinbox, ttk.Checkbutton)):
+        if not isinstance(event.widget, (ttk.Entry, ttk.Combobox, ttk.Spinbox, ttk.Checkbutton,
+                                         ttk.Radiobutton, ttk.Menubutton)):
             return
         canvas = self._tab_canvases[str(self.notebook.select())]
         if not str(event.widget).startswith(f"{canvas}."):
@@ -312,28 +330,28 @@ class SettingsWindow(tk.Toplevel):
             canvas.yview_moveto((canvas.canvasy(0) + overflow) / extent)
 
     def _section_label(self, parent: ttk.Frame, text: str, row: int) -> None:
-        if self._aqua:
-            heading = ttk.Frame(parent, style="MacSurface.TFrame")
-            heading.grid(row=row, column=0, columnspan=3, sticky="ew", pady=(18 if row else 0, 8))
-            heading.columnconfigure(1, weight=1)
-            ttk.Label(heading, text=text, style="MacHeading.TLabel").grid(row=0, column=0, sticky="w")
-            ttk.Separator(heading).grid(row=0, column=1, sticky="ew", padx=(10, 0))
-            return
-        ttk.Label(
-            parent,
-            text=text,
-            style="SettingsSection.TLabel",
-        ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(16 if row else 0, 10))
+        ttk.Label(parent, text=text, style=self.chrome.heading).grid(
+            row=row, column=0, columnspan=3, sticky="w", pady=(18 if row else 0, 9),
+        )
 
     def _style_form(self, parent: tk.Misc) -> None:
+        roles = (
+            (ttk.Label, self.chrome.label),
+            (ttk.Checkbutton, self.chrome.check),
+            (ttk.Combobox, self.chrome.combo),
+            (ttk.Spinbox, self.chrome.spin),
+            (ttk.Entry, self.chrome.entry),
+            (ttk.Button, self.chrome.button),
+        )
         for widget in parent.winfo_children():
             if isinstance(widget, ttk.Frame):
-                widget.configure(style=f"{self._surface}.TFrame")
+                widget.configure(style=self.chrome.surface)
                 self._style_form(widget)
-            elif isinstance(widget, ttk.Label) and not widget.cget("style"):
-                widget.configure(style=f"{self._surface}.TLabel")
-            elif isinstance(widget, ttk.Checkbutton):
-                widget.configure(style=f"{self._surface}.TCheckbutton")
+            elif isinstance(widget, ttk.Widget) and not widget.cget("style"):
+                for widget_type, role in roles:
+                    if isinstance(widget, widget_type):
+                        widget.configure(style=role)
+                        break
 
     def _build_paths_tab(self, tab: ttk.Frame) -> None:
         self._section_label(tab, "Saved RF result paths", 0)
@@ -381,50 +399,81 @@ class SettingsWindow(tk.Toplevel):
         self.rf_result_path_preview_var.set(preview)
 
     def _build_general_tab(self, tab: ttk.Frame) -> None:
-        self._section_label(tab, "Views", 0)
-        ttk.Checkbutton(
-            tab,
-            text="HD tuning curve",
-            variable=self.show_tuning_curve_var,
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        # A fixed label column keeps related controls aligned across sections.
+        tab.columnconfigure(0, minsize=180)
+        tab.columnconfigure(1, weight=1)
+        tab.columnconfigure(2, weight=0)
+
+        ttk.Label(tab, text="Documents", style=self.chrome.heading).grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 10),
+        )
+        ttk.Label(tab, text="Open RF maps in").grid(row=1, column=0, sticky="w")
+        # Aqua draws adjacent notebook tabs with the native segmented-control
+        # appearance. The pages themselves are empty and reserve one pixel.
+        style = ttk.Style(self)
+        mode_style = "OpeningMode.TNotebook" if self._aqua else "OpeningMode.RFWorkspace.TNotebook"
+        style.layout(mode_style, [("RFWorkspace.fill", {"sticky": "nswe"})])
+        style.configure(mode_style, background=self.chrome.background, relief="flat", borderwidth=0,
+                        padding=0, tabmargins=0, tabposition="nw", mintabwidth=76)
+        style.configure(mode_style + ".Tab", width=8, anchor="center", padding=(6, 3))
+        mode = self.open_mode_selector = ttk.Notebook(tab, style=mode_style, height=1, takefocus=True)
+        for label in ("Window", "Tab"):
+            mode.add(ttk.Frame(mode, style=self.chrome.surface), text=label)
+        mode.grid(row=1, column=1, sticky="w")
+        mode.select(int(self.open_files_in_tabs_var.get()))
+        mode.bind("<<NotebookTabChanged>>", lambda _event: self.open_files_in_tabs_var.set(mode.index("current")))
+        self.open_files_in_tabs_var.trace_add("write", lambda *_: mode.select(int(self.open_files_in_tabs_var.get())))
+
+        ttk.Label(tab, text="Initial view").grid(row=2, column=0, sticky="w", pady=(10, 0))
+        self.initial_view_menu = ttk.Menubutton(
+            tab, textvariable=self.default_viewer_tab_var, width=12, takefocus=True, style=self.chrome.popup,
+        )
+        views = tk.Menu(self.initial_view_menu, tearoff=False)
+        for label in VIEWER_TABS.values():
+            views.add_radiobutton(label=label, value=label, variable=self.default_viewer_tab_var)
+        self.initial_view_menu.configure(menu=views)
+        self.initial_view_menu.grid(row=2, column=1, sticky="w", pady=(10, 0))
+
+        ttk.Label(tab, text="Visible views").grid(row=3, column=0, sticky="nw", pady=(13, 0))
+        visible = ttk.Frame(tab)
+        visible.grid(row=3, column=1, sticky="w", pady=(10, 0))
+        for index, (key, title) in enumerate(VIEWER_TABS.items()):
+            ttk.Checkbutton(visible, text=title, variable=self.visible_tab_vars[key]).grid(
+                row=index // 2, column=index % 2, sticky="w", padx=(0, 18), pady=2,
+            )
+
+        ttk.Label(tab, text="Companion panels", style=self.chrome.heading).grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(26, 10),
+        )
+        ttk.Checkbutton(tab, text="HD tuning curve", variable=self.show_tuning_curve_var).grid(
+            row=5, column=0, sticky="w", pady=3,
+        )
         self.auto_tuning_check = ttk.Checkbutton(
-            tab,
-            text="Auto-load",
-            variable=self.auto_load_tuning_curve_var,
+            tab, text="Load automatically", variable=self.auto_load_tuning_curve_var,
         )
-        self.auto_tuning_check.grid(row=2, column=0, columnspan=2, sticky="w", padx=(22, 0), pady=(0, 14))
-        ttk.Checkbutton(
-            tab,
-            text="Probe layout",
-            variable=self.show_probe_layout_var,
-        ).grid(row=3, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        self.auto_tuning_check.grid(row=5, column=1, sticky="w", pady=3)
+        ttk.Checkbutton(tab, text="Probe layout", variable=self.show_probe_layout_var).grid(
+            row=6, column=0, sticky="w", pady=3,
+        )
         self.auto_probe_check = ttk.Checkbutton(
-            tab,
-            text="Auto-load",
-            variable=self.auto_load_probe_layout_var,
+            tab, text="Load automatically", variable=self.auto_load_probe_layout_var,
         )
-        self.auto_probe_check.grid(row=4, column=0, columnspan=2, sticky="w", padx=(22, 0))
+        self.auto_probe_check.grid(row=6, column=1, sticky="w", pady=3)
         self.probe_unit_info_check = ttk.Checkbutton(
-            tab, text="Unit info on hover", variable=self.show_probe_unit_info_var,
+            tab, text="Show unit info on hover", variable=self.show_probe_unit_info_var,
         )
-        self.probe_unit_info_check.grid(row=5, column=0, columnspan=2, sticky="w", padx=(22, 0))
-        self._section_label(tab, "Visible tabs", 6)
-        for row, (key, label) in enumerate(VIEWER_TABS.items(), start=7):
-            ttk.Checkbutton(
-                tab, text=label, variable=self.visible_tab_vars[key],
-            ).grid(row=row, column=0, columnspan=2, sticky="w", pady=(0, 6))
-        self._labeled_combo(
-            tab, 11, "Initial tab", self.default_viewer_tab_var,
-            tuple(VIEWER_TABS.values()),
-        )
+        self.probe_unit_info_check.grid(row=7, column=1, sticky="w", pady=(1, 3))
+
         updates = self.updates
         if updates is not None and updates.package:
-            self._section_label(tab, "Software updates", 12)
+            ttk.Label(tab, text="Software updates", style=self.chrome.heading).grid(
+                row=8, column=0, columnspan=2, sticky="w", pady=(26, 10),
+            )
             ttk.Checkbutton(tab, text="Auto Update", variable=updates.enabled, command=updates.toggle).grid(
-                row=13, column=0, sticky="w",
+                row=9, column=0, sticky="w",
             )
             ttk.Button(tab, textvariable=updates.check_label, command=lambda: updates.check(manual=True)).grid(
-                row=13, column=1, sticky="w",
+                row=9, column=1, sticky="w",
             )
 
     def _labeled_entry(
@@ -915,6 +964,7 @@ class SettingsWindow(tk.Toplevel):
         except ValueError as exc:
             raise SettingsValidationError("Paths", str(exc)) from exc
         return ViewerSettings(
+            open_files_in_tabs=bool(self.open_files_in_tabs_var.get()),
             auto_update=self._app_root._rfm_settings.auto_update,
             show_tuning_curve=bool(self.show_tuning_curve_var.get()),
             auto_load_tuning_curve=bool(self.auto_load_tuning_curve_var.get()),

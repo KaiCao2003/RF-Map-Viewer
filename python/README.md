@@ -7,15 +7,16 @@ been retired. The offline session/EBC HTML report script remains available.
 
 ## User Guide — Stable RF Map Viewer
 
-This guide is for the read-only Python/Tk RF Map Viewer. It walks through a
+This guide is for the Python/Tk RF Map Viewer. It walks through a
 typical session from opening an RF map to inspecting units and exporting the
 current view.
 
 **At a glance:** open an RF map, choose a unit, select an RF time window, then
 use the RF, Delay / RGB, or Timeline view to inspect the response, or RF Results
 to inspect saved detections. Companion
-files add probe positions, head-direction tuning, and local waveforms. The RF
-input is never edited; exports are created only when you request them.
+files add probe positions, head-direction tuning, and local waveforms. Viewing
+and exporting leave the RF file intact. Saving in File Labels writes only the
+custom label metadata.
 
 ### Contents
 
@@ -38,12 +39,13 @@ input is never edited; exports are created only when you request them.
    window shows **Open…** above the recent recording list. Use the arrow keys
    to select a recording and Return to open it. **Utilities → Add-ons…** is available here before opening a recording.
 2. Choose a current RF mapping document (.rfmap or .json). You can also use
-   **Open…** in the toolbar or **File → Open RF Map in New Window…** to open
-   another recording while keeping the current window available.
+   **Open…** in the toolbar or **File → Open RF Map…** to open another recording.
 3. Wait for the first unit to appear. Large indexed .rfmap archives show a
    cache indicator while later units load. You can inspect units as they
    become available; **Export…** becomes available after the archive cache
    finishes. If caching reports an error, use **Retry**.
+
+By default each RF map opens in its own window. Choose **Tab** under **Settings → General → Open RF maps in** to open files in the current window. The **+** beside the document tabs always opens a file in a new tab. Each tab retains its unit, plot and display settings. Right-click a tab to create or join a named color group. Click a group name to fold or expand it, or right-click it to edit its name and color. Drag a tab onto another to reorder it and join its group. The down arrow lists every open tab with its full path. Groups last for the current session.
 
 Use **File → Reload Current Document** (**⌘R**) after updating a recording's
 files. The current unit and display controls stay selected, with a separate
@@ -74,7 +76,7 @@ signature. Ordinary JSON RF maps remain supported.
 | Top toolbar | Move to the previous or next unit, choose a unit, open another map, or open Figure Composer. |
 | Plot controls | Choose the displayed metric, target time width, and RF time window. The controls shown depend on the selected view. |
 | Main tabs | **RF**, **Delay / RGB**, and **Timeline** show different summaries of the selected unit. |
-| Left sidebar | Pair windows, view the Probe layout, select units by location, and inspect the local waveform. |
+| Left sidebar | View the Probe layout, select units by location, and inspect the local waveform. |
 | Selected-cell details | Read the selected spatial cell's coordinates, response values, peak interval, and delay. |
 | Status bar | See loading, cache progress, and the result of an export. |
 
@@ -276,12 +278,17 @@ remains usable. Attach the matching file or continue without that view.
 
 ### Compare viewer windows
 
-Open a second RF map, then enable **Sync viewer windows** in each window's
-sidebar. Paired windows synchronize unit navigation, selected spatial cell,
-time selection, RF windows, and display settings. Each window continues to
-show its own recording. When a selected cluster is absent or filtered in one
-file, that window reports it as unavailable rather than substituting a
-different unit.
+Open **Sync…** in a document and select the other files to compare. Use
+**Command-click** on macOS or **Ctrl-click** to select multiple rows, then
+choose **Sync selected**. The active document supplies the initial view.
+**Sync group N…** reopens the selection and offers **Leave group**. Open
+**Sync…** from an ungrouped document to make another independent group.
+Documents opened later start ungrouped. File labels also appear in the sync picker and the document tab menu when available.
+
+Within each sync group, documents share unit navigation, spatial cell, time
+selection, RF windows, and display controls. A missing or filtered cluster is
+shown as unavailable in the affected recording. Tab group colors organize the
+workspace independently of these synchronization settings.
 
 ### Export data and figures
 
@@ -353,6 +360,16 @@ loads from GitHub. On macOS, choose **Get** or **Update** beside a utility.
 Use its **More options → Remove…** menu to uninstall it. Installed tools also
 work offline.
 
+**File Labels** displays labels below the RF plot. Open **Utilities → File
+Labels…** to add or remove custom labels, one per line. Every open view of
+the same file reloads when you save. The editor stores custom labels in the
+RF file, so copies and renamed files carry them. Both JSON and indexed RF
+files can be opened by viewers without this add-on. Older profile labels
+are available to save into the original file. The add-on also shows known probe and shank
+identifiers from the RF metadata, file path, or loaded probe and waveform
+companions. With channel geometry, the shank list covers the probe's
+recorded channels.
+
 **Generate probe and waveforms** takes a Kilosort folder. Choose a probe,
 an output folder (normally the session's `data` directory) and one or both outputs.
 
@@ -396,7 +413,9 @@ of **⌘** on Windows. NumLock and ScrollLock do not disable viewer shortcuts.
 | ← / → or [ / ] | Previous / next available unit |
 | ↑ / ↓ | Previous / next timeline bin |
 | Shift+, / Shift+. | Coarser / finer target time width |
-| 1 / 2 / 3 / 4 | Switch between visible tabs in order |
+| 1 / 2 / 3 / 4 | Switch between visible plot tabs in order |
+| ⌘1–8 / ⌘9 (or Ctrl) | Select a document tab by position / select the last tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous document tab |
 | Shift+1 / Shift+2 | Toggle excitatory 1D / 2D overlay |
 | Shift+0 | Show / hide RF overlays while keeping selected layers |
 | F | Invert Y |
@@ -405,6 +424,7 @@ of **⌘** on Windows. NumLock and ScrollLock do not disable viewer shortcuts.
 | D | Show or hide Display Options |
 | ⌘⇧. | Show or hide units filtered by RF bins |
 | ⌘O | Open an RF map |
+| ⌘T | Open an RF map in a new tab |
 | ⌘E | Open Figure Composer |
 | ⇧⌘E | Export displayed data as CSV |
 | Esc | Close waveform zoom, clear Probe region, or restore the full Timeline range |
@@ -739,7 +759,7 @@ edge. Each window uses the selected
 metric and spatial pooling/smoothing before subtraction; negative differences
 display as **NaN** in gray, while zero remains zero. The same result and both
 windows are included in displayed-data CSV and Figure Composer exports.
-Pair Windows also synchronizes the subtraction mode and both windows. The
+Documents in a sync group also synchronize the subtraction mode and both RF windows. The
 zero-spike unit filter continues to use window A. RF windows do not restrict
 the timeline or alter Delay / RGB.
 

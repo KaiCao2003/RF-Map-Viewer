@@ -111,7 +111,6 @@ def test_path_rule_updates_other_open_unpaired_document_without_changing_its_dis
     copy_short_results(app)
     other = gui.RFMViewer(RFMappingData(app.data.path), master=app._app_root)
     try:
-        app._app_root._rfm_pairing_enabled = False
         other.settings = replace(other.settings, rf_palette="Viridis")
         other.palette_var.set("Viridis")
         app.update()

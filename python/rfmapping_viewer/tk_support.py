@@ -19,6 +19,7 @@ except ModuleNotFoundError:
     class _MissingTk:
         Tk = object
         Toplevel = object
+        Frame = object
         Misc = object
         TclError = ValueError
 
@@ -83,8 +84,8 @@ def macos_window(window: tk.Misc):
     return objc.objc_object(c_void_p=pointer)
 
 
-def set_macos_welcome_chrome(window: tk.Misc, enabled: bool) -> bool:
-    """Extend Tk 9 welcome content through the native titlebar, then restore it."""
+def set_macos_content_titlebar(window: tk.Misc, enabled: bool) -> bool:
+    """Extend Tk 9 window content through the native titlebar, then restore it."""
 
     if sys.platform != "darwin" or window.tk.call("tk", "windowingsystem") != "aqua":
         return False
@@ -144,6 +145,9 @@ def set_macos_welcome_chrome(window: tk.Misc, enabled: bool) -> bool:
     except (AttributeError, OSError, TypeError, tk.TclError) as error:
         raise RuntimeError("Could not configure the native welcome window") from error
     return True
+
+
+set_macos_welcome_chrome = set_macos_content_titlebar
 
 
 def allow_macos_fullscreen_resize(window: tk.Misc) -> bool:

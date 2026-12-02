@@ -1,5 +1,6 @@
 {
-  "ccg": {"name":"Cross-correlogram","description":"Compare spike timing for two or three sorted units.","version":"1.0.2","symbol":"chart.bar.fill","tint":"blue"},
-  "roi": {"name":"Annotate ROI","description":"Label probe units by region and save the selected units by probe.","version":"1.0.1","symbol":"scope","tint":"purple"},
-  "companions": {"name":"Generate probe and waveforms","description":"Create probe geometry and waveform companions from sorting outputs.","version":"1.0.1","symbol":"waveform","tint":"teal"}
+  "ccg": {"name":"Cross-correlogram","description":"Compare spike timing for two or three sorted units.","version":"1.0.2","symbol":"chart.bar.fill","tint":"blue","api_version":1,"contributes":["command"],"legacy_compatible":true},
+  "roi": {"name":"Annotate ROI","description":"Label probe units by region and save the selected units by probe.","version":"1.0.1","symbol":"scope","tint":"purple","api_version":1,"contributes":["command"],"legacy_compatible":true},
+  "companions": {"name":"Generate probe and waveforms","description":"Create probe geometry and waveform companions from sorting outputs.","version":"1.0.1","symbol":"waveform","tint":"teal","api_version":1,"contributes":["command"],"legacy_compatible":true},
+  "file_labels": {"name":"File Labels","description":"Show probe and shank labels and save custom labels in the RF file.","version":"1.1.0","symbol":"tag.fill","tint":"blue","api_version":2,"contributes":["command","file_labels"]}
 }

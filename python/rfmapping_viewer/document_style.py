@@ -1,6 +1,6 @@
 """Theme and text roles for the recording window and its scientific panels."""
 
-from rfmapping_viewer.macos_style import apply_macos_window_style, symbol_options
+from rfmapping_viewer.macos_style import apply_macos_window_style, configure_workspace_styles, symbol_options
 from rfmapping_viewer.tk_support import ttk
 
 
@@ -11,10 +11,10 @@ def configure_document_style(window) -> bool:
     if theme in style.theme_names() and style.theme_use() != theme:
         style.theme_use(theme)
 
-    chrome = "systemWindowBackgroundColor" if aqua else "#f5f5f7"
+    palette = configure_workspace_styles(window)
+    chrome = palette.background
     sidebar = chrome if aqua else "#f0f1f4"
-    text = "systemLabelColor" if aqua else "#1d1d1f"
-    secondary = "systemSecondaryLabelColor" if aqua else "#616168"
+    text, secondary = palette.foreground, palette.secondary
     family = window.tk.call("font", "actual", "TkDefaultFont", "-family")
     style.configure("TFrame", background=chrome)
     style.configure("TLabel", background=chrome, foreground=text)
@@ -26,7 +26,6 @@ def configure_document_style(window) -> bool:
     style.configure("SidebarTitle.TLabel", background=sidebar, foreground=text, font=(family, 12, "bold"))
     style.configure("Toolbar.TFrame", background=chrome)
     style.configure("Status.TLabel", background=chrome, foreground=secondary, font=(family, 10))
-    style.configure("TButton", padding=(7, 5))
     style.configure("TNotebook", background="white", borderwidth=0)
     style.configure("TNotebook.Tab", padding=(14, 7))
 
@@ -50,6 +49,7 @@ def configure_document_style(window) -> bool:
         style.configure("Workspace.Toolbutton", padding=(4, 2))
         style.configure("Measure.TLabel", background="white", foreground="#505966", font=(family, 11))
         style.configure("PlotTitle.TLabel", background="white", foreground="#222830", font=(family, 12, "bold"))
+        style.layout("Workspace.TNotebook", [("Notebook.padding", {"sticky": "nswe"})])
         style.configure("Workspace.TNotebook", background="white", borderwidth=0)
         style.configure("Workspace.TNotebook.Tab", padding=(11, 3))
     return aqua

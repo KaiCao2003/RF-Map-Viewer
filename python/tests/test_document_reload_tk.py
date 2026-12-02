@@ -84,6 +84,37 @@ def complete_reload(app, request, candidate, **companions):
     wait_for(app, lambda: not app._reload_active)
 
 
+@pytest.mark.parametrize("indexed", [False, True])
+def test_label_save_reloads_both_views_and_captures_new_export_identity(tmp_path, make_app, indexed):
+    json_rf, archive_rf, arrays = write_pair(tmp_path)
+    path = archive_rf if indexed else json_rf
+    app = make_app(path)
+    peer = gui.RFMViewer(RFMappingData(path), master=app._app_root)
+    before = app.data.figure_data_snapshot()
+    original = before.rf_map_by_unit_id(200).spike_counts.copy()
+    pending = tmp_path / "replacement"
+    labels = {"rfmapFileLabels": ["trial A", "复核"]}
+    if indexed:
+        header = json.loads(arrays["metadata"].tobytes()) | labels
+        arrays["metadata"] = np.frombuffer(json.dumps(header).encode(), dtype=np.uint8)
+        with pending.open("wb") as stream:
+            np.savez_compressed(stream, **arrays)
+    else:
+        pending.write_text(json.dumps(json.loads(path.read_bytes()) | labels))
+    pending.replace(path)
+    app._app_root._rfm_application.labels_saved(path)
+    wait_for(app, lambda: not (app._reload_active or peer._reload_active))
+    with pytest.raises(RuntimeError, match="changed"):
+        before.source_identity.verify_path()
+    for viewer in (app, peer):
+        assert viewer.data.metadata["rfmapFileLabels"] == labels["rfmapFileLabels"]
+        assert viewer.file_labels == ()  # RF loading and export work with no add-ons installed.
+        assert viewer.canvases["rf"].find_all()
+        snapshot = viewer.data.figure_data_snapshot()
+        snapshot.source_identity.verify_path()
+        np.testing.assert_array_equal(snapshot.rf_map_by_unit_id(200).spike_counts, original)
+
+
 def test_json_replacement_waits_for_companions_without_clearing_current_plot(tmp_path, make_app, monkeypatch):
     path, _indexed, _arrays = write_pair(tmp_path)
     app = make_app(path)

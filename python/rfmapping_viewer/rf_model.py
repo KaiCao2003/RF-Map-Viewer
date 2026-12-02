@@ -126,6 +126,7 @@ class RFMappingData:
         )
         self.unit_pool = list(self.rf_maps.unit_ids)
         self.x_positions = first.x_positions.tolist()
+        self.metadata = first.metadata
         self.spatial_axes = spatial_axes(self.path, first.metadata, self.x_positions)
         self.y_positions = first.y_positions.tolist()
         self.time_bin_edges = first.time_bin_edges_s.tolist()

@@ -14,8 +14,11 @@ Python 1.11.19 (macOS build 111019 and Windows build 11120) and
 Swift 1.11.1 (build 111001) include automatic GitHub updates and an opt-in
 utility catalog. Desktop builders require Go 1.25 or later. The independent
 `addons-v*` tags publish a catalog and a separate archive for each utility.
-Set each changed utility's version in `addons/catalog.json` before publishing
-a new catalog tag. Figure Studio adds compact slides and poster output, and
+Set each changed add-on's version and contributions in `addons/catalog.json`
+before publishing a new catalog tag. The release contains both the current
+Python desktop index and the compatibility index for previous viewers.
+[Python add-on API and publishing](../contracts/python-addons.md).
+Figure Studio adds compact slides and poster output, and
 exports the current probe region and unit selection.
 
 Python 1.11.18 rejects saved RF detections whose recorded coordinates differ

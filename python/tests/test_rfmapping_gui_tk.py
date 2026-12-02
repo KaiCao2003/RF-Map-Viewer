@@ -736,8 +736,7 @@ class TkViewerTests(unittest.TestCase):
         second = self.app._open_json_window(self.app.data.path)
         self.assertIsNotNone(second)
         self.addCleanup(second.destroy)
-        self.app.pair_windows_var.set(True)
-        self.app._on_pair_windows_toggled()
+        self.app._set_sync_partners([second])
         self.app._toggle_rf_subtraction()
         self.app.range_start_ms_var.set("8")
         self.app.range_end_ms_var.set("16")
@@ -1014,8 +1013,7 @@ class TkViewerTests(unittest.TestCase):
             mock.patch.object(other.data, "zero_spike_spatial_bin_count", side_effect=lambda index, *_: index),
         ):
             self.app._set_selected_unit_id(8)
-            self.app.pair_windows_var.set(True)
-            self.app._on_pair_windows_toggled()
+            self.app._set_sync_partners([other])
             self.app._update_all()
             self.assertEqual(other._selected_unit_id_value(), 8)
             cached.add(1)
@@ -1023,7 +1021,7 @@ class TkViewerTests(unittest.TestCase):
             self.app._poll_unit_cache()
             self.assertEqual(self.app._selected_unit_id_value(), 7)
             self.assertEqual(other._selected_unit_id_value(), 7)
-            self.assertEqual(self.app._app_root._rfm_pairing_state.unit_id, 7)
+            self.assertEqual(self.app._pair_group.state.unit_id, 7)
             self.assertEqual(other._unit_combo_unit_ids, [7])
 
     def test_all_filtered_is_nonfatal_and_blocks_empty_figure_composer(self) -> None:
@@ -1672,14 +1670,39 @@ class TkViewerTests(unittest.TestCase):
         ]
         self.assertEqual(separator_children, [])
 
-    def test_pairing_status_reports_matching_unit_lists(self) -> None:
+    def test_sync_picker_modifier_click_selects_multiple_documents(self) -> None:
+        peers = [self.app._open_json_window(self.app.data.path) for _ in range(3)]
+        for peer in peers:
+            self.addCleanup(peer.destroy)
+        self.app.pair_windows_button.invoke()
+        picker = next(child for child in self.app.winfo_children() if isinstance(child, gui.SyncGroupPicker))
+        self.addCleanup(picker.destroy)
+        picker.update()
+        items = picker.tree.get_children()
+        self.assertEqual(len(items), 3)
+        self.assertTrue(picker.apply_button.instate(["disabled"]))
+        modifier = "Command" if picker.tk.call("tk", "windowingsystem") == "aqua" else "Control"
+        for item in (items[0], items[2]):
+            x, y, width, height = picker.tree.bbox(item, "file")
+            picker.tree.event_generate(f"<{modifier}-Button-1>", x=x + width // 2, y=y + height // 2)
+        picker.update()
+        self.assertEqual(picker.tree.selection(), (items[0], items[2]))
+        picker.apply_button.invoke()
+        self.assertIsNotNone(self.app._pair_group)
+        self.assertIs(self.app._pair_group, peers[0]._pair_group)
+        self.assertIs(self.app._pair_group, peers[2]._pair_group)
+        self.assertIsNone(peers[1]._pair_group)
+
+    def test_documents_show_their_sync_group(self) -> None:
         second = self.app._open_json_window(self.app.data.path)
         self.assertIsNotNone(second)
         assert second is not None
         self.addCleanup(second.destroy)
 
-        self.assertIn("matching unit lists", self.app.pair_status_label.cget("text"))
-        self.assertIn("matching unit lists", second.pair_status_label.cget("text"))
+        self.app._set_sync_partners([second])
+        self.assertEqual(self.app.pair_windows_button.cget("text"), "Sync group 1…")
+        self.assertEqual(second.pair_windows_button.cget("text"), "Sync group 1…")
+        self.assertEqual(second.pair_status_label.cget("text"), "")
 
     def test_paired_filter_settings_reconcile_one_shared_visible_unit(self) -> None:
         payload = current_rf_payload({
@@ -1705,8 +1728,7 @@ class TkViewerTests(unittest.TestCase):
         assert second is not None
         self.addCleanup(second.destroy)
 
-        self.app.pair_windows_var.set(True)
-        self.app._on_pair_windows_toggled()
+        self.app._set_sync_partners([second])
         self.app._set_selected_unit_id(8)
         self.app._publish_pairing_state_if_changed()
         self.assertEqual(second._selected_unit_id_value(), 8)
@@ -1728,7 +1750,7 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(second._unit_navigation_ids(), [7])
         self.assertEqual(self.app._selected_unit_id_value(), 7)
         self.assertEqual(second._selected_unit_id_value(), 7)
-        self.assertEqual(self.app._app_root._rfm_pairing_state.unit_id, 7)
+        self.assertEqual(self.app._pair_group.state.unit_id, 7)
 
     def test_pairing_status_warns_when_unit_lists_differ(self) -> None:
         payload = json.loads(self.app.data.path.read_text(encoding="utf-8"))
@@ -1741,6 +1763,7 @@ class TkViewerTests(unittest.TestCase):
         assert second is not None
         self.addCleanup(second.destroy)
 
+        self.app._set_sync_partners([second])
         self.assertIn("Unit lists differ", self.app.pair_status_label.cget("text"))
         self.assertIn("Unit lists differ", second.pair_status_label.cget("text"))
 
@@ -1780,8 +1803,7 @@ class TkViewerTests(unittest.TestCase):
         self.addCleanup(sync_one.destroy)
         self.addCleanup(sync_two.destroy)
 
-        self.app.pair_windows_var.set(True)
-        self.app._on_pair_windows_toggled()
+        self.app._set_sync_partners([sync_one, sync_two])
         self.assertEqual(self.app._unit_combo_unit_ids, [1, 2, 3, 5, 6, 7])
 
         self.app._step_unit(1)
@@ -3026,7 +3048,7 @@ class TkViewerTests(unittest.TestCase):
             self.app._sync_probe_collapsed_state()
             self.app.update_idletasks()
             for control in (
-                self.app.probe_fold_button, self.app.unit_combo, self.app.pair_windows_toggle,
+                self.app.probe_fold_button, self.app.unit_combo, self.app.pair_windows_button,
                 self.app.open_toolbar_button, self.app.export_toolbar_button,
             ):
                 self.assertTrue(control.winfo_ismapped(), control)
@@ -3685,8 +3707,7 @@ class TkViewerTests(unittest.TestCase):
         self.assertIsNotNone(paired)
         assert paired is not None
         self.addCleanup(paired.destroy)
-        self.app.pair_windows_var.set(True)
-        self.app._on_pair_windows_toggled()
+        self.app._set_sync_partners([paired])
         self.app._app_root._rfm_active_viewer = self.app
         self.app._show_settings()
         settings = self.app._app_root._rfm_settings_window
@@ -3730,7 +3751,7 @@ class TkViewerTests(unittest.TestCase):
         second._show_settings()
 
         self.assertIs(settings.owner, second)
-        self.assertEqual(settings.transient(), str(second))
+        self.assertEqual(settings.transient(), str(second.winfo_toplevel()))
 
     def test_optional_file_drop_returns_copy_only_after_successful_load(self) -> None:
         event = SimpleNamespace(data=str(Path(self.directory.name) / "tuning_curves.json"))

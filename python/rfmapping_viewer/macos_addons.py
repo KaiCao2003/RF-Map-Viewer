@@ -267,7 +267,7 @@ class NativeAddonsView:
             label.widthAnchor().constraintLessThanOrEqualToAnchor_(details.widthAnchor()).setActive_(True)
 
         controls = []
-        if current is None or item.update_available(current):
+        if item.compatible and (current is None or item.update_available(current)):
             title = "Get" if current is None else "Update"
             button = A.NSButton.buttonWithTitle_target_action_(title, self.actions, "install:")
             button.setBezelStyle_(A.NSBezelStyleRounded)
@@ -301,7 +301,7 @@ class NativeAddonsView:
             image.centerYAnchor().constraintEqualToAnchor_(tile.contentView().centerYAnchor()),
             details.leadingAnchor().constraintEqualToAnchor_constant_(tile.trailingAnchor(), _INSET),
             details.centerYAnchor().constraintEqualToAnchor_(row.centerYAnchor()),
-            details.trailingAnchor().constraintEqualToAnchor_constant_(controls[0].leadingAnchor(), -_INSET),
+            details.trailingAnchor().constraintEqualToAnchor_constant_(trailing, -_INSET),
         ])
         if separator:
             rule = A.NSBox.alloc().init()
@@ -311,7 +311,7 @@ class NativeAddonsView:
             A.NSLayoutConstraint.activateConstraints_([
                 rule.topAnchor().constraintEqualToAnchor_(row.topAnchor()),
                 rule.leadingAnchor().constraintEqualToAnchor_(details.leadingAnchor()),
-                rule.trailingAnchor().constraintEqualToAnchor_(controls[-1].trailingAnchor()),
+                rule.trailingAnchor().constraintEqualToAnchor_constant_(row.trailingAnchor(), -_INSET),
             ])
 
     def _register_button(self, button, item, action, label):

@@ -1,4 +1,4 @@
-"""Browse and manage independently installed RF Map Viewer utilities."""
+"""Browse and manage independently installed RF Map Viewer add-ons."""
 
 import queue
 import sys
@@ -17,10 +17,11 @@ def _native_view_class(window):
 
 
 class AddonsWindow(tk.Toplevel):
-    def __init__(self, parent, store):
+    def __init__(self, parent, store, on_change=None):
         super().__init__(parent)
         self.title("Add-ons")
         self.store = store
+        self.on_change = on_change
         self.catalog = {}
         self.tag = ""
         self.busy = self.installing = False
@@ -34,7 +35,7 @@ class AddonsWindow(tk.Toplevel):
 
         view_class = _native_view_class(self)
         if view_class:
-            self.geometry("640x250")
+            self.geometry("640x335")
             self.minsize(465, 175)
             self.update_idletasks()
             self.native_view = view_class(self, self._fetch, self._install, self._remove)
@@ -49,7 +50,7 @@ class AddonsWindow(tk.Toplevel):
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
         self.list = ttk.Treeview(self, columns=("status",), show="tree headings", selectmode="browse")
-        self.list.heading("#0", text="Utility")
+        self.list.heading("#0", text="Add-on")
         self.list.heading("status", text="Version")
         self.list.column("#0", width=235)
         self.list.column("status", width=170)
@@ -109,7 +110,8 @@ class AddonsWindow(tk.Toplevel):
         current, item = self.installed.get(key), self.catalog.get(key)
         self.details.set(self.items[key].description if key else "")
         self.install.configure(text="Update" if current else "Install",
-            state="normal" if not self.busy and item and (not current or item.update_available(current)) else "disabled")
+            state="normal" if not self.busy and item and item.compatible
+            and (not current or item.update_available(current)) else "disabled")
         self.remove.configure(state="normal" if current and not self.busy else "disabled")
         self.refresh.configure(state="disabled" if self.busy else "normal")
 
@@ -155,11 +157,15 @@ class AddonsWindow(tk.Toplevel):
         if self.busy or key not in self.catalog:
             return
         item = self.catalog[key]
+        if not item.compatible:
+            return
         self.installing = True
         url = f"{addons.DOWNLOAD}/{self.tag}/{item.asset}"
 
         def installed(_result):
             self.status.set(f"{item.name} {item.version} installed.")
+            if self.on_change:
+                self.on_change()
         self._job(f"Downloading {item.name}…", lambda: self.store.install(item, addons.fetch(url)), installed)
 
     def _remove(self, key):
@@ -172,4 +178,6 @@ class AddonsWindow(tk.Toplevel):
             self.status.set(str(exc))
         else:
             self.status.set(f"{item.name} removed.")
+            if self.on_change:
+                self.on_change()
         self._populate()

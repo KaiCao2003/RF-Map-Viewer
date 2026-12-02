@@ -20,7 +20,10 @@ from typing import Callable, Mapping, Sequence
 import numpy as np
 from rfmapping_viewer.adn_selection import adn_selection_path, load_adn_units, remembered_roi, remember_roi
 from rfmapping_viewer.addons import AddonStore
+from rfmapping_viewer.addon_api import AddonRuntime
+from rfmapping_viewer.addon_document import document_snapshot
 from rfmapping_viewer.addons_window import AddonsWindow
+from rfmapping_viewer.document_tabs import DocumentWindow
 from rfmapping_viewer.inspector import RFInspector
 from rfmapping_viewer.figure_export import (
     ExportPage,
@@ -144,6 +147,7 @@ from rfmapping_viewer.settings import (
 )
 from rfmapping_viewer.settings_window import SettingsWindow
 from rfmapping_viewer.document_style import configure_document_style, document_icons
+from rfmapping_viewer.macos_style import configure_workspace_styles, symbol_options
 from rfmapping_viewer.keyboard import bind_action, command_modifier_mask
 from rfmapping_viewer.updates import DesktopUpdates
 from rfmapping_viewer.tk_support import (
@@ -158,6 +162,7 @@ from rfmapping_viewer.tk_support import (
     ttk,
 )
 from rfmapping_viewer.viewer_state import ViewerSyncState, WaveformLoadResult
+from rfmapping_viewer.sync_groups import SyncGroup, SyncGroupPicker
 
 
 class ViewerApplication:
@@ -167,6 +172,7 @@ class ViewerApplication:
         self.root = root
         self.closing_all = False
         self.addons = AddonStore(root._rfm_settings_path.parent / "addons")
+        self.addon_runtime = AddonRuntime(self, self.active_addon_document, self.refresh_file_labels)
         self.addons_window = None
         self._watched_utilities = set()
         self.utility_source = None
@@ -204,7 +210,10 @@ class ViewerApplication:
     def current_viewer(self) -> RFMViewer | None:
         windows = self.root._rfm_viewer_windows
         active = getattr(self.root, "_rfm_active_viewer", None)
-        return active if active in windows else (windows[-1] if windows else None)
+        if active in windows and not active.workspace.closing and active.workspace.active is active:
+            return active
+        return next((doc for doc in reversed(windows)
+                     if not doc.workspace.closing and doc.workspace.active is doc), None)
 
     def viewer(self) -> RFMViewer:
         return self.current_viewer() or RFMViewer(master=self.root)
@@ -219,6 +228,9 @@ class ViewerApplication:
         window = self.current_viewer() or (windows[-1] if windows else self.viewer())
         if isinstance(window, RFMViewer) and window._startup_chooser_frame is not None:
             window._startup_chooser_frame.refresh_recent_documents(list_recent_documents())
+        if isinstance(window, RFMViewer):
+            window.workspace.select(window, focus=False)
+            window = window.workspace
         window.deiconify()
         window.lift()
         window.focus_set()
@@ -244,10 +256,11 @@ class ViewerApplication:
         def populate():
             utilities.delete(0, "end")
             utilities.add_command(label="Add-ons…", command=self.manage_addons)
-            installed = self.addons.installed()
-            if installed:
+            commands = [item for item in self.addons.installed().values()
+                        if item.compatible and "command" in item.contributes]
+            if commands:
                 utilities.add_separator()
-            for item in sorted(installed.values(), key=lambda entry: entry.name):
+            for item in sorted(commands, key=lambda entry: entry.name):
                 utilities.add_command(label=item.name + "…", command=lambda key=item.id: self.open_addon(key))
             if sys.platform != "darwin":
                 self.updates.add_menu_items(utilities, refresh_on_post=False)
@@ -259,13 +272,41 @@ class ViewerApplication:
 
     def manage_addons(self):
         if self.addons_window is None or not self.addons_window.winfo_exists():
-            self.addons_window = AddonsWindow(self.root, self.addons)
+            self.addons_window = AddonsWindow(self.root, self.addons, on_change=self.addons_changed)
             self.watch_utility(self.addons_window)
         self.addons_window.lift()
 
+    def active_addon_document(self):
+        viewer = self.current_viewer()
+        return viewer._addon_document() if viewer is not None and viewer._viewer_ready else None
+
+    def refresh_file_labels(self):
+        for viewer in self.root._rfm_viewer_windows:
+            if viewer._viewer_ready:
+                viewer._refresh_file_labels(force=True)
+
+    def labels_saved(self, path: Path):
+        # Atomic replacement changes the loaded inode, including lazy NPZ handles.
+        # Reload through the normal path to retain unit selection and validate export provenance.
+        for viewer in self.root._rfm_viewer_windows:
+            if viewer._viewer_ready and viewer.data.path == path:
+                if viewer._reload_active:
+                    viewer._cancel_document_reload()
+                # Existing Figure Studios own frozen snapshots and may contain unsaved layouts.
+                # The next Figure Studio opened from this document must capture the replacement.
+                viewer._figure_export_window = None
+                viewer._reload_current_document()
+            elif (not viewer._viewer_ready and viewer._startup_cancel_event is not None
+                  and viewer.document_path is not None and viewer.document_path.resolve() == path):
+                viewer._load_startup_document(path)
+
+    def addons_changed(self):
+        self.addon_runtime.refresh_providers()
+        self.refresh_file_labels()
+
     def open_addon(self, key):
         try:
-            window = self.addons.module(key).open_tool(self)
+            window = self.addon_runtime.open_command(key)
             if isinstance(window, tk.Toplevel):
                 self.watch_utility(window)
             return window
@@ -407,6 +448,8 @@ class ViewerApplication:
             return
         elif any(window is getattr(viewer, "_adn_window", None) for viewer in self.root._rfm_viewer_windows):
             window.request_close()
+        elif isinstance(window, DocumentWindow):
+            window.active._close_window()
         elif isinstance(window, RFMViewer):
             window._close_window()
         elif window is not self.root:
@@ -472,13 +515,14 @@ class ViewerApplication:
         self.root.destroy()
 
 
-class RFMViewer(tk.Toplevel):
+class RFMViewer(tk.Frame):
     def __init__(
         self,
         data: RFMappingData | None = None,
         *,
         startup_path: Path | None = None,
         master: tk.Misc | None = None,
+        workspace: DocumentWindow | None = None,
     ):
         if data is not None and startup_path is not None:
             raise ValueError("Provide at most one of data or startup_path")
@@ -510,19 +554,29 @@ class RFMViewer(tk.Toplevel):
             self._app_root._rfm_utility_close_after = None
             self._app_root._rfm_settings_tab = "General"
             self._app_root._rfm_viewer_windows = []
-            self._app_root._rfm_pairing_enabled = False
-            self._app_root._rfm_pairing_state = None
-            self._app_root._rfm_pairing_broadcasting = False
+            self._app_root._rfm_next_sync_group = 1
             self._app_root._rfm_quitting = False
             self._app_root._rfm_application = ViewerApplication(self._app_root)
         self.settings: ViewerSettings = self._app_root._rfm_settings
-        super().__init__(self._app_root)
-        self.bind("<FocusIn>", self._on_window_focus, add="+")
+        self.workspace = workspace if workspace is not None else DocumentWindow(self._app_root)
+        super().__init__(self.workspace, borderwidth=0, highlightthickness=0)
+        self.document_path = data.path if data is not None else startup_path
+        self.document_title = "RF Map Viewer"
+        self.file_labels: tuple[str, ...] = ()
+        # Existing launchers and smoke tools can still address a viewer's native window.
+        self.geometry = self.workspace.geometry
+        self.title = self.workspace.title
+        self.maxsize = self.workspace.maxsize
+        self.resizable = self.workspace.resizable
+        self.protocol = self.workspace.protocol
+        self.withdraw = self.workspace.withdraw
+        self.lift = self.workspace.lift
         self._app_root._rfm_viewer_windows.append(self)
         self._quitting = False
         self._viewer_ready = False
         self._pair_apply_in_progress = False
         self._pair_last_local_state: ViewerSyncState | None = None
+        self._pair_group: SyncGroup | None = None
         self._unit_cache_after: str | None = None
         self._unit_cache_count = 0
         self._unit_cache_waiting = False
@@ -574,8 +628,7 @@ class RFMViewer(tk.Toplevel):
         self._time_groups_cache: tuple[
             Sequence[float], str, tuple[AxisGroup, ...]
         ] | None = None
-        self.title("RF Map Viewer")
-        self.withdraw()
+        self.workspace.add(self)
         self._install_application_handlers()
         opened_application = False
         if created_root and sys.platform == "darwin":
@@ -604,9 +657,11 @@ class RFMViewer(tk.Toplevel):
         self._remove_startup_loading_shell()
         self.data = data
         self.settings = self._app_root._rfm_settings
-        self.title(f"{data.path.name} — RF Map Viewer")
-        self.geometry("1440x900")
-        self.minsize(1120, 720)
+        self.document_path = data.path
+        self.document_title = f"{data.path.name} — RF Map Viewer"
+        if not any(doc._viewer_ready for doc in self.workspace.pages):
+            self.geometry("1440x900")
+            self.workspace.minsize(1120, 720)
 
         self.unit_idx = tk.IntVar(value=0)
         self._selected_unit_id = data.unit_pool[0]
@@ -635,9 +690,6 @@ class RFMViewer(tk.Toplevel):
             for layer in RF_RESULT_OVERLAY_LAYERS
         }
         self.rgb_mode_var = tk.BooleanVar(value=self.settings.rf_rgb_mode)
-        self.pair_windows_var = tk.BooleanVar(
-            value=bool(self._app_root._rfm_pairing_enabled)
-        )
         self.x_bins_var = tk.IntVar(
             value=min(data.n_x, self.settings.rf_x_bins or data.n_x)
         )
@@ -712,6 +764,7 @@ class RFMViewer(tk.Toplevel):
         self.display_expanded_var = tk.BooleanVar(value=False)
 
         self._mac_workspace = configure_document_style(self)
+        self.workspace_styles = configure_workspace_styles(self)
         self._pane_icons = document_icons(self)
         self._build_layout()
         self._build_menu()
@@ -723,14 +776,17 @@ class RFMViewer(tk.Toplevel):
         self._select_tab_key(self.settings.default_viewer_tab)
         self._update_all()
         self._viewer_ready = True
+        self._refresh_file_labels()
         record_recent_document(data.path)
         self._refresh_welcome_windows()
         self._start_unit_cache()
         self._pair_ready_viewer_set_changed(adopt_viewer=self)
-        self.deiconify()
-        allow_macos_fullscreen_resize(self)
-        self.lift()
-        self._focus_after = self.after_idle(self._focus_active_canvas)
+        self.workspace.refresh()
+        self.workspace.deiconify()
+        allow_macos_fullscreen_resize(self.workspace)
+        if self.workspace.active is self:
+            self.lift()
+            self._focus_after = self.after_idle(self._focus_active_canvas)
         self._schedule_optional_autoload()
         pending_documents = tuple(self._pending_open_documents)
         self._pending_open_documents.clear()
@@ -803,7 +859,7 @@ class RFMViewer(tk.Toplevel):
         if count != self._unit_cache_count:
             self._unit_cache_count = count
             selected = self._selected_unit_id_value()
-            if self._app_root._rfm_pairing_enabled and self.settings.rf_filter_units_with_zero_bins:
+            if self._pair_group is not None and self.settings.rf_filter_units_with_zero_bins:
                 # Newly read units can leave the provisional visible union.
                 # Reconcile the shared selection before local navigation.
                 self._pair_ready_viewer_set_changed()
@@ -872,9 +928,11 @@ class RFMViewer(tk.Toplevel):
         self.reload_frame.grid()
 
     def _focus_active_canvas(self) -> None:
-        self._focus_after = None
+        if self._focus_after is not None:
+            self.after_cancel(self._focus_after)
+            self._focus_after = None
         try:
-            if self.winfo_exists():
+            if self.winfo_exists() and self._app_root._rfm_active_viewer is self:
                 # The withdrawn Tk root or native file chooser can still own
                 # keyboard focus when the document's first plot appears.
                 if self._active_tab_key() == "results":
@@ -924,8 +982,9 @@ class RFMViewer(tk.Toplevel):
 
     def _show_startup_loading_shell(self, path: Path) -> None:
         if self._startup_loading_frame is None:
-            self.geometry("560x160")
-            self.minsize(480, 150)
+            if len(self.workspace.pages) == 1:
+                self.geometry("560x160")
+                self.workspace.minsize(480, 150)
             frame = ttk.Frame(self, padding=24)
             frame.pack(fill="both", expand=True)
             frame.columnconfigure(0, weight=1)
@@ -947,9 +1006,10 @@ class RFMViewer(tk.Toplevel):
             self._startup_loading_frame = frame
             self._startup_progress = progress
         self._startup_path_label.configure(text=path.name)
-        self.title(f"Opening {path.name} — RF Map Viewer")
-        self.deiconify()
-        self.lift()
+        self.document_path = path
+        self.document_title = f"Opening {path.name} — RF Map Viewer"
+        self.workspace.refresh()
+        self.workspace.deiconify()
 
     def _show_startup_chooser_shell(self) -> None:
         """Keep document opening optional so Utilities remain available."""
@@ -960,8 +1020,8 @@ class RFMViewer(tk.Toplevel):
             return
         width, height = WELCOME_SIZE
         self.geometry(f"{width}x{height}")
-        self.minsize(width, height)
-        self.resizable(False, False)
+        self.workspace.minsize(width, height)
+        self.workspace.resizable(False, False)
         frame = WelcomeFrame(
             self,
             open_document=self._open_json,
@@ -970,9 +1030,11 @@ class RFMViewer(tk.Toplevel):
         frame.pack(fill="both", expand=True)
         frame.refresh_recent_documents(list_recent_documents())
         self._startup_chooser_frame = frame
-        self.title("RF Map Viewer")
-        set_macos_welcome_chrome(self, True)
-        self.deiconify()
+        self.document_path = None
+        self.document_title = "RF Map Viewer"
+        self.workspace.refresh()
+        set_macos_welcome_chrome(self.workspace, True)
+        self.workspace.deiconify()
         self.lift()
 
     def _refresh_welcome_windows(self) -> None:
@@ -987,8 +1049,8 @@ class RFMViewer(tk.Toplevel):
         if self._startup_chooser_frame is not None:
             self._startup_chooser_frame.destroy()
             self._startup_chooser_frame = None
-            set_macos_welcome_chrome(self, False)
-            self.resizable(True, True)
+            set_macos_welcome_chrome(self.workspace, False)
+            self.workspace.resizable(True, True)
 
     def _remove_startup_loading_shell(self) -> None:
         if self._startup_progress is not None:
@@ -1022,7 +1084,10 @@ class RFMViewer(tk.Toplevel):
         if error is not None:
             messagebox.showerror("Could not open RF map", str(error), parent=self)
             self._remove_startup_loading_shell()
-            self._show_startup_chooser_shell()
+            if len(self.workspace.pages) > 1:
+                self.destroy()
+            else:
+                self._show_startup_chooser_shell()
             return
         assert data is not None
         self._initialize_viewer(data)
@@ -1108,30 +1173,29 @@ class RFMViewer(tk.Toplevel):
         if self in windows:
             windows.remove(self)
         if getattr(self._app_root, "_rfm_active_viewer", None) is self:
-            self._app_root._rfm_active_viewer = windows[-1] if windows else None
-        settings_window = self._app_root._rfm_settings_window
-        if (
-            not self._app_root._rfm_quitting
-            and settings_window is not None
-            and settings_window.owner is self
-        ):
-            if windows:
-                settings_window.owner = windows[-1]
-                settings_window.transient(windows[-1])
-            else:
-                settings_window._close()
+            self._app_root._rfm_active_viewer = None
         if not self._app_root._rfm_quitting:
             self._pair_ready_viewer_set_changed()
+        closing_workspace = self.workspace.closing
         try:
             super().destroy()
+            self.workspace.remove(self)
         except tk.TclError:
             return
         if self._app_root._rfm_quitting:
             return
-        if windows:
-            windows[-1]._install_application_handlers()
-            return
-        self._quit_if_no_windows()
+        app = self._app_root._rfm_application
+        successor = app.current_viewer()
+        self._app_root._rfm_active_viewer = successor
+        settings_window = self._app_root._rfm_settings_window
+        if settings_window is not None and settings_window.owner is self:
+            if successor is None:
+                settings_window._close()
+            else:
+                settings_window.owner = successor
+                settings_window.transient(successor.workspace)
+        if not windows and not closing_workspace:
+            self._quit_if_no_windows()
 
     def _quit_if_no_windows(self) -> None:
         self._app_root._rfm_application.quit_if_no_windows()
@@ -1142,7 +1206,7 @@ class RFMViewer(tk.Toplevel):
 
         file_menu = tk.Menu(menu, tearoff=False)
         file_menu.add_command(
-            label="Open RF Map in New Window…",
+            label="Open RF Map…",
             accelerator="⌘O" if sys.platform == "darwin" else "Ctrl+O",
             command=self._open_json,
         )
@@ -1178,7 +1242,7 @@ class RFMViewer(tk.Toplevel):
         )
         file_menu.add_separator()
         file_menu.add_command(
-            label="Close Window",
+            label="Close Document",
             accelerator="⌘W" if sys.platform == "darwin" else "Ctrl+W",
             command=self._app_root._rfm_application.close_active_window,
         )
@@ -1275,8 +1339,9 @@ class RFMViewer(tk.Toplevel):
         )
         menu.add_cascade(label="Help", menu=help_menu)
         self._help_menu = help_menu
-        self.configure(menu=menu)
         self._menu = menu
+        if self.workspace.active is self:
+            self.workspace.configure(menu=menu)
 
     def _add_utilities_menu(self, menu: tk.Menu) -> None:
         self._app_root._rfm_application.add_utilities_menu(menu)
@@ -1285,8 +1350,9 @@ class RFMViewer(tk.Toplevel):
         menu = tk.Menu(self, tearoff=False)
         self._add_utilities_menu(menu)
         self._add_startup_file_menu(menu, self._close_window)
-        self.configure(menu=menu)
         self._menu = menu
+        if self.workspace.active is self:
+            self.workspace.configure(menu=menu)
 
     def _add_startup_file_menu(self, menu: tk.Menu, close: Callable[[], None]) -> None:
         self._app_root._rfm_application.add_file_menu(menu, close)
@@ -1303,10 +1369,10 @@ class RFMViewer(tk.Toplevel):
         body_row = 2 if self._mac_workspace else 0
         self.rowconfigure(body_row, weight=1)
         if self._mac_workspace:
-            toolbar = ttk.Frame(self, style="Toolbar.TFrame", padding=(12, 5))
+            toolbar = ttk.Frame(self, style=self.workspace_styles.toolbar, padding=(12, 6))
             toolbar.grid(row=0, column=0, columnspan=2, sticky="ew")
             self._build_document_commands(toolbar)
-            tk.Frame(self, height=1, background="#c7ccd3").grid(
+            tk.Frame(self, height=1, background=self.workspace_styles.line).grid(
                 row=1, column=0, columnspan=2, sticky="ew"
             )
 
@@ -1352,14 +1418,6 @@ class RFMViewer(tk.Toplevel):
                 command=self._toggle_probe_collapsed,
             )
             self.probe_fold_button.grid(row=0, column=0, sticky="w", padx=(0, 5))
-            self.pair_windows_toggle = ttk.Checkbutton(
-                sidebar_header,
-                text="Sync windows",
-                variable=self.pair_windows_var,
-                command=self._on_pair_windows_toggled,
-                style="Sidebar.TCheckbutton",
-            )
-            self.pair_windows_toggle.grid(row=0, column=1, sticky="w")
             row += 1
         self.pair_status_label = ttk.Label(
             parent,
@@ -1429,70 +1487,65 @@ class RFMViewer(tk.Toplevel):
         self._waveform_section_row = row
 
     def _build_document_commands(self, toolbar: ttk.Frame) -> None:
+        styles = self.workspace_styles
         if self._mac_workspace:
-            self.sidebar_collapsed_rail = ttk.Frame(toolbar, style="Toolbar.TFrame")
+            self.sidebar_collapsed_rail = ttk.Frame(toolbar, style=styles.toolbar)
             self.sidebar_collapsed_rail.grid(row=0, column=0, sticky="w", padx=(0, 9))
             self.probe_fold_button = ttk.Button(
                 self.sidebar_collapsed_rail, image=self._pane_icons["leading"],
-                text="Hide sidebar", style="Workspace.Toolbutton", command=self._toggle_probe_collapsed,
+                text="Hide sidebar", style=styles.toolbutton, command=self._toggle_probe_collapsed,
             )
             self.probe_fold_button.grid(row=0, column=0)
-            ttk.Separator(toolbar, orient="vertical").grid(row=0, column=1, sticky="ns", pady=3)
-            ttk.Label(toolbar, text="Unit", style="Workspace.Toolbar.TLabel").grid(
-                row=0, column=2, padx=(12, 5)
+            ttk.Label(toolbar, text="Unit", style=styles.toolbar_label).grid(
+                row=0, column=2, padx=(3, 8)
             )
         first = 3 if self._mac_workspace else 0
-        button_style = "Workspace.TButton" if self._mac_workspace else "TButton"
         toolbar.columnconfigure(first + 4, weight=1)
         self.previous_unit_button = ttk.Button(
             toolbar,
             image=self._pane_icons["previous"], text="Previous unit" if self._mac_workspace else "Prev",
-            width=2 if self._mac_workspace else 4, style=button_style,
+            width=0 if self._mac_workspace else 4, style=styles.toolbutton,
             command=lambda: self._step_unit(-1),
         )
         self.previous_unit_button.grid(row=0, column=first, padx=(0, 4))
-        self.unit_combo = ttk.Combobox(toolbar, state="readonly", width=22 if self._mac_workspace else 27)
+        self.unit_combo = ttk.Combobox(toolbar, state="readonly", style=styles.combo, width=19 if self._mac_workspace else 22)
         self.unit_combo.grid(row=0, column=first + 1, sticky="w")
         self.next_unit_button = ttk.Button(
             toolbar,
             image=self._pane_icons["next"], text="Next unit" if self._mac_workspace else "Next",
-            width=2 if self._mac_workspace else 4, style=button_style,
+            width=0 if self._mac_workspace else 4, style=styles.toolbutton,
             command=lambda: self._step_unit(1),
         )
         self.next_unit_button.grid(row=0, column=first + 2, padx=(4, 0))
-        if self._mac_workspace:
-            self.pair_windows_toggle = ttk.Checkbutton(
-                toolbar, text="Sync windows", variable=self.pair_windows_var,
-                command=self._on_pair_windows_toggled, style="Workspace.TCheckbutton",
-            )
-            self.pair_windows_toggle.grid(row=0, column=first + 3, sticky="w", padx=(12, 0))
-        else:
-            ttk.Separator(toolbar, orient="vertical").grid(row=0, column=3, sticky="ns", padx=10)
+        self.pair_windows_button = ttk.Button(
+            toolbar, text="Sync…", command=self._choose_sync_partners, style=styles.toolbutton,
+            **symbol_options(toolbar, "link", 14),
+        )
+        self.pair_windows_button.grid(row=0, column=first + 3, sticky="w", padx=(12, 0))
 
         # Kept as a data-bearing widget for the update path; the unit picker
         # already exposes the same context, so repeating it would add chrome.
         self.header_label = ttk.Label(toolbar, text="", style="Status.TLabel")
         self.open_toolbar_button = ttk.Button(
             toolbar,
-            text="Open…", style=button_style,
+            text="Open…", style=styles.toolbutton, **symbol_options(toolbar, "folder", 15),
             command=self._open_json,
         )
         self.open_toolbar_button.grid(row=0, column=first + 5, padx=(8, 4))
         self.export_toolbar_button = ttk.Button(
             toolbar,
-            text="Export…", style=button_style,
+            text="Export…", style=styles.toolbutton, **symbol_options(toolbar, "square.and.arrow.up", 15),
             command=self._open_figure_exporter,
         )
         self.export_toolbar_button.grid(row=0, column=first + 6)
 
         if self._mac_workspace:
-            ttk.Separator(toolbar, orient="vertical").grid(row=0, column=first + 7, sticky="ns", padx=8, pady=3)
             ttk.Button(toolbar, text="Inspector", image=self._pane_icons["trailing"], compound="left",
-                       style="Workspace.Toolbutton", command=self._show_inspector).grid(row=0, column=first + 8)
+                       style=styles.toolbutton, command=self._show_inspector).grid(row=0, column=first + 8)
 
     def _build_main(self, parent: ttk.Frame) -> None:
         if not self._mac_workspace:
-            toolbar = ttk.Frame(parent, style="Toolbar.TFrame", padding=(16, 10))
+            toolbar = ttk.Frame(parent, style=self.workspace_styles.toolbar, padding=(14, 6))
             toolbar.grid(row=0, column=0, sticky="ew")
             self._build_document_commands(toolbar)
 
@@ -1501,8 +1554,14 @@ class RFMViewer(tk.Toplevel):
         self.notebook = ttk.Notebook(parent, style="Workspace.TNotebook" if self._mac_workspace else "TNotebook")
         self.notebook.grid(row=2, column=0, sticky="nsew")
 
+        self.file_labels_label = ttk.Label(parent, style="Status.TLabel", anchor="w",
+                                           padding=(10, 3), width=1)
+        self.file_labels_label.grid(row=3, column=0, sticky="ew")
+        self.file_labels_label.grid_remove()
+        self._file_label_sources = None
+
         status_bar = ttk.Frame(parent)
-        status_bar.grid(row=3, column=0, sticky="ew")
+        status_bar.grid(row=4, column=0, sticky="ew")
         status_bar.columnconfigure(0, weight=1)
         self.status_label = ttk.Label(
             status_bar,
@@ -1942,9 +2001,30 @@ class RFMViewer(tk.Toplevel):
             "No companion data/waveform/Probe*/manifest.json was found for this RF dataset.",
         }
 
+    def _addon_document(self):
+        return document_snapshot(self.data, self.probe_geometry or self.data._probe_geometry)
+
+    def _refresh_file_labels(self, *, force=False):
+        if not self._viewer_ready:
+            return
+        sources = (id(self.data), id(self.probe_geometry or self.data._probe_geometry),
+                   id(self.data._waveform_store))
+        if not force and sources == self._file_label_sources:
+            return
+        self._file_label_sources = sources
+        runtime = self._app_root._rfm_application.addon_runtime
+        labels = runtime.file_labels(self._addon_document()) if runtime.has_label_providers else ()
+        self.file_labels = labels
+        self.file_labels_label.configure(text="  ·  ".join(labels))
+        if labels:
+            self.file_labels_label.grid()
+        else:
+            self.file_labels_label.grid_remove()
+
     def _sync_sidebar_companions(self) -> None:
         if not hasattr(self, "probe_section"):
             return
+        self._refresh_file_labels()
         probe_available = bool(
             self.show_probe_layout_var.get() and self.probe_geometry is not None
         )
@@ -2015,10 +2095,11 @@ class RFMViewer(tk.Toplevel):
 
     def _build_plot_controls(self, parent: ttk.Frame) -> None:
         compact = self._mac_workspace
-        label_style = "Measure.TLabel" if compact else "Panel.TLabel"
-        controls = ttk.Frame(parent, style="Panel.TFrame", padding=(12, 6) if compact else (10, 10))
+        styles = self.workspace_styles
+        label_style = styles.caption
+        controls = ttk.Frame(parent, style=styles.surface, padding=(14, 7))
         controls.grid(row=1, column=0, sticky="ew")
-        controls.columnconfigure(7 if compact else 6, weight=1)
+        controls.columnconfigure(7, weight=1)
         self.plot_controls_frame = controls
         controls.bind("<Configure>", lambda _event: self._sync_context_controls())
 
@@ -2030,13 +2111,10 @@ class RFMViewer(tk.Toplevel):
             state="readonly",
             values=tuple(mode for mode in VALUE_MODES if self.data.supports_value_mode(mode)),
             textvariable=self.value_mode_var,
-            width=18,
+            width=18, style=styles.combo,
         )
-        self.value_mode_combo.grid(row=0, column=1, sticky="w", padx=(0, 10))
+        self.value_mode_combo.grid(row=0, column=1, sticky="w", padx=(0, 16))
 
-        ttk.Separator(controls, orient="vertical").grid(
-            row=0, column=2, sticky="ns", padx=(0, 10)
-        )
         ttk.Label(controls, text="Time bin", style=label_style).grid(
             row=0, column=3, sticky="w", padx=(0, 6)
         )
@@ -2044,7 +2122,7 @@ class RFMViewer(tk.Toplevel):
             controls,
             from_=self._base_bin_ms(),
             to=self._total_time_ms(),
-            increment=self._base_bin_ms(),
+            increment=self._base_bin_ms(), style=styles.spin,
             width=5 if compact else 6,
             textvariable=self.time_res_ms_var,
             command=self._on_time_resolution_changed,
@@ -2054,7 +2132,7 @@ class RFMViewer(tk.Toplevel):
             row=0, column=5, sticky="w", padx=(4, 12)
         )
 
-        range_controls = ttk.Frame(controls, style="Panel.TFrame")
+        range_controls = ttk.Frame(controls, style=styles.surface)
         range_controls.grid(row=0, column=7, sticky="w")
         self.range_controls_frame = range_controls
 
@@ -2068,7 +2146,7 @@ class RFMViewer(tk.Toplevel):
             range_controls,
             from_=self._time_axis_start_ms(),
             to=self._time_axis_end_ms(),
-            increment=self._base_bin_ms(),
+            increment=self._base_bin_ms(), style=styles.spin,
             width=5 if compact else 6,
             textvariable=self.range_start_ms_var,
             command=self._on_range_changed,
@@ -2085,7 +2163,7 @@ class RFMViewer(tk.Toplevel):
             range_controls,
             from_=self._time_axis_start_ms(),
             to=self._time_axis_end_ms(),
-            increment=self._base_bin_ms(),
+            increment=self._base_bin_ms(), style=styles.spin,
             width=5 if compact else 6,
             textvariable=self.range_end_ms_var,
             command=self._on_range_changed,
@@ -2094,7 +2172,7 @@ class RFMViewer(tk.Toplevel):
         self.range_end_unit_label = ttk.Label(range_controls, text="ms", style=label_style)
         self.range_end_unit_label.grid(row=0, column=6, sticky="w", padx=(4, 8))
 
-        self.subtract_controls_frame = ttk.Frame(range_controls, style="Panel.TFrame")
+        self.subtract_controls_frame = ttk.Frame(range_controls, style=styles.surface)
         self.subtract_controls_frame.grid(row=0, column=7, sticky="w")
         ttk.Label(self.subtract_controls_frame, text="− (", style=label_style).grid(
             row=0, column=0, padx=(0, 4)
@@ -2103,7 +2181,7 @@ class RFMViewer(tk.Toplevel):
             self.subtract_controls_frame,
             from_=self._time_axis_start_ms(),
             to=self._time_axis_end_ms(),
-            increment=self._base_bin_ms(),
+            increment=self._base_bin_ms(), style=styles.spin,
             width=5 if compact else 6,
             textvariable=self.subtract_start_ms_var,
             command=self._on_range_changed,
@@ -2116,7 +2194,7 @@ class RFMViewer(tk.Toplevel):
             self.subtract_controls_frame,
             from_=self._time_axis_start_ms(),
             to=self._time_axis_end_ms(),
-            increment=self._base_bin_ms(),
+            increment=self._base_bin_ms(), style=styles.spin,
             width=5 if compact else 6,
             textvariable=self.subtract_end_ms_var,
             command=self._on_range_changed,
@@ -2128,12 +2206,12 @@ class RFMViewer(tk.Toplevel):
 
         self.reset_plot_range_button = ttk.Button(
             range_controls,
-            text="Reset",
+            text="Reset", style=styles.metric_button,
             command=self._reset_plot_range,
         )
         self.reset_plot_range_button.grid(row=0, column=8, sticky="w")
 
-        self.delay_controls_frame = ttk.Frame(controls, style="Panel.TFrame")
+        self.delay_controls_frame = ttk.Frame(controls, style=styles.surface)
         self.rgb_mode_toggle = ttk.Checkbutton(
             self.delay_controls_frame,
             text="RGB composite",
@@ -2142,7 +2220,7 @@ class RFMViewer(tk.Toplevel):
         )
         self.rgb_mode_toggle.grid(row=0, column=0, sticky="w")
 
-        self.timeline_context_frame = ttk.Frame(controls, style="Panel.TFrame")
+        self.timeline_context_frame = ttk.Frame(controls, style=styles.surface)
         ttk.Label(
             self.timeline_context_frame,
             text="Full timeline",
@@ -2151,11 +2229,11 @@ class RFMViewer(tk.Toplevel):
 
         self.display_toggle_button = ttk.Button(
             controls,
-            text="Display",
+            text="Display", style=styles.metric_button, **symbol_options(controls, "slider.horizontal.3", 14),
             command=self._toggle_display_controls,
         )
         self.display_toggle_button.grid(row=0, column=8, sticky="e", padx=(10, 0))
-        self.display_controls_frame = ttk.Frame(controls, style="Panel.TFrame")
+        self.display_controls_frame = ttk.Frame(controls, style=styles.surface)
         display = self.display_controls_frame
         for column in (1, 3, 5):
             display.columnconfigure(column, weight=1)
@@ -2165,7 +2243,7 @@ class RFMViewer(tk.Toplevel):
             display,
             from_=1,
             to=self.data.n_x,
-            increment=1,
+            increment=1, style=styles.spin,
             width=6 if compact else 8,
             textvariable=self.x_bins_var,
             command=self._on_control_changed,
@@ -2176,7 +2254,7 @@ class RFMViewer(tk.Toplevel):
             display,
             from_=1,
             to=self.data.n_y,
-            increment=1,
+            increment=1, style=styles.spin,
             width=6 if compact else 8,
             textvariable=self.y_bins_var,
             command=self._on_control_changed,
@@ -2187,7 +2265,7 @@ class RFMViewer(tk.Toplevel):
             display,
             from_=0,
             to=3,
-            increment=1,
+            increment=1, style=styles.spin,
             width=6 if compact else 8,
             textvariable=self.smooth_radius_var,
             command=self._on_control_changed,
@@ -2200,7 +2278,7 @@ class RFMViewer(tk.Toplevel):
         ttk.Combobox(
             display,
             state="readonly",
-            values=PALETTES,
+            values=PALETTES, style=styles.combo,
             textvariable=self.palette_var,
             width=12,
         ).grid(row=1, column=1, sticky="w", padx=(6, 18), pady=(8, 0))
@@ -2210,7 +2288,7 @@ class RFMViewer(tk.Toplevel):
         ttk.Combobox(
             display,
             state="readonly",
-            values=POLAR_RADIUS_MODES,
+            values=POLAR_RADIUS_MODES, style=styles.combo,
             textvariable=self.polar_radius_var,
             width=18,
         ).grid(row=1, column=3, sticky="w", padx=(6, 18), pady=(8, 0))
@@ -2228,7 +2306,7 @@ class RFMViewer(tk.Toplevel):
         self.rf_result_overlay_toggle.grid(
             row=2, column=0, sticky="w", pady=(8, 0)
         )
-        overlays = ttk.Frame(display, style="Panel.TFrame")
+        overlays = ttk.Frame(display, style=styles.surface)
         overlays.grid(row=2, column=1, columnspan=4, sticky="w", padx=(6, 0), pady=(8, 0))
         self.rf_result_overlay_checks = {}
         for column, (layer, variable) in enumerate(self.rf_result_overlay_vars.items()):
@@ -2242,7 +2320,7 @@ class RFMViewer(tk.Toplevel):
         self.rate_notice_label = ttk.Label(
             controls,
             text="Showing spike count as Hz is unavailable.",
-            style="Muted.TLabel",
+            style=styles.caption,
         )
 
     def _wire_events(self) -> None:
@@ -2503,14 +2581,15 @@ class RFMViewer(tk.Toplevel):
             messagebox.showerror("Could not save settings", str(exc), parent=self)
             return
         self._app_root._rfm_settings = defaults
-        ready = self._ready_pairing_viewers()
+        ready = self._ready_viewers()
         for window in ready:
             window.settings = replace(window.settings, rf_filter_units_with_zero_bins=enabled)
         settings_window = self._app_root._rfm_settings_window
         if settings_window is not None and settings_window.winfo_exists():
             settings_window.rf_filter_units_with_zero_bins_var.set(enabled)
-        # Apply to all windows before reconciling the paired visible-unit union.
-        self._pair_ready_viewer_set_changed()
+        # Every group must see the new filter before recomputing its unit union.
+        for group in {window._pair_group for window in ready} - {None}:
+            self._reconcile_sync_group(group)
         for window in ready:
             window._update_all()
             window._sync_unit_combo()
@@ -2606,11 +2685,14 @@ class RFMViewer(tk.Toplevel):
             f"{primary}+Shift+.   Hide / show units filtered by RF bins\n"
             "Esc   Show Full Timeline Range\n"
             "[ / ]   Previous / next unit (legacy)\n"
-            f"{primary}+O   Open an RF map in a new window\n"
+            f"{primary}+O   Open an RF map\n"
+            f"{primary}+T   Open an RF map in a new tab\n"
+            f"{primary}+1–8 / 9   Select a document tab / last tab\n"
+            "Ctrl+Tab / Ctrl+Shift+Tab   Next / previous document tab\n"
             f"{primary}+R   Reload current document and companions\n"
             f"{primary}+E   Open figure exporter\n"
             f"{primary}+Shift+E   Export displayed data CSV\n"
-            f"{primary}+W   Close current window\n"
+            f"{primary}+W   Close current document\n"
             f"{close_all}   Close all windows",
             parent=self,
         )
@@ -2641,7 +2723,6 @@ class RFMViewer(tk.Toplevel):
             )
 
     def _install_application_handlers(self) -> None:
-        self.protocol("WM_DELETE_WINDOW", self._close_window)
         primary = "Command" if sys.platform == "darwin" else "Control"
         for keysym in ("w", "W"):
             self.bind(f"<{primary}-{keysym}>", self._close_window)
@@ -2651,7 +2732,7 @@ class RFMViewer(tk.Toplevel):
     def _active_viewer(self) -> RFMViewer:
         return self._app_root._rfm_application.viewer()
 
-    def _ready_pairing_viewers(self) -> list[RFMViewer]:
+    def _ready_viewers(self) -> list[RFMViewer]:
         windows = self._app_root._rfm_viewer_windows
         return [
             window
@@ -2659,18 +2740,8 @@ class RFMViewer(tk.Toplevel):
             if window._viewer_ready
         ]
 
-    def _pairing_unit_ids(
-        self,
-        ready: list[RFMViewer] | None = None,
-    ) -> list[int]:
-        viewers = self._ready_pairing_viewers() if ready is None else ready
-        return sorted(
-            {
-                int(unit_id)
-                for window in viewers
-                for unit_id in window.data.unit_pool
-            }
-        )
+    def _sync_group_members(self, group: SyncGroup) -> list[RFMViewer]:
+        return [window for window in self._ready_viewers() if window._pair_group is group]
 
     @staticmethod
     def _unit_lists_match(ready: list[RFMViewer]) -> bool:
@@ -2841,12 +2912,9 @@ class RFMViewer(tk.Toplevel):
         )
 
     def _unit_navigation_ids(self) -> list[int]:
-        if self._app_root._rfm_pairing_enabled:
-            ready, eligible = self._pairing_eligibility()
-            if eligible:
-                unit_ids = RFMViewer._quality_filtered_pairing_unit_ids(self, ready)
-            else:
-                unit_ids = RFMViewer._local_visible_unit_ids(self)
+        if self._pair_group is not None:
+            ready = self._sync_group_members(self._pair_group)
+            unit_ids = RFMViewer._quality_filtered_pairing_unit_ids(self, ready)
         else:
             unit_ids = RFMViewer._local_visible_unit_ids(self)
         if self.only_adn_var.get():
@@ -2863,7 +2931,7 @@ class RFMViewer(tk.Toplevel):
         unit_ids = self._unit_navigation_ids()
         selected = self._selected_unit_id_value()
         if (
-            self._app_root._rfm_pairing_enabled
+            self._pair_group is not None
             and self.only_adn_var.get()
             and selected not in self.adn_unit_ids
         ):
@@ -2889,126 +2957,108 @@ class RFMViewer(tk.Toplevel):
         if hasattr(self, "unit_combo"):
             self._sync_unit_combo()
 
-    def _pairing_eligibility(self) -> tuple[list[RFMViewer], bool]:
-        ready = self._ready_pairing_viewers()
-        return ready, len(ready) >= 2
-
     def _refresh_pairing_controls(self) -> None:
-        ready, eligible = self._pairing_eligibility()
-        active = bool(self._app_root._rfm_pairing_enabled and eligible)
-        matching_units = self._unit_lists_match(ready)
-        if len(ready) < 2:
-            status = ""
-        elif not matching_units:
-            status = f"{len(ready)} windows · Unit lists differ · Missing units: N/A"
-        elif active:
-            status = f"{len(ready)} windows synced"
-        else:
-            status = f"{len(ready)} windows · matching unit lists"
+        ready = self._ready_viewers()
+        members: dict[SyncGroup, list[RFMViewer]] = {}
+        for window in ready:
+            if window._pair_group is not None:
+                members.setdefault(window._pair_group, []).append(window)
+        statuses = {}
+        for group, peers in members.items():
+            warnings = []
+            if not RFMViewer._unit_lists_match(peers):
+                warnings.append("Unit lists differ · Missing units: N/A")
+            if any(peer.data.x_positions != peers[0].data.x_positions or
+                   peer.data.y_positions != peers[0].data.y_positions for peer in peers[1:]):
+                warnings.append("Cell selection uses source indices; spatial coordinates differ")
+            statuses[group] = "\n".join(warnings)
+        for window in ready:
+            group = window._pair_group
+            window.pair_windows_button.configure(text=f"Sync group {group.number}…" if group else "Sync…")
+            window.pair_windows_button.state(["!disabled"] if len(ready) >= 2 else ["disabled"])
+            status = statuses.get(group, "")
+            window.pair_status_label.configure(text=status)
+            if status:
+                window.pair_status_label.grid()
+            else:
+                window.pair_status_label.grid_remove()
 
-        if active and any(
-            window.data.x_positions != ready[0].data.x_positions or
-            window.data.y_positions != ready[0].data.y_positions for window in ready[1:]
-        ):
-            status += " · Cell selection uses source indices; spatial coordinates differ"
-        windows = self._app_root._rfm_viewer_windows
-        for window in windows:
-            if not hasattr(window, "pair_windows_var"):
-                continue
-            try:
-                window.pair_windows_var.set(active)
-                if hasattr(window, "pair_windows_toggle"):
-                    window.pair_windows_toggle.state(
-                        ["!disabled"] if eligible else ["disabled"]
-                    )
-                if hasattr(window, "pair_status_label"):
-                    window.pair_status_label.configure(text=status)
-                if getattr(window, "_viewer_ready", False) and hasattr(window, "_sync_unit_combo"):
-                    window._sync_unit_combo()
-            except tk.TclError:
-                continue
+    def _choose_sync_partners(self) -> None:
+        SyncGroupPicker(self, self._ready_viewers())
 
-    def _disable_window_pairing(self) -> None:
-        self._app_root._rfm_pairing_enabled = False
-        self._app_root._rfm_pairing_state = None
-        self._app_root._rfm_pairing_broadcasting = False
-        for window in self._ready_pairing_viewers():
+    def _set_sync_partners(self, partners: Sequence[RFMViewer]) -> None:
+        ready = self._ready_viewers()
+        selected = set(partners)
+        peers = [window for window in ready if window is not self and window in selected]
+        if not peers:
+            return
+        group = self._pair_group
+        if group is None:
+            group = SyncGroup(self._app_root._rfm_next_sync_group, self._capture_pairing_state())
+            self._app_root._rfm_next_sync_group += 1
+            self._pair_group = group
+            self._pair_last_local_state = group.state
+
+        # Remove unselected former partners and reconcile each group losing members.
+        released = [window for window in ready
+                    if window is not self and window._pair_group is group and window not in selected]
+        joining = [window for window in peers if window._pair_group is not group]
+        old_groups = {window._pair_group for window in joining if window._pair_group is not None}
+        for window in released:
+            window._pair_group = None
             window._pair_last_local_state = None
-            if hasattr(window, "_restore_local_unit_selection"):
-                window._restore_local_unit_selection()
+            window._restore_local_unit_selection()
+        for window in joining:
+            window._pair_group = group
+        for old_group in old_groups:
+            self._reconcile_sync_group(old_group)
+        self._reconcile_sync_group(group, joining)
         self._refresh_pairing_controls()
 
-    def _pair_ready_viewer_set_changed(
-        self,
-        *,
-        adopt_viewer: RFMViewer | None = None,
-    ) -> None:
-        ready, eligible = self._pairing_eligibility()
-        if not self._app_root._rfm_pairing_enabled:
-            self._refresh_pairing_controls()
+    def _leave_sync_group(self) -> None:
+        group = self._pair_group
+        if group is None:
             return
-        if not eligible:
-            self._disable_window_pairing()
-            return
+        self._pair_group = None
+        self._pair_last_local_state = None
+        self._restore_local_unit_selection()
+        self._reconcile_sync_group(group)
+        self._refresh_pairing_controls()
 
-        state = self._app_root._rfm_pairing_state
-        if state is None:
-            source = ready[0]
-            state = source._capture_pairing_state()
-            source._pair_last_local_state = state
-            self._app_root._rfm_pairing_state = state
-        unit_ids = RFMViewer._quality_filtered_pairing_unit_ids(self, ready)
-        if not unit_ids:
+    def _pair_ready_viewer_set_changed(self, *, adopt_viewer: RFMViewer | None = None) -> None:
+        if self._pair_group is not None:
+            self._reconcile_sync_group(self._pair_group, [adopt_viewer] if adopt_viewer is not None else [])
+        self._refresh_pairing_controls()
+
+    def _reconcile_sync_group(self, group: SyncGroup, joining: Sequence[RFMViewer] = ()) -> None:
+        ready = self._sync_group_members(group)
+        if len(ready) < 2:
             for window in ready:
-                window._set_selected_unit_id(state.unit_id)
-                window.unit_idx.set(-1)
-                window._sync_unit_combo()
-                window._update_all()
-            self._refresh_pairing_controls()
+                window._pair_group = None
+                window._pair_last_local_state = None
+                window._restore_local_unit_selection()
             return
-        normalized_unit_id = self._next_union_unit_id(unit_ids, state.unit_id)
-        unit_changed = normalized_unit_id != state.unit_id
+        state = group.state
+        unit_ids = RFMViewer._quality_filtered_pairing_unit_ids(self, ready)
+        normalized = self._next_union_unit_id(unit_ids, state.unit_id) if unit_ids else state.unit_id
+        unit_changed = normalized != state.unit_id
         if unit_changed:
-            state = replace(state, unit_id=normalized_unit_id)
-            self._app_root._rfm_pairing_state = state
+            group.state = state = replace(state, unit_id=normalized)
 
-        recipients = ready if unit_changed else (
-            [adopt_viewer] if adopt_viewer is not None and adopt_viewer in ready else []
-        )
-        if recipients:
-            self._app_root._rfm_pairing_broadcasting = True
-            try:
-                for window in recipients:
-                    if unit_changed and window is not adopt_viewer:
-                        window._apply_pairing_state(state, frozenset({"unit"}))
-                    else:
-                        window._apply_pairing_state(state)
-            finally:
-                self._app_root._rfm_pairing_broadcasting = False
-        self._refresh_pairing_controls()
-
-    def _on_pair_windows_toggled(self) -> None:
-        if not self.pair_windows_var.get():
-            self._disable_window_pairing()
-            return
-
-        ready, eligible = self._pairing_eligibility()
-        if not eligible or self not in ready:
-            self._disable_window_pairing()
-            return
-
-        state = self._capture_pairing_state()
-        self._app_root._rfm_pairing_enabled = True
-        self._app_root._rfm_pairing_state = state
-        self._pair_last_local_state = state
-        self._app_root._rfm_pairing_broadcasting = True
+        group.broadcasting = True
         try:
             for window in ready:
-                if window is not self:
+                if window in joining:
                     window._apply_pairing_state(state)
+                elif unit_changed:
+                    window._apply_pairing_state(state, frozenset({"unit"}))
+                if not unit_ids:
+                    window._set_selected_unit_id(state.unit_id)
+                    window.unit_idx.set(-1)
+                    window._update_all()
+                window._sync_unit_combo()
         finally:
-            self._app_root._rfm_pairing_broadcasting = False
-        self._refresh_pairing_controls()
+            group.broadcasting = False
 
     def _capture_pairing_state(self) -> ViewerSyncState:
         self._normalize_control_values()
@@ -3394,15 +3444,11 @@ class RFMViewer(tk.Toplevel):
             return
         if self._pair_apply_in_progress:
             return
-        if not self._app_root._rfm_pairing_enabled:
-            return
-        if self._app_root._rfm_pairing_broadcasting:
+        group = self._pair_group
+        if group is None or group.broadcasting:
             return
 
-        ready, eligible = self._pairing_eligibility()
-        if not eligible or self not in ready:
-            self._disable_window_pairing()
-            return
+        ready = self._sync_group_members(group)
         state = self._capture_pairing_state()
         previous = self._pair_last_local_state
         if previous is not None:
@@ -3412,12 +3458,9 @@ class RFMViewer(tk.Toplevel):
         self._pair_last_local_state = state
         if not changed_fields:
             return
-        canonical = self._app_root._rfm_pairing_state
-        self._app_root._rfm_pairing_state = (
-            canonical.merging(state, changed_fields) if canonical is not None else state
-        )
+        group.state = group.state.merging(state, changed_fields)
 
-        self._app_root._rfm_pairing_broadcasting = True
+        group.broadcasting = True
         try:
             for window in ready:
                 if window is self:
@@ -3427,7 +3470,7 @@ class RFMViewer(tk.Toplevel):
                 else:
                     window._apply_pairing_state(state, changed_fields)
         finally:
-            self._app_root._rfm_pairing_broadcasting = False
+            group.broadcasting = False
 
     def _show_settings(self) -> None:
         active = self._active_viewer()
@@ -3466,15 +3509,19 @@ class RFMViewer(tk.Toplevel):
                 messagebox.showerror("Could not save settings", str(exc), parent=self)
                 return False
             self._app_root._rfm_settings = settings
+            if previous.open_files_in_tabs != settings.open_files_in_tabs:
+                for workspace in {doc.workspace for doc in self._app_root._rfm_viewer_windows}:
+                    workspace.refresh()
         self.settings = settings
         self.results_pane.set_layout_pattern(settings.rf_result_layout_pattern)
         if not settings.show_probe_unit_info:
             self.probe_canvas.delete("hover")
         if persist:
-            for window in self._ready_pairing_viewers():
+            for window in self._ready_viewers():
                 if window is not self:
                     window.settings = replace(
                         window.settings, visible_tabs=settings.visible_tabs,
+                        open_files_in_tabs=settings.open_files_in_tabs,
                         default_viewer_tab=settings.default_viewer_tab,
                         rf_result_layout_pattern=settings.rf_result_layout_pattern,
                     )
@@ -3573,14 +3620,11 @@ class RFMViewer(tk.Toplevel):
         if needs_optional_autoload:
             self._schedule_optional_autoload()
 
-        if (
-            broadcast
-            and self._app_root._rfm_pairing_enabled
-            and not self._app_root._rfm_pairing_broadcasting
-        ):
-            self._app_root._rfm_pairing_broadcasting = True
+        group = self._pair_group
+        if broadcast and group is not None and not group.broadcasting:
+            group.broadcasting = True
             try:
-                ready = self._ready_pairing_viewers()
+                ready = self._sync_group_members(group)
                 for window in ready:
                     if window is not self:
                         window._apply_viewer_settings(
@@ -3609,10 +3653,10 @@ class RFMViewer(tk.Toplevel):
                     window.selected_cell = None
                     window._update_all()
             finally:
-                self._app_root._rfm_pairing_broadcasting = False
+                group.broadcasting = False
             state = self._capture_pairing_state()
-            self._app_root._rfm_pairing_state = state
-            for window in self._ready_pairing_viewers():
+            group.state = state
+            for window in ready:
                 window._pair_last_local_state = window._capture_pairing_state()
         return True
 
@@ -3623,21 +3667,24 @@ class RFMViewer(tk.Toplevel):
         window = getattr(self, "_adn_window", None)
         return window is None or not window.winfo_exists() or window.confirm_close()
 
-    def _close_window(self, _event: object | None = None) -> None:
+    def _can_close_document(self) -> bool:
         if _active_export_jobs(self._app_root, self):
             messagebox.showinfo(
                 "Export is running",
                 "Wait for this window's export to finish before closing it.",
                 parent=self,
             )
-            return
-        if self._confirm_adn_close():
+            return False
+        return self._confirm_adn_close()
+
+    def _close_window(self, _event: object | None = None) -> None:
+        if self._can_close_document():
             self.destroy()
 
     def _quit_application(self, _event: object | None = None) -> None:
         self._app_root._rfm_application.quit()
 
-    def _open_json_window(self, path: Path) -> RFMViewer | None:
+    def _open_json_window(self, path: Path, *, in_tab: bool = False) -> RFMViewer | None:
         path = Path(path).expanduser()
         try:
             use_background_load = (
@@ -3645,8 +3692,9 @@ class RFMViewer(tk.Toplevel):
             )
         except OSError:
             use_background_load = False
+        workspace = self.workspace if in_tab or self._app_root._rfm_settings.open_files_in_tabs else None
         if use_background_load:
-            window = RFMViewer(startup_path=path, master=self._app_root)
+            window = RFMViewer(startup_path=path, master=self._app_root, workspace=workspace)
             window._cancel_startup_callback()
             window._startup_after = window.after_idle(
                 lambda: window._load_startup_document(path)
@@ -3658,11 +3706,11 @@ class RFMViewer(tk.Toplevel):
         except Exception as exc:
             messagebox.showerror("Could not open RF map", str(exc), parent=self)
             return None
-        window = RFMViewer(data, master=self._app_root)
+        window = RFMViewer(data, master=self._app_root, workspace=workspace)
         window.lift()
         return window
 
-    def _open_json(self, _event: object | None = None) -> None:
+    def _open_json(self, _event: object | None = None, *, in_tab: bool = False) -> None:
         initial_dir = (
             self.data.path.parent
             if self._viewer_ready
@@ -3675,12 +3723,16 @@ class RFMViewer(tk.Toplevel):
             filetypes=RF_DOCUMENT_FILETYPES,
         )
         if path:
-            self._open_document_path(Path(path))
+            if in_tab and (self._viewer_ready or self.document_path is not None):
+                self._open_json_window(Path(path), in_tab=True)
+            else:
+                self._open_document_path(Path(path))
 
     def _open_document_path(self, path: Path) -> None:
-        if self._viewer_ready:
+        if self._viewer_ready or self.document_path is not None:
             self._open_json_window(path)
         else:
+            self.document_path = path
             self._cancel_startup_callback()
             self._remove_startup_chooser_shell()
             self._startup_after = self.after_idle(
@@ -3710,7 +3762,7 @@ class RFMViewer(tk.Toplevel):
             for path in documents
             if document_kind(path) in {"tuning", "probe"}
         ]
-        if not self._viewer_ready:
+        if not self._viewer_ready and self.document_path is None:
             pending = getattr(self, "_pending_open_documents", None)
             if pending is None:
                 pending = []
@@ -3720,6 +3772,7 @@ class RFMViewer(tk.Toplevel):
                 return
             self._cancel_startup_callback()
             selected, *additional = rf_documents
+            self.document_path = selected
 
             def load_documents() -> None:
                 self._load_startup_document(selected)
@@ -3733,7 +3786,11 @@ class RFMViewer(tk.Toplevel):
 
         companion_target = self
         for index, path in enumerate(rf_documents):
-            opened = self._open_json_window(path)
+            # Finder can repeat the launch argument while its page is still decoding.
+            if not self._viewer_ready and self.document_path.resolve() == path.resolve():
+                opened = self
+            else:
+                opened = self._open_json_window(path)
             if index == 0 and opened is not None:
                 companion_target = opened
         for path in companions:
@@ -3796,6 +3853,7 @@ class RFMViewer(tk.Toplevel):
         if self.show_probe_layout_var.get() and self.settings.auto_load_probe_layout:
             self.probe_geometry = self.data.probe_geometry()
             self._probe_static_signature = None
+            self._refresh_file_labels()
         if self.show_tuning_curve_var.get() and self.settings.auto_load_tuning_curve:
             candidate = discover_tuning_curve_path(
                 self.data.path,
@@ -3973,6 +4031,7 @@ class RFMViewer(tk.Toplevel):
                 else:
                     self.probe_geometry = geometry
                     self._probe_static_signature = None
+                    self._refresh_file_labels()
             if current_result.get("probe_error"):
                 self.status_label.configure(text=f"Probe: {current_result['probe_error']}")
 
@@ -4529,13 +4588,9 @@ class RFMViewer(tk.Toplevel):
         if hasattr(self, "tuning_provenance_button"):
             self.tuning_provenance_button.grid()
 
-        if self._app_root._rfm_pairing_enabled:
-            ready, eligible = self._pairing_eligibility()
-            rf_unit_ids = (
-                set(self._quality_filtered_pairing_unit_ids(ready))
-                if eligible
-                else set(self._local_visible_unit_ids())
-            )
+        if self._pair_group is not None:
+            ready = self._sync_group_members(self._pair_group)
+            rf_unit_ids = set(self._quality_filtered_pairing_unit_ids(ready))
         else:
             rf_unit_ids = set(self._local_visible_unit_ids())
         if cluster_id not in rf_unit_ids:
@@ -4904,7 +4959,7 @@ class RFMViewer(tk.Toplevel):
         self._publish_pairing_state_if_changed()
 
     def _on_adn_saved(self, unit_ids: set[int]) -> None:
-        for window in self._ready_pairing_viewers():
+        for window in self._ready_viewers():
             if window._adn_path == self._adn_path and window._adn_probe_name() == self._adn_probe_name():
                 window.adn_unit_ids = set(unit_ids)
                 window._reconcile_unit_filter_selection()
@@ -8989,6 +9044,7 @@ class RFMViewer(tk.Toplevel):
     def _install_reloaded_document(self, data: RFMappingData, *, progressive: bool = False) -> None:
         previous = self.data
         self.data = data
+        self._refresh_file_labels()
         self.results_pane.data = data
         previous.close()
         self._base_bin_cache = None
@@ -9163,7 +9219,9 @@ class RFMViewer(tk.Toplevel):
         self.value_mode_combo.configure(values=tuple(
             mode for mode in VALUE_MODES if data.supports_value_mode(mode)
         ))
-        self.title(f"{self.data.path.name} — RF Map Viewer")
+        self.document_path = data.path
+        self.document_title = f"{data.path.name} — RF Map Viewer"
+        self.workspace.refresh()
         self.unit_idx.set(0)
         self._selected_unit_id = self.data.unit_pool[0]
         self._last_supported_unit_id = self.data.unit_pool[0]
@@ -9616,17 +9674,23 @@ def run_macos_addons_view_self_test(items: dict) -> None:
 def run_addon_self_test(catalog_dir: Path) -> None:
     """Load the separate release archives with the frozen viewer's import machinery."""
     from tempfile import TemporaryDirectory
-    from rfmapping_viewer.addons import Addon
+    from rfmapping_viewer.addons import Addon, CONTRIBUTION_HOOKS
 
-    catalog = json.loads((catalog_dir / "addons.json").read_text(encoding="utf-8"))
+    catalog_path = catalog_dir / "addons-v2.json"
+    if not catalog_path.exists():
+        catalog_path = catalog_dir / "addons.json"
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
     with TemporaryDirectory() as scratch:
         root = Path(scratch)
         store = AddonStore(root / "addons")
         for entry in catalog["addons"]:
             item = Addon.parse(entry)
             store.install(item, (catalog_dir / item.asset).read_bytes())
-            if not callable(store.module(item.id).open_tool):
-                raise RuntimeError(f"Missing entry point in {item.name}")
+            module = store.module(item.id)
+            for contribution in item.contributes:
+                hook = CONTRIBUTION_HOOKS[contribution]
+                if not callable(getattr(module, hook, None)):
+                    raise RuntimeError(f"Missing {hook} in {item.name}")
         if sys.platform == "darwin":
             run_macos_addons_view_self_test(store.installed())
 
@@ -9887,13 +9951,15 @@ def main(argv: list[str] | None = None) -> int:
         _cli_print("--channels needs a --probe file.", error=True)
         return 2
     if args.utility:
-        if args.utility not in AddonStore(viewer_settings_path().parent / "addons").installed():
+        item = AddonStore(viewer_settings_path().parent / "addons").installed().get(args.utility)
+        if item is None:
             _cli_print(f"Install the {args.utility} add-on before launching it.", error=True)
             return 2
         if args.utility == "roi" and path is None:
             _cli_print("ROI annotation needs an RF document.", error=True)
             return 2
-        app = RFMViewer(RFMappingData(path)) if args.utility == "roi" else RFMViewer()
+        load_rf = path is not None and (args.utility == "roi" or "file_labels" in item.contributes)
+        app = RFMViewer(RFMappingData(path)) if load_rf else RFMViewer()
         application = app._app_root._rfm_application
         application.utility_source = path
         app.withdraw()

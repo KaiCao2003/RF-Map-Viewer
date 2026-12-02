@@ -1,4 +1,4 @@
-"""Discover official release assets and load only utilities the user installed."""
+"""Discover official release assets and load the add-ons the user installed."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import sys
 import ssl
 import tempfile
 from dataclasses import asdict, dataclass
+from itertools import count
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -22,6 +23,8 @@ REPO = "KaiCao2003/RF-Map-Viewer"
 API = f"https://api.github.com/repos/{REPO}"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+ADDON_API_VERSION = 2
+CONTRIBUTION_HOOKS = {"command": "open_tool", "file_labels": "file_labels"}
 
 
 @dataclass(frozen=True)
@@ -34,21 +37,38 @@ class Addon:
     sha256: str
     symbol: str = "puzzlepiece.extension"
     tint: str = "indigo"
+    api_version: int = 0  # Receipts written before the contribution API are standalone tools.
+    contributes: tuple[str, ...] = ("command",)
 
     @classmethod
     def parse(cls, value: dict) -> Addon:
+        contributes = value.get("contributes", ("command",))
+        if not (isinstance(contributes, (list, tuple)) and contributes
+                and all(isinstance(name, str) and name for name in contributes)
+                and len(set(contributes)) == len(contributes)):
+            raise ValueError("Invalid add-on contributions.")
         item = cls(
             id=value["id"], name=value["name"], description=value["description"],
             version=value["version"], asset=value["asset"], sha256=value["sha256"],
             symbol=value.get("symbol", cls.symbol), tint=value.get("tint", cls.tint),
+            api_version=value.get("api_version", 0), contributes=tuple(contributes),
         )
-        if not (all(isinstance(v, str) for v in asdict(item).values())
+        if not (all(isinstance(v, str) for v in (
+                    item.id, item.name, item.description, item.version, item.asset,
+                    item.sha256, item.symbol, item.tint))
+                and type(item.api_version) is int and item.api_version >= 0
                 and re.fullmatch(r"[a-z][a-z0-9_]*", item.id)
                 and re.fullmatch(VERSION, item.version)
                 and item.asset == f"{item.id}-{item.version}.zip"
                 and re.fullmatch(r"[0-9a-f]{64}", item.sha256)):
             raise ValueError("Invalid add-on release metadata.")
         return item
+
+    @property
+    def compatible(self) -> bool:
+        if self.api_version == 0:
+            return self.contributes == ("command",)
+        return self.api_version <= ADDON_API_VERSION and all(name in CONTRIBUTION_HOOKS for name in self.contributes)
 
     @property
     def version_parts(self):
@@ -58,6 +78,9 @@ class Addon:
         return installed is not None and self.version_parts > installed.version_parts
 
     def version_label(self, installed: Addon | None) -> str:
+        if not self.compatible:
+            prefix = f"Installed {installed.version}  ·  " if installed else ""
+            return prefix + f"{self.version} requires a newer viewer"
         if installed is None:
             return f"Available {self.version}"
         label = f"Installed {installed.version}"
@@ -93,27 +116,38 @@ def catalog() -> tuple[str, dict[str, Addon]]:
             release = json.loads(fetch(f"{API}/releases/tags/{tag}"))
             if release["draft"] or release["prerelease"] or release["tag_name"] != tag:
                 continue
-            assets = {asset["name"] for asset in release["assets"] if asset["state"] == "uploaded"}
-            if "addons.json" not in assets:
+            published_assets = release["assets"]
+            assets = {asset["name"] for asset in published_assets if asset["state"] == "uploaded"}
+            # During publication the smaller compatibility index may finish uploading first.
+            has_full_index = any(asset["name"] == "addons-v2.json" for asset in published_assets)
+            catalog_name = "addons-v2.json" if has_full_index else "addons.json"
+            if catalog_name not in assets:
                 continue
-            payload = json.loads(fetch(f"{DOWNLOAD}/{tag}/addons.json"))
+            payload = json.loads(fetch(f"{DOWNLOAD}/{tag}/{catalog_name}"))
         except HTTPError as error:
             if error.code == 404:  # The release or its catalog may still be publishing.
                 continue
             raise
-        if payload["schema"] != 1:
+        if payload["schema"] != (2 if catalog_name == "addons-v2.json" else 1):
             raise ValueError("This catalog needs a newer RF Map Viewer.")
         entries = [Addon.parse(item) for item in payload["addons"]]
         if all(item.asset in assets for item in entries):
-            return tag, {item.id: item for item in entries}
+            by_id = {item.id: item for item in entries}
+            if len(by_id) != len(entries):
+                raise ValueError("Duplicate add-on ID in release catalog.")
+            return tag, by_id
     raise ValueError("No published add-on catalog is available.")
 
 
 class AddonStore:
+    _namespaces = count()
+
     def __init__(self, root: Path):
         self.root = root
         self._loaded = {}
         self._runtime = None
+        # Each store extracts into its own directory. Its relative imports must use the same package.
+        self._namespace = next(self._namespaces)
 
     def installed(self) -> dict[str, Addon]:
         result = {}
@@ -127,6 +161,8 @@ class AddonStore:
         return result
 
     def install(self, item: Addon, content: bytes) -> None:
+        if not item.compatible:
+            raise ValueError(f"{item.name} requires a newer viewer.")
         if hashlib.sha256(content).hexdigest() != item.sha256:
             raise ValueError(f"Downloaded file failed SHA-256 verification: {item.name}")
         directory = self.root / item.id
@@ -151,11 +187,16 @@ class AddonStore:
     def module(self, key: str):
         item = self.installed().get(key)
         if item is None:
-            raise ValueError("Install this utility in Utilities → Add-ons first.")
-        name = f"_rfmap_addon_{item.id}_{item.sha256}"
+            raise ValueError("Install this add-on in Utilities → Add-ons first.")
+        return self.load_module(item)
+
+    def load_module(self, item: Addon):
+        if not item.compatible:
+            raise ValueError(f"{item.name} requires a newer viewer.")
+        name = f"_rfmap_addon_{self._namespace}_{item.id}_{item.sha256}"
         if name in self._loaded:
             return self._loaded[name]
-        archive_path = self.root / key / item.asset
+        archive_path = self.root / item.id / item.asset
         # Swift and Python share receipts. Verify again before importing installed code.
         with archive_path.open("rb") as handle:
             if hashlib.file_digest(handle, "sha256").hexdigest() != item.sha256:

@@ -191,9 +191,8 @@ def test_paired_selection_cannot_clear_only_adn_filter(make_viewer):
     viewer = make_viewer()
     paired = make_viewer(master=viewer._app_root)
     select_adn(viewer, [7])
-    viewer.pair_windows_var.set(True)
-    viewer._on_pair_windows_toggled()
-    assert viewer._app_root._rfm_pairing_enabled
+    viewer._set_sync_partners([paired])
+    assert viewer._pair_group is paired._pair_group
     assert not paired.only_adn_var.get()
     assert 8 in paired._unit_navigation_ids()
 

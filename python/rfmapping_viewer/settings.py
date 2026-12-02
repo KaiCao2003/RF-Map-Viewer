@@ -126,6 +126,7 @@ class ViewerSettings:
     tuning_smooth_sigma: float = DEFAULT_HD_SMOOTH_SIGMA
     tuning_compare_scale: bool = False
     auto_update: bool = True
+    open_files_in_tabs: bool = False
 
     @classmethod
     def from_mapping(cls, payload: object) -> ViewerSettings:
@@ -232,6 +233,7 @@ class ViewerSettings:
 
         return cls(
             auto_update=boolean("auto_update"),
+            open_files_in_tabs=boolean("open_files_in_tabs"),
             show_tuning_curve=boolean("show_tuning_curve"),
             auto_load_tuning_curve=boolean("auto_load_tuning_curve"),
             tuning_curve_session=positive_integer("tuning_curve_session"),
