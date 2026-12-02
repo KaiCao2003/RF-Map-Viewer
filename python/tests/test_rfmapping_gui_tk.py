@@ -1973,6 +1973,59 @@ class TkViewerTests(unittest.TestCase):
         self.app.update()
         self.assertEqual(self.app.bin_var.get(), 4)
 
+    @unittest.skipUnless(sys.platform == "win32", "requires native Windows keyboard input")
+    def test_native_windows_navigation_shortcuts_and_editable_text(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+        user32.GetAncestor.restype = wintypes.HWND
+        user32.GetForegroundWindow.restype = wintypes.HWND
+        user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
+        user32.keybd_event.argtypes = (wintypes.BYTE, wintypes.BYTE, wintypes.DWORD, ctypes.c_size_t)
+
+        def await_event(condition):
+            deadline = time.monotonic() + 3
+            while not condition() and time.monotonic() < deadline:
+                self.app.update()
+                time.sleep(0.01)
+            self.assertTrue(condition())
+
+        def press(widget, *keys):
+            window = widget.winfo_toplevel()
+            window.lift()
+            hwnd = user32.GetAncestor(window.winfo_id(), 2)  # GA_ROOT
+            user32.SetForegroundWindow(hwnd)
+            widget.focus_force()
+            self.app.update()
+            # Inject only after proving the test window owns the active desktop.
+            self.assertEqual(user32.GetForegroundWindow(), hwnd)
+            for key in keys:
+                scan = user32.MapVirtualKeyW(key, 0)
+                user32.keybd_event(key, scan, 1 if key == 0x27 else 0, 0)
+            for key in reversed(keys):
+                scan = user32.MapVirtualKeyW(key, 0)
+                user32.keybd_event(key, scan, 3 if key == 0x27 else 2, 0)
+
+        self.app.unit_idx.set(0)
+        press(self.app.notebook, 0x27)  # extended Right arrow
+        await_event(lambda: self.app.unit_idx.get() == 1)
+
+        editor = self.app.time_res_spin
+        editor.set("8")
+        editor.selection_range(0, "end")
+        selected_tab = self.app.notebook.select()
+        press(editor, ord("1"))
+        await_event(lambda: editor.get() == "1")
+        self.assertEqual(self.app.notebook.select(), selected_tab)
+
+        root = self.app._app_root
+        press(self.app.notebook, 0x11, 0xBC)  # Ctrl+comma opens Settings
+        await_event(lambda: root._rfm_settings_window is not None)
+        press(root._rfm_settings_window, 0x11, ord("W"))
+        await_event(lambda: root._rfm_settings_window is None)
+
     @unittest.skipUnless(sys.platform == "darwin", "requires Cocoa key events")
     def test_native_macos_keys_reach_the_document_after_opening(self) -> None:
         # Cocoa retains the process's first Tcl interpreter for native menus.
