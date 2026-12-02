@@ -7,6 +7,7 @@ import objc
 from Foundation import NSObject
 from objc import super
 
+from rfmapping_viewer.native_actions import TkActionQueue
 from rfmapping_viewer.tk_support import macos_window
 
 
@@ -31,7 +32,8 @@ class RFAddonContentView(RFAddonDocumentView):
         A.NSRectFill(rect)
 
     def cancelOperation_(self, sender):
-        self.presenter().owner.request_close()
+        view = self.presenter()
+        view.events.submit(view.owner.request_close)
 
     def performKeyEquivalent_(self, event):
         modifiers = event.modifierFlags()
@@ -46,11 +48,13 @@ class RFAddonContentView(RFAddonDocumentView):
 class RFAddonActions(NSObject, protocols=[objc.protocolNamed("NSToolbarDelegate")]):
     @objc.IBAction
     def refresh_(self, sender):
-        self.presenter().refresh()
+        view = self.presenter()
+        view.events.submit(view.refresh)
 
     @objc.IBAction
     def install_(self, sender):
-        self.presenter().install(str(sender.identifier()))
+        view = self.presenter()
+        view.events.submit(view.install, str(sender.identifier()))
 
     @objc.IBAction
     def options_(self, sender):
@@ -109,6 +113,7 @@ def _label(text, size, *, secondary=False, semibold=False):
 class NativeAddonsView:
     def __init__(self, owner, refresh, install, remove):
         self.owner = owner
+        self.events = TkActionQueue(owner)
         self.refresh = refresh
         self.install = install
         self.remove = remove
@@ -334,7 +339,7 @@ class NativeAddonsView:
         def completed(response):
             self.alert = None
             if response == A.NSAlertSecondButtonReturn and self.window is not None:
-                self.remove(key)
+                self.events.submit(self.remove, key)
 
         self.alert.beginSheetModalForWindow_completionHandler_(self.window, completed)
 
@@ -343,6 +348,7 @@ class NativeAddonsView:
             return
         if self.alert is not None:
             self.window.endSheet_returnCode_(self.alert.window(), A.NSAlertFirstButtonReturn)
+        self.events.close()
         self.toolbar.setDelegate_(None)
         self.window.setToolbar_(None)
         self.content.removeFromSuperview()
