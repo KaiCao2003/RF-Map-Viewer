@@ -137,6 +137,7 @@ else
   iconutil -c icns "$ICONSET_DIR" -o "$ICON_ICNS"
 fi
 cp "$ICON_ICNS" "$APP_RESOURCES/RFMappingViewer.icns"
+cp "$ROOT_DIR/../release/assets/Lucide-ISC.txt" "$APP_RESOURCES/"
 
 if [[ "$DATA_RF_COUNT" -gt 0 ]]; then
   mkdir -p "$APP_RESOURCES/data"

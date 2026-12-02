@@ -31,7 +31,7 @@ rfmapping-viewer = "rfmapping_gui:main"
 py-modules = ["rfmapping_gui"]
 
 [tool.setuptools.data-files]
-"share/rfmapping-viewer" = ["README.md"]
+"share/rfmapping-viewer" = ["README.md", "assets/rf-mapping-viewer-icon-1024.png"]
 
 [tool.setuptools.packages.find]
 where = ["."]

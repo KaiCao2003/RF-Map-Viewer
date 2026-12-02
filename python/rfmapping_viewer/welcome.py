@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import sysconfig
 from pathlib import Path
 from tkinter import font as tkfont
 from typing import Callable, Sequence
@@ -254,16 +255,19 @@ class WelcomeFrame(tk.Frame):
         self.refresh_recent_documents(())
 
     def _app_icon(self, size):
-        bundled = getattr(sys, "frozen", False)
-        icon_path = (Path(sys.executable).parent.parent / "Resources" / "RFMappingViewer.icns"
-                     if bundled
-                     else Path(__file__).parent.parent / "assets" / "rf-mapping-viewer-icon-1024.png")
+        filename = "rf-mapping-viewer-icon-1024.png"
+        if getattr(sys, "frozen", False):
+            resources = Path(sys.executable).parent.parent / "Resources"
+            icon_path = resources / ("RFMappingViewer.ico" if sys.platform == "win32" else filename)
+        else:
+            icon_path = Path(__file__).parent.parent / "assets" / filename
+            if not icon_path.is_file():
+                icon_path = Path(sysconfig.get_path("data")) / "share" / "rfmapping-viewer" / filename
         if not icon_path.is_file():
             return None
         if "nsimage" in self.tk.call("image", "types"):
             return tk.Image("nsimage", master=self, cnf={
-                "source": str(icon_path.parents[2] if bundled else icon_path),
-                "as": "path" if bundled else "file", "width": size, "height": size,
+                "source": str(icon_path), "as": "file", "width": size, "height": size,
             })
         with Image.open(icon_path) as icon:
             image = icon.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
