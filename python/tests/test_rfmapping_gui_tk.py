@@ -1978,11 +1978,13 @@ class TkViewerTests(unittest.TestCase):
         # Cocoa retains the process's first Tcl interpreter for native menus.
         # The suite destroys Tk roots between tests; use the app's real lifecycle
         # (one interpreter per process) for native event dispatch.
+        # Nine captures and the reload, layout, and fullscreen waits allow
+        # 140 seconds in total, before process startup and Cocoa event dispatch.
         result = subprocess.run(
             [sys.executable, str(Path(__file__).with_name("macos_viewer_smoke.py")),
              str(self.app.data.path)],
             cwd=Path(__file__).resolve().parents[1],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=180,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
