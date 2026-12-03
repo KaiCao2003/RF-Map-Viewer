@@ -41,7 +41,6 @@ class Variable:
 def app_stub(**state):
     return SimpleNamespace(**{
         "_rfm_viewer_windows": [],
-        "_rfm_next_sync_group": 1,
         "_rfm_quitting": False,
         **state,
     })
@@ -53,7 +52,6 @@ def viewer_stub(**state):
         "_app_root": app_stub(),
         "_viewer_ready": True,
         "_pair_apply_in_progress": False,
-        "_pair_group": None,
         "spatial_region": None,
         "only_adn_var": Variable(False),
         "adn_unit_ids": set(),

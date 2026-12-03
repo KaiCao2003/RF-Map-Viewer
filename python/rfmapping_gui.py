@@ -20,7 +20,7 @@ from typing import Callable, Mapping, Sequence
 import numpy as np
 from rfmapping_viewer.adn_selection import adn_selection_path, load_adn_units, remembered_roi, remember_roi
 from rfmapping_viewer.addons import AddonStore
-from rfmapping_viewer.addon_api import AddonRuntime
+from rfmapping_viewer.addon_api import AddonRuntime, WorkspaceDocument
 from rfmapping_viewer.addon_document import document_snapshot
 from rfmapping_viewer.addons_window import AddonsWindow
 from rfmapping_viewer.document_tabs import DocumentWindow
@@ -162,7 +162,6 @@ from rfmapping_viewer.tk_support import (
     ttk,
 )
 from rfmapping_viewer.viewer_state import ViewerSyncState, WaveformLoadResult
-from rfmapping_viewer.sync_groups import SyncGroup, SyncGroupPicker
 
 
 class ViewerApplication:
@@ -280,6 +279,19 @@ class ViewerApplication:
         viewer = self.current_viewer()
         return viewer._addon_document() if viewer is not None and viewer._viewer_ready else None
 
+    def workspace_documents(self):
+        return tuple(viewer.workspace_document for viewer in self.root._rfm_viewer_windows
+                     if viewer._viewer_ready)
+
+    def active_workspace_document(self):
+        viewer = self.current_viewer()
+        return viewer.workspace_document if viewer is not None and viewer._viewer_ready else None
+
+    def refresh_workspace_controls(self):
+        for viewer in self.root._rfm_viewer_windows:
+            if viewer._viewer_ready:
+                viewer._refresh_workspace_controls()
+
     def refresh_file_labels(self):
         for viewer in self.root._rfm_viewer_windows:
             if viewer._viewer_ready:
@@ -303,6 +315,7 @@ class ViewerApplication:
     def addons_changed(self):
         self.addon_runtime.refresh_providers()
         self.refresh_file_labels()
+        self.refresh_workspace_controls()
 
     def open_addon(self, key):
         try:
@@ -554,7 +567,6 @@ class RFMViewer(tk.Frame):
             self._app_root._rfm_utility_close_after = None
             self._app_root._rfm_settings_tab = "General"
             self._app_root._rfm_viewer_windows = []
-            self._app_root._rfm_next_sync_group = 1
             self._app_root._rfm_quitting = False
             self._app_root._rfm_application = ViewerApplication(self._app_root)
         self.settings: ViewerSettings = self._app_root._rfm_settings
@@ -575,8 +587,7 @@ class RFMViewer(tk.Frame):
         self._quitting = False
         self._viewer_ready = False
         self._pair_apply_in_progress = False
-        self._pair_last_local_state: ViewerSyncState | None = None
-        self._pair_group: SyncGroup | None = None
+        self.workspace_document = WorkspaceDocument(self)
         self._unit_cache_after: str | None = None
         self._unit_cache_count = 0
         self._unit_cache_waiting = False
@@ -780,7 +791,7 @@ class RFMViewer(tk.Frame):
         record_recent_document(data.path)
         self._refresh_welcome_windows()
         self._start_unit_cache()
-        self._pair_ready_viewer_set_changed(adopt_viewer=self)
+        self._workspace_documents_changed("ready")
         self.workspace.refresh()
         self.workspace.deiconify()
         allow_macos_fullscreen_resize(self.workspace)
@@ -859,10 +870,9 @@ class RFMViewer(tk.Frame):
         if count != self._unit_cache_count:
             self._unit_cache_count = count
             selected = self._selected_unit_id_value()
-            if self._pair_group is not None and self.settings.rf_filter_units_with_zero_bins:
-                # Newly read units can leave the provisional visible union.
-                # Reconcile the shared selection before local navigation.
-                self._pair_ready_viewer_set_changed()
+            if self.settings.rf_filter_units_with_zero_bins:
+                # Previously uncached units can leave the available navigation list.
+                self._app_root._rfm_application.addon_runtime.event("units_changed", self.workspace_document)
             self._reconcile_unit_filter_selection()
             if selected != self._selected_unit_id_value() or self._unit_cache_waiting:
                 self._unit_cache_waiting = False
@@ -1176,8 +1186,8 @@ class RFMViewer(tk.Frame):
             windows.remove(self)
         if getattr(self._app_root, "_rfm_active_viewer", None) is self:
             self._app_root._rfm_active_viewer = None
-        if not self._app_root._rfm_quitting:
-            self._pair_ready_viewer_set_changed()
+        if self._viewer_ready and not self._app_root._rfm_quitting:
+            self._workspace_documents_changed("closed")
         closing_workspace = self.workspace.closing
         try:
             super().destroy()
@@ -1421,15 +1431,15 @@ class RFMViewer(tk.Frame):
             )
             self.probe_fold_button.grid(row=0, column=0, sticky="w", padx=(0, 5))
             row += 1
-        self.pair_status_label = ttk.Label(
+        self.addon_status_label = ttk.Label(
             parent,
             text="",
             style="SidebarMuted.TLabel",
             wraplength=220,
             justify="left",
         )
-        self.pair_status_label.grid(row=row, column=0, sticky="ew", pady=(2, 8))
-        self.pair_status_label.grid_remove()
+        self.addon_status_label.grid(row=row, column=0, sticky="ew", pady=(2, 8))
+        self.addon_status_label.grid_remove()
         row += 1
 
         self.probe_section = ttk.Frame(parent, style="Sidebar.TFrame")
@@ -1519,11 +1529,9 @@ class RFMViewer(tk.Frame):
             command=lambda: self._step_unit(1),
         )
         self.next_unit_button.grid(row=0, column=first + 2, padx=(4, 0))
-        self.pair_windows_button = ttk.Button(
-            toolbar, text="Sync…", command=self._choose_sync_partners, style=styles.toolbutton,
-            **symbol_options(toolbar, "link", 14),
-        )
-        self.pair_windows_button.grid(row=0, column=first + 3, sticky="w", padx=(12, 0))
+        self.addon_toolbar = ttk.Frame(toolbar, style=styles.toolbar)
+        self.addon_toolbar.grid(row=0, column=first + 3, sticky="w")
+        self.addon_toolbar_buttons = {}
 
         # Kept as a data-bearing widget for the update path; the unit picker
         # already exposes the same context, so repeating it would add chrome.
@@ -2589,9 +2597,7 @@ class RFMViewer(tk.Frame):
         settings_window = self._app_root._rfm_settings_window
         if settings_window is not None and settings_window.winfo_exists():
             settings_window.rf_filter_units_with_zero_bins_var.set(enabled)
-        # Every group must see the new filter before recomputing its unit union.
-        for group in {window._pair_group for window in ready} - {None}:
-            self._reconcile_sync_group(group)
+        self._app_root._rfm_application.addon_runtime.event("units_changed", None)
         for window in ready:
             window._update_all()
             window._sync_unit_combo()
@@ -2742,19 +2748,6 @@ class RFMViewer(tk.Frame):
             if window._viewer_ready
         ]
 
-    def _sync_group_members(self, group: SyncGroup) -> list[RFMViewer]:
-        return [window for window in self._ready_viewers() if window._pair_group is group]
-
-    @staticmethod
-    def _unit_lists_match(ready: list[RFMViewer]) -> bool:
-        if len(ready) < 2:
-            return True
-        first_units = tuple(int(unit_id) for unit_id in ready[0].data.unit_pool)
-        return all(
-            tuple(int(unit_id) for unit_id in window.data.unit_pool) == first_units
-            for window in ready[1:]
-        )
-
     @staticmethod
     def _next_union_unit_id(unit_ids: list[int], requested: int) -> int:
         if not unit_ids:
@@ -2901,25 +2894,18 @@ class RFMViewer(tk.Frame):
             < self.settings.rf_zero_bin_threshold
         )
 
-    def _quality_filtered_pairing_unit_ids(
-        self,
-        ready: list[RFMViewer],
-    ) -> list[int]:
-        return sorted(
-            {
-                unit_id
-                for window in ready
-                for unit_id in RFMViewer._local_visible_unit_ids(window)
-            }
-        )
+    def _workspace_unit_ids(self) -> list[int] | None:
+        if not self._viewer_ready:
+            return None
+        return self._app_root._rfm_application.addon_runtime.navigation_units(self.workspace_document)
 
     def _unit_navigation_ids(self) -> list[int]:
-        if self._pair_group is not None:
-            ready = self._sync_group_members(self._pair_group)
-            unit_ids = RFMViewer._quality_filtered_pairing_unit_ids(self, ready)
-        else:
+        return self._filter_navigation_ids(self._workspace_unit_ids())
+
+    def _filter_navigation_ids(self, unit_ids: list[int] | None) -> list[int]:
+        if unit_ids is None:
             unit_ids = RFMViewer._local_visible_unit_ids(self)
-        if self.only_adn_var.get():
+        elif self.only_adn_var.get():
             unit_ids = [unit_id for unit_id in unit_ids if unit_id in self.adn_unit_ids]
         region = self.spatial_region
         geometry = self.probe_geometry
@@ -2930,22 +2916,18 @@ class RFMViewer(tk.Frame):
     def _reconcile_unit_filter_selection(self) -> None:
         """Keep selection valid as the RF sum window or filter settings change."""
 
-        unit_ids = self._unit_navigation_ids()
+        workspace_units = self._workspace_unit_ids()
+        unit_ids = self._filter_navigation_ids(workspace_units)
         selected = self._selected_unit_id_value()
-        if (
-            self._pair_group is not None
-            and self.only_adn_var.get()
-            and selected not in self.adn_unit_ids
-        ):
-            # A synced non-ADN unit stays unavailable here; do not substitute
-            # another neuron while the other window is displaying that ID.
+        if workspace_units is not None and self.only_adn_var.get() and selected not in self.adn_unit_ids:
+            # Keep an externally selected cluster visible as unavailable in this ROI.
             self.unit_idx.set(-1)
-            self._sync_unit_combo()
+            self._sync_unit_combo(unit_ids)
             return
         if not unit_ids:
             self.unit_idx.set(-1)
             if hasattr(self, "unit_combo"):
-                self._sync_unit_combo()
+                self._sync_unit_combo(unit_ids)
             return
         if selected not in unit_ids:
             self.selected_cell = None
@@ -2957,110 +2939,51 @@ class RFMViewer(tk.Frame):
         elif int(self.unit_idx.get()) != local_index:
             self.unit_idx.set(local_index)
         if hasattr(self, "unit_combo"):
-            self._sync_unit_combo()
+            self._sync_unit_combo(unit_ids)
 
-    def _refresh_pairing_controls(self) -> None:
-        ready = self._ready_viewers()
-        members: dict[SyncGroup, list[RFMViewer]] = {}
-        for window in ready:
-            if window._pair_group is not None:
-                members.setdefault(window._pair_group, []).append(window)
-        statuses = {}
-        for group, peers in members.items():
-            warnings = []
-            if not RFMViewer._unit_lists_match(peers):
-                warnings.append("Unit lists differ · Missing units: N/A")
-            if any(peer.data.x_positions != peers[0].data.x_positions or
-                   peer.data.y_positions != peers[0].data.y_positions for peer in peers[1:]):
-                warnings.append("Cell selection uses source indices; spatial coordinates differ")
-            statuses[group] = "\n".join(warnings)
-        for window in ready:
-            group = window._pair_group
-            window.pair_windows_button.configure(text=f"Sync group {group.number}…" if group else "Sync…")
-            window.pair_windows_button.state(["!disabled"] if len(ready) >= 2 else ["disabled"])
-            status = statuses.get(group, "")
-            window.pair_status_label.configure(text=status)
+    def _workspace_documents_changed(self, event: str) -> None:
+        application = self._app_root._rfm_application
+        application.addon_runtime.event(event, self.workspace_document)
+        application.refresh_workspace_controls()
+
+    def _refresh_workspace_controls(self) -> None:
+        application = self._app_root._rfm_application
+        actions = application.addon_runtime.toolbar_actions(self.workspace_document)
+        buttons = self.addon_toolbar_buttons
+        keys = {key for key, _, _, _ in actions}
+        for key in buttons.keys() - keys:
+            buttons.pop(key).destroy()
+        statuses = []
+        for column, (key, text, enabled, status) in enumerate(actions):
+            if key not in buttons:
+                buttons[key] = ttk.Button(
+                    self.addon_toolbar, style=self.workspace_styles.toolbutton,
+                    command=lambda key=key: self._open_workspace_command(key),
+                )
+            button = buttons[key]
+            button.configure(text=text)
+            button.state(["!disabled"] if enabled else ["disabled"])
+            button.grid(row=0, column=column, sticky="w", padx=(12, 0))
             if status:
-                window.pair_status_label.grid()
-            else:
-                window.pair_status_label.grid_remove()
+                statuses.append(status)
+        self.addon_status_label.configure(text="\n".join(statuses))
+        if statuses:
+            self.addon_status_label.grid()
+        else:
+            self.addon_status_label.grid_remove()
 
-    def _choose_sync_partners(self) -> None:
-        SyncGroupPicker(self, self._ready_viewers())
+    def _open_workspace_command(self, key: str):
+        self.workspace.select(self, focus=False)
+        return self._app_root._rfm_application.open_addon(key)
 
-    def _set_sync_partners(self, partners: Sequence[RFMViewer]) -> None:
-        ready = self._ready_viewers()
-        selected = set(partners)
-        peers = [window for window in ready if window is not self and window in selected]
-        if not peers:
-            return
-        group = self._pair_group
-        if group is None:
-            group = SyncGroup(self._app_root._rfm_next_sync_group, self._capture_pairing_state())
-            self._app_root._rfm_next_sync_group += 1
-            self._pair_group = group
-            self._pair_last_local_state = group.state
-
-        # Remove unselected former partners and reconcile each group losing members.
-        released = [window for window in ready
-                    if window is not self and window._pair_group is group and window not in selected]
-        joining = [window for window in peers if window._pair_group is not group]
-        old_groups = {window._pair_group for window in joining if window._pair_group is not None}
-        for window in released:
-            window._pair_group = None
-            window._pair_last_local_state = None
-            window._restore_local_unit_selection()
-        for window in joining:
-            window._pair_group = group
-        for old_group in old_groups:
-            self._reconcile_sync_group(old_group)
-        self._reconcile_sync_group(group, joining)
-        self._refresh_pairing_controls()
-
-    def _leave_sync_group(self) -> None:
-        group = self._pair_group
-        if group is None:
-            return
-        self._pair_group = None
-        self._pair_last_local_state = None
-        self._restore_local_unit_selection()
-        self._reconcile_sync_group(group)
-        self._refresh_pairing_controls()
-
-    def _pair_ready_viewer_set_changed(self, *, adopt_viewer: RFMViewer | None = None) -> None:
-        if self._pair_group is not None:
-            self._reconcile_sync_group(self._pair_group, [adopt_viewer] if adopt_viewer is not None else [])
-        self._refresh_pairing_controls()
-
-    def _reconcile_sync_group(self, group: SyncGroup, joining: Sequence[RFMViewer] = ()) -> None:
-        ready = self._sync_group_members(group)
-        if len(ready) < 2:
-            for window in ready:
-                window._pair_group = None
-                window._pair_last_local_state = None
-                window._restore_local_unit_selection()
-            return
-        state = group.state
-        unit_ids = RFMViewer._quality_filtered_pairing_unit_ids(self, ready)
-        normalized = self._next_union_unit_id(unit_ids, state.unit_id) if unit_ids else state.unit_id
-        unit_changed = normalized != state.unit_id
-        if unit_changed:
-            group.state = state = replace(state, unit_id=normalized)
-
-        group.broadcasting = True
-        try:
-            for window in ready:
-                if window in joining:
-                    window._apply_pairing_state(state)
-                elif unit_changed:
-                    window._apply_pairing_state(state, frozenset({"unit"}))
-                if not unit_ids:
-                    window._set_selected_unit_id(state.unit_id)
-                    window.unit_idx.set(-1)
-                    window._update_all()
-                window._sync_unit_combo()
-        finally:
-            group.broadcasting = False
+    def _set_workspace_unit(self, unit_id: int, *, unavailable: bool = False) -> None:
+        if self.spatial_region is not None and unit_id not in self._unit_navigation_ids():
+            self.spatial_region = None
+        self._set_selected_unit_id(unit_id)
+        if unavailable:
+            self.unit_idx.set(-1)
+        self.selected_cell = None
+        self._update_all()
 
     def _capture_pairing_state(self) -> ViewerSyncState:
         self._normalize_control_values()
@@ -3408,7 +3331,6 @@ class RFMViewer(tk.Frame):
             self._update_all()
             if "timeline_scroll" in fields:
                 self._restore_timeline_scroll()
-            self._pair_last_local_state = self._capture_pairing_state()
         finally:
             self._pair_apply_in_progress = False
 
@@ -3433,46 +3355,12 @@ class RFMViewer(tk.Frame):
                         canvas.yview_moveto(offset)
                     finally:
                         self._restoring_timeline_scroll = False
-            baseline = self._pair_last_local_state or self._capture_pairing_state()
-            self._pair_last_local_state = replace(
-                baseline,
-                timeline_scroll_fraction=round(fraction, 9),
-            )
         finally:
             self._pair_apply_in_progress = False
 
     def _publish_pairing_state_if_changed(self) -> None:
-        if not self._viewer_ready:
-            return
-        if self._pair_apply_in_progress:
-            return
-        group = self._pair_group
-        if group is None or group.broadcasting:
-            return
-
-        ready = self._sync_group_members(group)
-        state = self._capture_pairing_state()
-        previous = self._pair_last_local_state
-        if previous is not None:
-            changed_fields = state.changed_fields(previous)
-        else:
-            changed_fields = PAIR_SYNC_ALL_FIELDS
-        self._pair_last_local_state = state
-        if not changed_fields:
-            return
-        group.state = group.state.merging(state, changed_fields)
-
-        group.broadcasting = True
-        try:
-            for window in ready:
-                if window is self:
-                    continue
-                if changed_fields == frozenset({"timeline_scroll"}):
-                    window._apply_pairing_scroll_fraction(state.timeline_scroll_fraction)
-                else:
-                    window._apply_pairing_state(state, changed_fields)
-        finally:
-            group.broadcasting = False
+        if self._viewer_ready and not self._pair_apply_in_progress:
+            self._app_root._rfm_application.addon_runtime.event("changed", self.workspace_document)
 
     def _show_settings(self) -> None:
         active = self._active_viewer()
@@ -3622,44 +3510,8 @@ class RFMViewer(tk.Frame):
         if needs_optional_autoload:
             self._schedule_optional_autoload()
 
-        group = self._pair_group
-        if broadcast and group is not None and not group.broadcasting:
-            group.broadcasting = True
-            try:
-                ready = self._sync_group_members(group)
-                for window in ready:
-                    if window is not self:
-                        window._apply_viewer_settings(
-                            settings,
-                            persist=False,
-                            broadcast=False,
-                        )
-                # Settings are global, but each file has its own RF counts.
-                # Reconcile the shared unit only after every paired window has
-                # adopted the new filter so no window observes a mixed old/new
-                # visible-unit union.
-                visible_union = self._quality_filtered_pairing_unit_ids(ready)
-                selected = self._selected_unit_id_value()
-                target = (
-                    self._next_union_unit_id(visible_union, selected)
-                    if visible_union
-                    else selected
-                )
-                for window in ready:
-                    if (
-                        window.spatial_region is not None
-                        and target not in window._unit_navigation_ids()
-                    ):
-                        window.spatial_region = None
-                    window._set_selected_unit_id(target)
-                    window.selected_cell = None
-                    window._update_all()
-            finally:
-                group.broadcasting = False
-            state = self._capture_pairing_state()
-            group.state = state
-            for window in ready:
-                window._pair_last_local_state = window._capture_pairing_state()
+        if broadcast:
+            self._app_root._rfm_application.addon_runtime.event("settings", self.workspace_document, settings)
         return True
 
     def _dispatch_macos_open_application(self) -> None:
@@ -4590,11 +4442,9 @@ class RFMViewer(tk.Frame):
         if hasattr(self, "tuning_provenance_button"):
             self.tuning_provenance_button.grid()
 
-        if self._pair_group is not None:
-            ready = self._sync_group_members(self._pair_group)
-            rf_unit_ids = set(self._quality_filtered_pairing_unit_ids(ready))
-        else:
-            rf_unit_ids = set(self._local_visible_unit_ids())
+        rf_unit_ids = self._workspace_unit_ids()
+        if rf_unit_ids is None:
+            rf_unit_ids = self._local_visible_unit_ids()
         if cluster_id not in rf_unit_ids:
             self._draw_tuning_placeholder(
                 f"Cluster {cluster_id} skipped",
@@ -5367,8 +5217,9 @@ class RFMViewer(tk.Frame):
         self._update_all()
         self._publish_pairing_state_if_changed()
 
-    def _sync_unit_combo(self) -> None:
-        unit_ids = self._unit_navigation_ids()
+    def _sync_unit_combo(self, unit_ids: list[int] | None = None) -> None:
+        if unit_ids is None:
+            unit_ids = self._unit_navigation_ids()
         self._unit_combo_unit_ids = unit_ids
         local_indices = {int(unit_id): index for index, unit_id in enumerate(self.data.unit_pool)}
         local_visible = set(self._local_visible_unit_ids())
@@ -9184,7 +9035,7 @@ class RFMViewer(tk.Frame):
                 notes.append("missing: " + ", ".join(sorted(complete.missing)))
             self.status_label.configure(text="Reloaded; " + "; ".join(notes) if notes
                                         else "Reloaded current document and companions.")
-            self._pair_ready_viewer_set_changed(adopt_viewer=self)
+            self._workspace_documents_changed("ready")
             return
         # Companion files are replaced together only after their full read.
         if complete is not None and candidate is self.data and not self._reload_companions_installed:
@@ -9273,7 +9124,6 @@ class RFMViewer(tk.Frame):
         self._timeline_cells_by_bin = {}
         self._timeline_range_anchor = None
         self._timeline_scroll_fraction = 0.0
-        self._pair_last_local_state = None
         self.probe_geometry = None
         self.tuning_curve_data = None
         self._sidebar_auto_visibility = True
@@ -9309,7 +9159,7 @@ class RFMViewer(tk.Frame):
         self._sync_json_menu()
         self._sync_unit_combo()
         self._update_all()
-        self._pair_ready_viewer_set_changed(adopt_viewer=self)
+        self._workspace_documents_changed("ready")
         self._schedule_optional_autoload()
         self._start_unit_cache()
 
@@ -9618,6 +9468,7 @@ def run_tkdnd_self_test() -> None:
 
 def run_macos_addons_view_self_test(items: dict) -> None:
     """Verify the frozen AppKit view resolves on Tk's native window and dispatches an action."""
+    import AppKit
     from rfmapping_viewer.macos_addons import NativeAddonsView
     from rfmapping_viewer.macos_updates import MacUpdatePanel
 
@@ -9652,8 +9503,16 @@ def run_macos_addons_view_self_test(items: dict) -> None:
             if (view.content.window() != view.window or view.window.toolbar() != view.toolbar
                     or set(view.rows) != set(items)):
                 raise RuntimeError("The packaged native Add-ons window is missing its toolbar or rows.")
-            item = next(iter(items.values()))
-            press(view.buttons[item.id, "get"], item.id)
+            for key in items:
+                button = view.buttons[key, "get"]
+                button.scrollRectToVisible_(button.bounds())
+                root.update_idletasks()
+                center = (AppKit.NSMidX(button.bounds()), AppKit.NSMidY(button.bounds()))
+                content = view.window.contentView()
+                hit = content.hitTest_(button.convertPoint_toView_(center, content.superview()))
+                if hit != button and (hit is None or not hit.isDescendantOf_(button)):
+                    raise RuntimeError(f"The packaged Get button for {key} cannot receive clicks.")
+                press(button, key)
         finally:
             view.detach()
         host.destroy()
@@ -9673,7 +9532,53 @@ def run_macos_addons_view_self_test(items: dict) -> None:
     _cli_print("Native software update prompt self-test passed")
 
 
-def run_addon_self_test(catalog_dir: Path) -> None:
+def run_workspace_addons_self_test(store: AddonStore, fixture: Path | None) -> None:
+    from unittest.mock import patch
+
+    items = [item for item in store.installed().values() if "workspace" in item.contributes]
+    if not items:
+        return
+    settings_path = store.root.parent / "settings.json"
+    save_viewer_settings(ViewerSettings(auto_update=False), settings_path)
+    with (patch.object(sys.modules[__name__], "viewer_settings_path", return_value=settings_path),
+          patch.object(sys.modules[__name__], "record_recent_document")):
+        first = RFMViewer(RFMappingData(fixture) if fixture else None)
+        application = first._app_root._rfm_application
+        try:
+            application.addons_changed()
+            for item in items:
+                session = application.addon_runtime._sessions[item.id][1]
+                hooks = ["event", "navigation_units", "close"]
+                if "command" in item.contributes:
+                    hooks.extend(("toolbar_action", "open_tool"))
+                for hook in hooks:
+                    if not callable(getattr(session, hook, None)):
+                        raise RuntimeError(f"Missing workspace hook {hook} in {item.name}")
+
+            if fixture is not None and "window_sync" in store.installed():
+                second = RFMViewer(RFMappingData(fixture), master=first._app_root)
+                first.workspace.select(first)
+                picker = application.open_addon("window_sync")
+                picker.update()
+                row, = picker.tree.get_children()
+                picker.tree.selection_set(row)
+                picker.update()
+                picker.apply_button.invoke()
+                first._cycle_palette()
+                first.update()
+                if second.palette_var.get() != first.palette_var.get():
+                    raise RuntimeError("The packaged Window Sync picker did not link its selected document.")
+                application.addons.remove(store.installed()["window_sync"])
+                application.addons_changed()
+                first._cycle_palette()
+                first.update()
+                if second.palette_var.get() == first.palette_var.get() or "window_sync" in first.addon_toolbar_buttons:
+                    raise RuntimeError("Removing Window Sync did not disconnect the packaged document views.")
+        finally:
+            application.quit()
+
+
+def run_addon_self_test(catalog_dir: Path, fixture: Path | None = None) -> None:
     """Load the separate release archives with the frozen viewer's import machinery."""
     from tempfile import TemporaryDirectory
     from rfmapping_viewer.addons import Addon, CONTRIBUTION_HOOKS
@@ -9690,6 +9595,9 @@ def run_addon_self_test(catalog_dir: Path) -> None:
             store.install(item, (catalog_dir / item.asset).read_bytes())
             module = store.module(item.id)
             for contribution in item.contributes:
+                if contribution == "command" and "workspace" in item.contributes:
+                    # A workspace tool shares the active session with its toolbar and event hooks.
+                    continue
                 hook = CONTRIBUTION_HOOKS[contribution]
                 if not callable(getattr(module, hook, None)):
                     raise RuntimeError(f"Missing {hook} in {item.name}")
@@ -9715,6 +9623,7 @@ def run_addon_self_test(catalog_dir: Path) -> None:
         with Image.open(image_path) as rendered:
             if rendered.convert("RGB").getextrema()[0][0] >= 128:
                 raise RuntimeError("The packaged CCG image contains no dark marks.")
+        run_workspace_addons_self_test(store, fixture)
 
 
 def run_figure_export_self_test(output_root: Path) -> None:
@@ -9894,7 +9803,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.self_test_addons is not None:
-        run_addon_self_test(args.self_test_addons)
+        run_addon_self_test(args.self_test_addons, Path(args.json_path) if args.json_path else None)
         return 0
     if args.self_test_dnd:
         try:
@@ -9960,6 +9869,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.utility == "roi" and path is None:
             _cli_print("ROI annotation needs an RF document.", error=True)
             return 2
+        if "workspace" in item.contributes:
+            # Keep the workspace available for commands that need additional open documents.
+            app = RFMViewer(RFMappingData(path)) if path is not None else RFMViewer()
+            app.after_idle(lambda: app._app_root._rfm_application.open_addon(args.utility))
+            app.mainloop()
+            return 0
         load_rf = path is not None and (args.utility == "roi" or "file_labels" in item.contributes)
         app = RFMViewer(RFMappingData(path)) if load_rf else RFMViewer()
         application = app._app_root._rfm_application

@@ -28,3 +28,30 @@ def install_test_tools(profile, *keys):
     for key in keys:
         store.install(*release_package(key))
     return store
+
+
+def install_window_sync(viewer):
+    application = viewer._app_root._rfm_application
+    if "window_sync" not in application.addons.installed():
+        application.addons.install(*release_package("window_sync"))
+        application.addons_changed()
+
+
+def select_sync_partners(viewer, partners):
+    install_window_sync(viewer)
+    picker = viewer.nametowidget(viewer.addon_toolbar_buttons["window_sync"].invoke())
+    selected = {partner.workspace_document for partner in partners}
+    rows = [row for row, document in picker.documents.items() if document in selected]
+    assert len(rows) == len(partners)
+    picker.update()
+    modifier = "Command" if picker.tk.call("tk", "windowingsystem") == "aqua" else "Control"
+    for row in rows:
+        picker.tree.see(row)
+        picker.update_idletasks()
+        x, y, width, height = picker.tree.bbox(row, "file")
+        picker.tree.event_generate(f"<{modifier}-Button-1>", x=x + width // 2, y=y + height // 2)
+    picker.update()
+    assert set(picker.tree.selection()) == set(rows)
+    assert not picker.apply_button.instate(["disabled"])
+    picker.apply_button.invoke()
+    assert not picker.winfo_exists()

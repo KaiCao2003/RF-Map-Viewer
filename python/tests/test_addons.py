@@ -160,11 +160,13 @@ def test_published_index_discovers_extensions_and_preserves_legacy_packages(tmp_
         release_tag, items = addons.catalog()
     assert release_tag == tag
     assert items["file_labels"].contributes == ("command", "file_labels")
+    assert items["window_sync"].contributes == ("command", "workspace")
+    assert items["window_sync"].compatible
     assert items["file_labels"].compatible
     assert all(items[key].sha256 == item.sha256 for key, item in legacy_items.items())
 
 
-@pytest.mark.parametrize("override", [{"api_version": 3}, {"contributes": ["future_hook"]}])
+@pytest.mark.parametrize("override", [{"api_version": addons.ADDON_API_VERSION + 1}, {"contributes": ["future_hook"]}])
 def test_future_addon_is_visible_but_cannot_be_installed(tmp_path, override):
     base, content = release_package("ccg")
     item = addons.Addon.parse(vars(base) | override)
@@ -209,6 +211,42 @@ def file_labels(host, doc):
     store.remove(item)
     runtime.refresh_providers()
     assert runtime.file_labels(document) == ()
+
+
+def test_workspace_session_handles_commands_and_is_replaced_on_update(tmp_path):
+    from rfmapping_viewer.addon_api import AddonRuntime
+
+    app = mock.Mock()
+    store = app.addons
+    store.root = tmp_path / "addons"
+    receipts = {}
+    store.installed.side_effect = receipts.copy
+    first, second = mock.Mock(), mock.Mock()
+    store.load_module.return_value.activate_workspace.side_effect = (first, second)
+    first.toolbar_action.return_value = ("Link…", True, "")
+    first.navigation_units.return_value = (3, 7)
+    runtime = AddonRuntime(app, mock.Mock(), mock.Mock())
+    doc = mock.Mock()
+
+    assert runtime.toolbar_actions(doc) == []
+    base, _ = release_package("window_sync")
+    receipts["example"] = replace(base, id="example")
+    runtime.refresh_providers()
+    runtime.refresh_providers()
+    assert runtime.open_command("example") is first.open_tool.return_value
+    runtime.event("settings", doc, "new settings")
+    first.event.assert_called_once_with("settings", doc, "new settings")
+    assert runtime.navigation_units(doc) == (3, 7)
+    assert runtime.toolbar_actions(doc) == [("example", "Link…", True, "")]
+
+    receipts["example"] = replace(receipts["example"], version="1.0.1")
+    assert runtime.open_command("example") is second.open_tool.return_value
+    first.close.assert_called_once_with()
+    receipts.clear()
+    runtime.refresh_providers()
+    second.close.assert_called_once_with()
+    assert runtime.navigation_units(doc) is None
+    assert not runtime.toolbar_actions(doc)
 
 
 def test_tampered_installation_is_rejected_before_import(tmp_path):
