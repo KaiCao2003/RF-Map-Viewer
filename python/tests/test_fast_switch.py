@@ -105,3 +105,20 @@ def test_missing_cluster_prevents_silent_comparison_and_reload_updates_identity(
     assert not comparison.toolbar_action(on)[1]
     comparison.event("closed", off)
     assert off not in comparison.identities
+
+
+@pytest.mark.parametrize(("fields", "other_fields", "reason"), [
+    ({"probe": "Probe A"}, {"probe": "B"}, "probes"),
+    ({"shankId": 0}, {"shankNumber": 1}, "shanks"),
+])
+def test_renamed_files_respect_embedded_probe_and_shank(comparison, fields, other_fields, reason):
+    on = document("map_ON.json")
+    off = document("map_OFF.json")
+    on.metadata_value.side_effect = fields.get
+    off.metadata_value.side_effect = other_fields.get
+    group(on, off)
+    button = comparison.toolbar_action(on)
+    assert not button[1] and reason in button[2]
+    off.metadata_value.side_effect = fields.get
+    comparison.event("ready", off)
+    assert comparison.toolbar_action(on)[1]

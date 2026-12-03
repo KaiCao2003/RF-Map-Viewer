@@ -64,7 +64,21 @@ def _identity(doc):
     if len(signals) != 1:
         return None
     condition = signals.pop()
-    return (_recording_key(parts, stem), condition) if condition in _OPPOSITE else None
+    if condition not in _OPPOSITE:
+        return None
+
+    def identifier(field, fallback, prefix):
+        value = doc.metadata_value(field)
+        if value is None:
+            value = doc.metadata_value(fallback)
+        if value is None:
+            return None
+        text = str(value).casefold()
+        return text.removeprefix(prefix).strip(" _-") if text.startswith(prefix) else text
+
+    return (_recording_key(parts, stem), condition,
+            identifier("probe", "probeNumber", "probe"),
+            identifier("shankId", "shankNumber", "shank"))
 
 
 class FastSwitch:
@@ -81,7 +95,7 @@ class FastSwitch:
         identity = self._identity(owner)
         if identity is None:
             return None, None, ""
-        key, condition = identity
+        key, condition, probe, shank = identity
         opposite = _OPPOSITE[condition]
         target = None
         for doc in owner.group_documents():
@@ -95,6 +109,11 @@ class FastSwitch:
             target = doc
         if target is None:
             return opposite, None, ""
+        _, _, other_probe, other_shank = self._identity(target)
+        if probe is not None and other_probe is not None and probe != other_probe:
+            return opposite, None, "The ON and OFF files identify different probes."
+        if shank is not None and other_shank is not None and shank != other_shank:
+            return opposite, None, "The ON and OFF files identify different shanks."
         unit = owner.selected_unit_id
         if unit is None or not owner.can_select_unit(unit):
             return opposite, None, "Select a visible cluster in the current map."
