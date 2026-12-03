@@ -69,7 +69,7 @@ class SettingsWindow(tk.Toplevel):
                 height += 80
         self.geometry(f"720x{height}")
         self.minsize(720, 430)
-        self.transient(owner)
+        self.transient(owner.winfo_toplevel())
         self.protocol("WM_DELETE_WINDOW", self._close)
         self._create_variables(owner._app_root._rfm_settings)
         self._build()
@@ -384,7 +384,7 @@ class SettingsWindow(tk.Toplevel):
 
     def _preview_result_paths(self, *_args) -> None:
         active = self.owner._active_viewer()
-        source = getattr(active.data, "path", None)
+        source = getattr(active, "document_path", None)
         example = source is None
         source = Path("regular/regular_261019_1.rfmap") if example else Path(source)
         try:
@@ -851,12 +851,11 @@ class SettingsWindow(tk.Toplevel):
             raise SettingsValidationError(
                 "RF Map", "Zero-bin threshold must be a positive integer."
             )
-        active = self.owner._active_viewer()
-        maximum_zero_bins = active.data.spatial_bin_count
-        if zero_bin_threshold > maximum_zero_bins:
+        data = getattr(self.owner._active_viewer(), "data", None)
+        if data is not None and zero_bin_threshold > data.spatial_bin_count:
             raise SettingsValidationError(
                 "RF Map",
-                f"Zero-bin threshold is too large; max is {maximum_zero_bins}.",
+                f"Zero-bin threshold is too large; max is {data.spatial_bin_count}.",
             )
 
         value_mode = self.rf_value_mode_var.get()
@@ -1022,7 +1021,7 @@ class SettingsWindow(tk.Toplevel):
             self._show_validation_error(SettingsValidationError(selected, str(exc)))
             return
         active = self.owner._active_viewer()
-        if not getattr(active, "_viewer_ready", False):
+        if not active._viewer_ready and active._startup_chooser_frame is None:
             self.error_var.set("The viewer is still opening. Try again when it is ready.")
             return
         if not active._apply_viewer_settings(settings, persist=True, broadcast=True):

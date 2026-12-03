@@ -17,11 +17,12 @@ def _native_view_class(window):
 
 
 class AddonsWindow(tk.Toplevel):
-    def __init__(self, parent, store, on_change=None):
+    def __init__(self, parent, store, on_change=None, *, open_addon_ids=()):
         super().__init__(parent)
         self.title("Add-ons")
         self.store = store
         self.on_change = on_change
+        self.open_addon_ids = open_addon_ids
         self.catalog = {}
         self.tag = ""
         self.busy = self.installing = False
@@ -159,6 +160,18 @@ class AddonsWindow(tk.Toplevel):
         item = self.catalog[key]
         if not item.compatible:
             return
+        # The original File Labels package stored edits in the user's profile.
+        if key == "file_labels" and item.api_version >= 2:
+            action = "Update" if key in self.installed else "Install"
+            if not messagebox.askokcancel(
+                "File Labels", f"{action} File Labels?",
+                detail="Saving labels changes the RF file itself. Older viewers may ignore the labels "
+                       "or be unable to open the edited file.\n\nBack up the file before saving. "
+                       "Uninstalling File Labels leaves saved edits in place. Without a backup, "
+                       "you’ll need to rerun the original analysis to generate a fresh RF file.",
+                icon="warning", default="cancel", parent=self,
+            ):
+                return
         self.installing = True
         url = f"{addons.DOWNLOAD}/{self.tag}/{item.asset}"
 
@@ -177,7 +190,10 @@ class AddonsWindow(tk.Toplevel):
         except OSError as exc:
             self.status.set(str(exc))
         else:
-            self.status.set(f"{item.name} removed.")
             if self.on_change:
                 self.on_change()
+            status = f"{item.name} removed."
+            if key in self.open_addon_ids:
+                status += " Its open windows still work until you close them."
+            self.status.set(status)
         self._populate()

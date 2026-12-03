@@ -35,8 +35,9 @@ def test_windows_control_and_alt_do_not_trigger_plain_shortcuts(modifier, lock_f
 
 
 @pytest.mark.parametrize("platform,primary", [("win32", "Control"), ("darwin", "Command")])
-def test_filter_shortcut_uses_platform_modifier_and_active_document(platform, primary):
-    active_viewer = mock.Mock()
+@pytest.mark.parametrize("ready", [True, False])
+def test_filter_shortcut_uses_platform_modifier_and_active_document(platform, primary, ready):
+    active_viewer = mock.Mock(_viewer_ready=ready)
     owner = SimpleNamespace(_active_viewer=lambda: active_viewer)
     window = mock.Mock()
     with mock.patch.object(gui.sys, "platform", platform):
@@ -45,7 +46,7 @@ def test_filter_shortcut_uses_platform_modifier_and_active_document(platform, pr
     bindings = dict(call.args for call in window.bind.call_args_list)
     for keysym in ("period", "greater"):
         assert bindings[f"<{primary}-Shift-{keysym}>"](None) == "break"
-    assert active_viewer._toggle_zero_bin_filter.call_count == 2
+    assert active_viewer._toggle_zero_bin_filter.call_count == (2 if ready else 0)
 
 
 def test_windows_shortcut_help_uses_ctrl_labels():

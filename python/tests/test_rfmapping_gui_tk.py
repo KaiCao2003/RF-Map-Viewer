@@ -248,8 +248,9 @@ class TkViewerTests(unittest.TestCase):
             menu = chooser._menu
             apple = menu.nametowidget(menu.entrycget(0, "menu"))
             self.assertEqual(apple.winfo_name(), "apple")
-            self.assertEqual(apple.entrycget(0, "label"), "Utilities")
-            utilities = apple.nametowidget(apple.entrycget(0, "menu"))
+            self.assertEqual(apple.entrycget(0, "label"), "About RF Map Viewer")
+            self.assertEqual(apple.entrycget(0, "command"), "::tk::mac::standardAboutPanel")
+            utilities = apple.nametowidget(apple.entrycget("Utilities", "menu"))
             utilities.invoke("Cross-correlogram…")
             constructor.assert_called_once_with(
                 self.app._app_root, session_dir=None, probe_name="A", unit_ids=(),
@@ -428,6 +429,21 @@ class TkViewerTests(unittest.TestCase):
             self.assertNotIn("Welcome to RF Map Viewer", labels)
             self.assertIn("Close All Windows", labels)
 
+    def test_about_is_available_from_welcome_and_open_documents(self) -> None:
+        welcome = gui.RFMViewer(master=self.app._app_root)
+        self.addCleanup(welcome.destroy)
+        for window in (welcome, self.app):
+            help_menu = window._menu.nametowidget(window._menu.entrycget("Help", "menu"))
+            with (self.subTest(window=window.document_title), mock.patch.object(window, "tk") as tk_api,
+                  mock.patch.object(gui.messagebox, "showinfo") as about):
+                tk_api.call.return_value = "win32"
+                help_menu.invoke("About RF Map Viewer")
+                self.assertIn(constants_module.APP_DISPLAY_VERSION, about.call_args.kwargs["detail"])
+                self.assertIs(about.call_args.kwargs["parent"], window.workspace)
+                tk_api.call.return_value = "aqua"
+                help_menu.invoke("About RF Map Viewer")
+                tk_api.call.assert_called_with("::tk::mac::standardAboutPanel")
+
     def test_settings_closed_by_application_does_not_leave_stale_owner(self) -> None:
         root = self.app._app_root
         first = self.app
@@ -444,6 +460,38 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(root._rfm_viewer_windows, [second])
         second._step_unit(1)
         self.assertEqual(second._selected_unit_id_value(), 8)
+
+    def test_welcome_settings_save_defaults_before_opening_a_document(self) -> None:
+        first = self.app
+        root = first._app_root
+        path = first.data.path
+        welcome = self.app = gui.RFMViewer(master=root)
+        first._close_window()
+        welcome.update()
+        if sys.platform == "darwin":
+            root.tk.call("::tk::mac::ShowPreferences")
+        else:
+            menu = welcome._menu
+            view = menu.nametowidget(menu.entrycget("View", "menu"))
+            self.assertEqual(view.entrycget("Settings…", "accelerator"), "Ctrl+,")
+            view.invoke("Settings…")
+        dialog = root._rfm_settings_window
+        self.assertIsInstance(dialog, settings_window_module.SettingsWindow)
+        self.assertIs(dialog.owner, welcome)
+        self.assertIn("Example", dialog.rf_result_path_preview_var.get())
+        dialog.rf_flip_y_var.set(True)
+        dialog._save()
+        self.assertIsNone(root._rfm_settings_window)
+        self.assertFalse(welcome._viewer_ready)
+        self.assertTrue(settings_module.load_viewer_settings(root._rfm_settings_path).rf_flip_y)
+
+        welcome._open_document_path(path)
+        deadline = time.monotonic() + 10
+        while not welcome._viewer_ready and time.monotonic() < deadline:
+            welcome.update()
+            time.sleep(0.005)
+        self.assertTrue(welcome._viewer_ready)
+        self.assertTrue(welcome.flip_y_var.get())
 
     def test_settings_long_form_scrolls_at_minimum_height(self) -> None:
         self.app._show_settings()
@@ -2416,7 +2464,7 @@ class TkViewerTests(unittest.TestCase):
             if self.app._help_menu.type(index) == "command"
         ]
         self.assertEqual(self.app._help_menu.winfo_name(), "help")
-        self.assertEqual(help_labels, ["Keyboard Shortcuts", "Support Documentation"])
+        self.assertEqual(help_labels, ["Keyboard Shortcuts", "Support Documentation", "About RF Map Viewer"])
 
         sidebar_text = [
             str(child.cget("text"))

@@ -176,7 +176,7 @@ class ViewerApplication:
         self.addons = AddonStore(root._rfm_settings_path.parent / "addons")
         self.addon_runtime = AddonRuntime(self, self.active_addon_document, self.refresh_file_labels)
         self.addons_window = None
-        self._watched_utilities = set()
+        self._watched_utilities = {}
         self.utility_source = None
         self.updates = DesktopUpdates(root, lambda: self.quit(relaunch_update=True), self.quit_if_no_windows)
         for keysym in ("o", "O"):
@@ -254,6 +254,8 @@ class ViewerApplication:
         if sys.platform == "darwin":
             parent = tk.Menu(menu, name="apple", tearoff=False)
             menu.add_cascade(label="RF Map Viewer", menu=parent)
+            parent.add_command(label="About RF Map Viewer", command="::tk::mac::standardAboutPanel")
+            parent.add_separator()
         utilities = tk.Menu(parent, tearoff=False)
         def populate():
             utilities.delete(0, "end")
@@ -279,7 +281,8 @@ class ViewerApplication:
 
     def manage_addons(self):
         if self.addons_window is None or not self.addons_window.winfo_exists():
-            self.addons_window = AddonsWindow(self.root, self.addons, on_change=self.addons_changed)
+            self.addons_window = AddonsWindow(self.root, self.addons, on_change=self.addons_changed,
+                                              open_addon_ids=self._watched_utilities.values())
             self.watch_utility(self.addons_window)
         self.addons_window.lift()
 
@@ -380,7 +383,7 @@ class ViewerApplication:
         try:
             window = self.addon_runtime.open_command(key, workspace_action=workspace_action)
             if isinstance(window, tk.Toplevel):
-                self.watch_utility(window)
+                self.watch_utility(window, addon_id=key)
             return window
         except Exception as exc:
             messagebox.showerror("Open add-on", str(exc), parent=self.current_viewer() or self.root)
@@ -476,11 +479,11 @@ class ViewerApplication:
         window.focus_set()
         return window
 
-    def watch_utility(self, window):
+    def watch_utility(self, window, addon_id=None):
         # Invoke the same close protocol as the title bar so unsaved edits and exports get a veto.
         if window in self._watched_utilities:
             return
-        self._watched_utilities.add(window)
+        self._watched_utilities[window] = addon_id
         def close():
             protocol = window.protocol("WM_DELETE_WINDOW")
             if protocol:
@@ -492,7 +495,7 @@ class ViewerApplication:
         def destroyed(event):
             if event.widget is not window:
                 return
-            self._watched_utilities.discard(window)
+            self._watched_utilities.pop(window, None)
             if window is self.root._rfm_crosscorrelogram_window:
                 self.root._rfm_crosscorrelogram_window = None
             if not self.root._rfm_quitting and self.root._rfm_utility_close_after is None:
@@ -1395,22 +1398,10 @@ class RFMViewer(tk.Frame):
         self._view_menu = view_menu
         if sys.platform != "darwin":
             view_menu.add_separator()
-            view_menu.add_command(
-                label="Settings…",
-                accelerator="Ctrl+,",
-                command=self._show_settings,
-            )
+            self._add_settings_command(view_menu)
         menu.add_cascade(label="View", menu=view_menu)
 
-        help_menu = tk.Menu(menu, name="help", tearoff=False)
-        help_menu.add_command(label="Keyboard Shortcuts", accelerator="?", command=self._show_shortcuts)
-        help_menu.add_separator()
-        help_menu.add_command(
-            label="Support Documentation",
-            command=self._open_support_documentation,
-        )
-        menu.add_cascade(label="Help", menu=help_menu)
-        self._help_menu = help_menu
+        self._add_help_menu(menu, document_open=True)
         self._menu = menu
         if self.workspace.active is self:
             self.workspace.configure(menu=menu)
@@ -1418,10 +1409,29 @@ class RFMViewer(tk.Frame):
     def _add_utilities_menu(self, menu: tk.Menu) -> None:
         self._app_root._rfm_application.add_utilities_menu(menu)
 
+    def _add_settings_command(self, menu: tk.Menu) -> None:
+        menu.add_command(label="Settings…", accelerator="Ctrl+,", command=self._show_settings)
+
+    def _add_help_menu(self, menu: tk.Menu, *, document_open: bool) -> None:
+        help_menu = tk.Menu(menu, name="help", tearoff=False)
+        if document_open:
+            help_menu.add_command(label="Keyboard Shortcuts", accelerator="?", command=self._show_shortcuts)
+            help_menu.add_separator()
+        help_menu.add_command(label="Support Documentation", command=self._open_support_documentation)
+        help_menu.add_separator()
+        help_menu.add_command(label="About RF Map Viewer", command=self._show_about)
+        menu.add_cascade(label="Help", menu=help_menu)
+        self._help_menu = help_menu
+
     def _build_startup_menu(self) -> None:
         menu = tk.Menu(self, tearoff=False)
         self._add_utilities_menu(menu)
         self._add_startup_file_menu(menu, self._close_window)
+        if sys.platform != "darwin":
+            view_menu = tk.Menu(menu, tearoff=False)
+            self._add_settings_command(view_menu)
+            menu.add_cascade(label="View", menu=view_menu)
+        self._add_help_menu(menu, document_open=False)
         self._menu = menu
         if self.workspace.active is self:
             self.workspace.configure(menu=menu)
@@ -2633,7 +2643,9 @@ class RFMViewer(tk.Frame):
 
     def _bind_unit_filter_shortcut(self, target: tk.Misc | None = None) -> None:
         def toggle(_event: object) -> str:
-            self._active_viewer()._toggle_zero_bin_filter()
+            active = self._active_viewer()
+            if active._viewer_ready:
+                active._toggle_zero_bin_filter()
             return "break"
 
         # Aqua may report the period, its shifted keysym, or kana_fullstop
@@ -2767,6 +2779,15 @@ class RFMViewer(tk.Frame):
             f"{primary}+W   Close current document\n"
             f"{close_all}   Close all windows",
             parent=self,
+        )
+
+    def _show_about(self) -> None:
+        if self.tk.call("tk", "windowingsystem") == "aqua":
+            self.tk.call("::tk::mac::standardAboutPanel")
+            return
+        messagebox.showinfo(
+            "About RF Map Viewer", "RF Map Viewer",
+            detail=f"Version {APP_DISPLAY_VERSION} · {APP_EDITION} edition", parent=self.workspace,
         )
 
     def _open_support_documentation(self) -> None:
@@ -3443,7 +3464,7 @@ class RFMViewer(tk.Frame):
 
     def _show_settings(self) -> None:
         active = self._active_viewer()
-        if not getattr(active, "_viewer_ready", False):
+        if not active._viewer_ready and active._startup_chooser_frame is None:
             active._show_settings_when_ready = True
             return
         existing = self._app_root._rfm_settings_window
@@ -3451,7 +3472,8 @@ class RFMViewer(tk.Frame):
             try:
                 if existing.winfo_exists():
                     existing.owner = active
-                    existing.transient(active)
+                    existing.transient(active.workspace)
+                    existing._preview_result_paths()
                     existing.deiconify()
                     existing.lift()
                     existing.focus_force()
@@ -3477,15 +3499,11 @@ class RFMViewer(tk.Frame):
             except OSError as exc:
                 messagebox.showerror("Could not save settings", str(exc), parent=self)
                 return False
+            opening_mode_changed = self._app_root._rfm_settings.open_files_in_tabs != settings.open_files_in_tabs
             self._app_root._rfm_settings = settings
-            if previous.open_files_in_tabs != settings.open_files_in_tabs:
+            if opening_mode_changed:
                 for workspace in {doc.workspace for doc in self._app_root._rfm_viewer_windows}:
                     workspace.refresh()
-        self.settings = settings
-        self.results_pane.set_layout_pattern(settings.rf_result_layout_pattern)
-        if not settings.show_probe_unit_info:
-            self.probe_canvas.delete("hover")
-        if persist:
             for window in self._ready_viewers():
                 if window is not self:
                     window.settings = replace(
@@ -3496,6 +3514,13 @@ class RFMViewer(tk.Frame):
                     )
                     window.results_pane.set_layout_pattern(settings.rf_result_layout_pattern)
                     window._sync_tab_visibility()
+
+        self.settings = settings
+        if not self._viewer_ready:
+            return True
+        self.results_pane.set_layout_pattern(settings.rf_result_layout_pattern)
+        if not settings.show_probe_unit_info:
+            self.probe_canvas.delete("hover")
 
         old_show_probe = bool(self.show_probe_layout_var.get())
         old_show_tuning = bool(self.show_tuning_curve_var.get())

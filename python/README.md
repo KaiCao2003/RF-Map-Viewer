@@ -80,8 +80,10 @@ signature. Ordinary JSON RF maps remain supported.
 | Selected-cell details | Read the selected spatial cell's coordinates, response values, peak interval, and delay. |
 | Status bar | See loading, cache progress, and the result of an export. |
 
-Use the app's **Settings…** command (**⌘,** on macOS; **View → Settings…**
-where that menu is shown) to save defaults for future viewer windows.
+From Welcome or an open RF map, choose **View → Settings…** on Windows
+(**Ctrl+,**) or **RF Map Viewer → Settings…** on macOS (**⌘,**) to save
+defaults for future viewer windows. **Help → About RF Map Viewer** shows
+the app version on either screen.
 Settings are grouped under **General**, **RF Map**, **Waveform**,
 **Tuning Curve**, and **Paths**.
 
@@ -375,14 +377,18 @@ page-based output directories with a manifest. SVG embeds a lossless PNG.
 
 Open **Utilities → Add-ons…** from Welcome or an open document. The catalog
 loads from GitHub. On macOS, choose **Get** or **Update** beside a utility.
-Use its **More options → Remove…** menu to uninstall it. Installed tools also
-work offline.
+Use its **More options → Remove…** menu to uninstall it. On Windows, select
+the utility and choose **Uninstall**. Open RF maps pick up the change immediately.
+If a tool window stays open, you can finish your work and close it. Installed
+tools also work offline.
 
 **File Labels** displays labels below the RF plot. Open **Utilities → File
 Labels…** to add or remove custom labels, one per line. Every open view of
-the same file reloads when you save. The editor stores custom labels in the
-RF file, so copies and renamed files carry them. Both JSON and indexed RF
-files can be opened by viewers without this add-on. Older profile labels
+the same file reloads when you save. Back up the RF file before saving labels.
+The editor writes labels directly into the file, so copies and renamed files
+carry them. Uninstalling File Labels leaves those edits in place. Without a
+backup, rerun the original analysis to generate a fresh RF file. Both JSON and
+indexed RF files can be opened by viewers without this add-on. Older profile labels
 are available to save into the original file. The add-on also shows known probe and shank
 identifiers from the RF metadata, file path, or loaded probe and waveform
 companions. With channel geometry, the shank list covers the probe's
