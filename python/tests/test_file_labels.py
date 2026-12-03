@@ -69,6 +69,26 @@ def test_legacy_profile_labels_migrate_and_travel_with_file(tmp_path):
     assert module.custom_labels(host, snapshot(path)) == ()
 
 
+def test_save_labels_with_open_lazy_indexed_readers(tmp_path):
+    from rfmapping_viewer.rf_model import RFMappingData
+    from test_indexed_rfmap import write_pair
+
+    module = install_test_tools(tmp_path, "file_labels").module("file_labels")
+    _, path, _ = write_pair(tmp_path)
+    first, peer = RFMappingData(path), RFMappingData(path)
+    try:
+        assert first.unit_archive.cache_count == peer.unit_archive.cache_count == 1
+        module.write_labels(document_snapshot(first, None), ("reviewed",))
+        assert snapshot(path).file_labels == ("reviewed",)
+        for viewer in (first, peer):
+            with pytest.raises(ValueError, match="changed"):
+                viewer.unit_archive.by_index(1)
+            assert viewer.unit_archive.cache_count == 1
+    finally:
+        peer.close()
+        first.close()
+
+
 @pytest.mark.parametrize("indexed", [False, True])
 @pytest.mark.parametrize("extension", [".json", ".rfmap"])
 def test_save_preserves_scientific_data_and_unknown_fields(tmp_path, indexed, extension):
@@ -159,6 +179,40 @@ def test_failed_replace_preserves_file(tmp_path, monkeypatch):
         module.write_labels(current, ("new",))
     assert path.read_bytes() == original
     assert not list(tmp_path.glob(".rf-labels-*"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows source handles deny replacement")
+def test_windows_concurrent_save_keeps_source_available_for_replace(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import sys
+    from threading import Event
+
+    module = install_test_tools(tmp_path, "file_labels").module("file_labels")
+    path = tmp_path / "recording.json"
+    path.write_text(json.dumps(base_payload()))
+    document = snapshot(path)
+    storage = sys.modules[module.write_labels.__module__]
+    copy_json = storage._write_json
+    copying, resume = Event(), Event()
+
+    def pause_first(source, output, document, labels):
+        if labels == ("first",):
+            copying.set()
+            assert resume.wait(timeout=10)
+        return copy_json(source, output, document, labels)
+
+    monkeypatch.setattr(storage, "_write_json", pause_first)
+    with ThreadPoolExecutor(1) as worker:
+        first = worker.submit(module.write_labels, document, ("first",))
+        try:
+            assert copying.wait(timeout=10)
+            with pytest.raises(ValueError, match="Another save is in progress"):
+                module.write_labels(document, ("second",))
+        finally:
+            resume.set()
+        first.result()
+    assert snapshot(path).file_labels == ("first",)
+    assert not path.with_name(".recording.json.labels.lock").exists()
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX ctime detects in-place edits with restored mtime")

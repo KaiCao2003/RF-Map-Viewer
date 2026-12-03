@@ -92,25 +92,20 @@ def _write_archive(source, output, document, labels):
 
 
 @contextmanager
-def _commit_lock(path, source):
-    if os.name == "posix":
-        import fcntl
-
-        fcntl.flock(source, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(source, fcntl.LOCK_UN)
-    else:
-        # Opening the lock exclusively also works on filesystems without flock.
-        lock = path.with_name("." + path.name + ".labels.lock")
-        marker = lock.open("xb")
-        try:
-            source.close()
-            yield
-        finally:
-            marker.close()
-            lock.unlink()
+def _windows_write_lock(path):
+    if os.name != "nt":
+        yield
+        return
+    # A second open source handle would prevent Windows from replacing the RF file.
+    lock = path.with_name("." + path.name + ".labels.lock")
+    try:
+        marker = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_TEMPORARY, 0o600)
+    except FileExistsError:
+        raise ValueError("Another save is in progress. Reload before saving because the labels may have changed.") from None
+    try:
+        yield
+    finally:
+        os.close(marker)
 
 
 def write_labels(document, labels):
@@ -124,7 +119,8 @@ def write_labels(document, labels):
     if not path.stat().st_mode & 0o222:
         raise PermissionError(f"This RF file is read-only: {path.name}")
     # Require write access to the input even when its directory permits atomic replacement.
-    with path.open("r+b") as source:
+    # On Windows, mmap can move the file pointer behind a buffered stream's read-ahead.
+    with _windows_write_lock(path), path.open("r+b", buffering=0) as source:
         if not identity.matches_open_file(os.fstat(source.fileno())):
             raise ValueError(changed)
         archived = source.read(4) == b"PK\x03\x04"
@@ -141,9 +137,14 @@ def write_labels(document, labels):
                 os.fsync(output.fileno())
             shutil.copystat(path, temporary)
             os.utime(temporary)
-            with _commit_lock(path, source):
-                if not identity.matches(path.stat()):
-                    raise ValueError(changed)
-                os.replace(temporary, path)
+            if os.name == "nt":
+                source.close()
+            else:
+                import fcntl
+
+                fcntl.flock(source, fcntl.LOCK_EX)
+            if not identity.matches(path.stat()):
+                raise ValueError(changed)
+            os.replace(temporary, path)
         finally:
             temporary.unlink(missing_ok=True)

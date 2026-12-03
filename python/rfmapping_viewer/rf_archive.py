@@ -8,16 +8,66 @@ Cached arrays remain immutable and keep the complete source time axis.
 from __future__ import annotations
 
 import json
+import os
 import threading
 from collections import deque
 from collections.abc import Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
 import numpy as np
+from numpy.lib.npyio import NpzFile
 
 from .export_inputs import FrozenFileIdentity
 from .rf_dataset import RFMap, _lookup_integer, _parse_rf_header
+
+
+class _WindowsArchiveStream:
+    """Retain the ZIP cursor while releasing the Windows file handle between reads."""
+
+    def __init__(self, identity: FrozenFileIdentity):
+        self._identity = identity
+        self._position = 0
+        self._source = None
+
+    @contextmanager
+    def reading(self):
+        with self._identity.path.open("rb") as source:
+            if not self._identity.matches_open_file(os.fstat(source.fileno())):
+                raise ValueError(f"RF archive changed after opening: {self._identity.path}")
+            source.seek(self._position)
+            self._source = source
+            try:
+                yield self
+            finally:
+                self._source = None
+                self._position = source.tell()
+
+    def tell(self):
+        return self._source.tell()
+
+    def seek(self, offset, whence=os.SEEK_SET):
+        return self._source.seek(offset, whence)
+
+    def read(self, size=-1):
+        return self._source.read(size)
+
+    def seekable(self):
+        return True
+
+
+class _WindowsIndexedArchive(NpzFile):
+    def __init__(self, identity: FrozenFileIdentity):
+        # A persistent NPZ file handle prevents atomic RF replacement on Windows.
+        # Keep the ZIP index in memory so each unit read opens just its own member.
+        self._stream = _WindowsArchiveStream(identity)
+        with self._stream.reading() as source:
+            super().__init__(source, allow_pickle=False)
+
+    def __getitem__(self, key):
+        with self._stream.reading():
+            return super().__getitem__(key)
 
 
 def _compact_array(counts: np.ndarray, shape: tuple[int, ...]) -> np.ndarray:
@@ -47,7 +97,8 @@ class IndexedRFMapList(Sequence[RFMap]):
     def __init__(self, path: str | Path, *, preferred_unit_id: int | None = None):
         self.source_path = Path(path)
         self._identity = FrozenFileIdentity.capture(self.source_path)
-        self._archive = np.load(self.source_path, allow_pickle=False)
+        self._archive = (_WindowsIndexedArchive(self._identity) if os.name == "nt"
+                         else np.load(self.source_path, allow_pickle=False))
         self._read_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._cancelled = threading.Event()
