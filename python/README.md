@@ -416,14 +416,12 @@ an output folder (normally the session's `data` directory) and one or both outpu
 
 ### Autocorrelogram (ACG)
 
-Choose **Utilities → Autocorrelogram (ACG)…**. From Welcome, use
-**Choose session…** to open a recording folder, then select a probe and unit.
-When opened from an RF map, the plot follows the selected cluster in that document.
-With the ACG window focused, press **←** for the previous unit or **→** for the
-next. In an RF-linked window, the same key also selects that unit in the RF map.
-The plot uses the session’s ADC spike times and Kilosort cluster assignments for
-the same probe. If you opened a copy of the map outside the recording folder, use **Choose session…**
-to locate the original recording. If prompted, select its probe.
+Open **Utilities → Autocorrelogram (ACG)…**. From Welcome, select two folders in order.
+
+1. Select the **Open Ephys session** containing `Record Node …`. In a lab archive laid out as `YYMMDD_N/YYMMDD/Record Node …`, choose the inner `YYMMDD` folder.
+2. Select the **Kilosort output** for that recording and probe. Choose the folder containing `spike_times.npy` and `spike_clusters.npy`. It can be stored separately from the Open Ephys session.
+
+The unit picker lists cluster IDs from the selected Kilosort output. Press **←** for the previous unit or **→** for the next. When opened from an RF map, ACG uses the map’s recording and sorting folders when it can identify the pair. The plot follows the RF map’s selection, and the arrow keys also change the unit in the map.
 
 The default view uses 1 ms bins over ±50 ms. Each bar shows the number of
 other spikes at that lag divided by the number of reference spikes and the bin
