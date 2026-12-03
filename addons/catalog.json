@@ -1,5 +1,5 @@
 {
-  "acg": {"name":"Autocorrelogram (ACG)","description":"View spike timing for a sorted unit in a recording or the active RF map.","version":"1.0.1","symbol":"chart.bar.fill","tint":"teal","api_version":4,"contributes":["command","workspace"]},
+  "acg": {"name":"Autocorrelogram (ACG)","description":"View spike timing for a sorted unit in a recording or the active RF map.","version":"1.0.2","symbol":"chart.bar.fill","tint":"teal","api_version":4,"contributes":["command","workspace"]},
   "ccg": {"name":"Cross-correlogram","description":"Compare spike timing for two or three sorted units.","version":"1.0.2","symbol":"chart.bar.fill","tint":"blue","api_version":1,"contributes":["command"],"legacy_compatible":true},
   "roi": {"name":"Annotate ROI","description":"Label probe units by region and save the selected units by probe.","version":"1.0.1","symbol":"scope","tint":"purple","api_version":1,"contributes":["command"],"legacy_compatible":true},
   "companions": {"name":"Generate probe and waveforms","description":"Create probe geometry and waveform companions from sorting outputs.","version":"1.0.1","symbol":"waveform","tint":"teal","api_version":1,"contributes":["command"],"legacy_compatible":true},

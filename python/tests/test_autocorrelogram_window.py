@@ -21,6 +21,12 @@ class Document:
     def can_select_unit(self, unit):
         return unit in self.visible
 
+    def select_visible_unit(self, unit):
+        if not self.can_select_unit(unit):
+            return False
+        self.selected_unit_id = unit
+        return True
+
 
 @pytest.fixture
 def workspace(monkeypatch):
@@ -253,3 +259,66 @@ def test_closing_standalone_during_discovery_allows_a_fresh_window(workspace, mo
     assert replacement.session is None
     assert replacement._canvas is None
     assert replacement.save_button.instate(["disabled"])
+
+
+@pytest.mark.parametrize("standalone", [True, False], ids=["standalone", "rf_document"])
+def test_plain_arrows_follow_unit_order_and_redraw_the_focused_window(workspace, monkeypatch, tmp_path, standalone):
+    import numpy as np
+
+    session, doc, _ = workspace
+    root = session.host.root
+    recording = tmp_path / "260922_2"
+    data = recording / "data" / "probeB"
+    sorting = recording / "kilosort" / "ProbeB" / "kilosort_2"
+    data.mkdir(parents=True)
+    sorting.mkdir(parents=True)
+    np.save(data / "adc_spike_time.npy", [.001, .002, .003, .004, .005, .006])
+    np.save(sorting / "spike_clusters.npy", [11, 7, 9, 7, 9, 11])
+    if standalone:
+        session.host.active_workspace_document = lambda: None
+        monkeypatch.setattr(acg.filedialog, "askdirectory", lambda **kwargs: str(recording))
+        order = [7, 9, 11]
+    else:
+        doc.path = data / "unit.rfmap"
+        doc.visible_unit_ids = (7, 13, 11, 9)
+        order = [7, 11, 9]  # Unit 13 cannot be selected in this RF document.
+    window = session.open_tool()
+    if standalone:
+        window.choose_button.invoke()
+
+    def expect_plot(unit):
+        wait_for(root, lambda: window._canvas is not None and
+                 window._canvas.figure.axes[0].get_title().endswith(f"Unit {unit}"))
+        assert (int(window.unit.get()) if standalone else doc.selected_unit_id) == unit
+        assert not window.save_button.instate(["disabled"])
+
+    def focus(widget):
+        wait_for(root, widget.winfo_viewable)
+        widget.focus_force()
+        wait_for(root, lambda: root.focus_get() is widget)
+
+    def press(key):
+        target = root.focus_get()
+        assert target.winfo_toplevel() is window
+        target.event_generate(f"<{key}>", when="tail")
+        root.update()
+
+    expect_plot(order[0])
+    focus(window._canvas.get_tk_widget())
+    press("Right")
+    expect_plot(order[1])
+    # The new plot replaces the focused Tk canvas. The next arrow must still reach this window.
+    press("Left")
+    expect_plot(order[0])
+    focus(window.unit_combo if standalone else window.save_button)
+    press("Left")
+    expect_plot(order[-1])
+    press("Right")
+    expect_plot(order[0])
+    modified = ["Shift-Right", "Control-Right", "Alt-Left"]
+    if root.tk.call("tk", "windowingsystem") == "aqua":
+        modified.append("Command-Right")
+    for key in modified:
+        press(key)
+        assert (int(window.unit.get()) if standalone else doc.selected_unit_id) == order[0]
+    assert window.probe.get() == "B"
