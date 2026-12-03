@@ -1,3 +1,10 @@
+## Python 1.12.1
+
+Full edition for macOS Apple Silicon, build **112001**.
+
+- Click **Sync all windows** to link all open RF documents. New windows and tabs join until you click **Stop syncing all** or close all but one document.
+- Installing **Window Sync 1.1.0** switches synchronization to the existing named, colored tab groups. Removing it preserves the groups and brings back **Sync all windows**, initially off.
+
 ## Python 1.12.0
 
 Full edition for macOS Apple Silicon, build **112000**.

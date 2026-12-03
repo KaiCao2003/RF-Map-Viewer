@@ -1591,6 +1591,10 @@ class RFMViewer(tk.Frame):
         self.next_unit_button.grid(row=0, column=first + 2, padx=(4, 0))
         self.addon_toolbar = ttk.Frame(toolbar, style=styles.toolbar)
         self.addon_toolbar.grid(row=0, column=first + 3, sticky="w")
+        self.basic_sync_button = ttk.Button(
+            self.addon_toolbar, text="Sync all windows", style=styles.toolbutton,
+            command=self._toggle_basic_sync,
+        )
         self.addon_toolbar_buttons = {}
 
         # Kept as a data-bearing widget for the update path; the unit picker
@@ -3007,14 +3011,23 @@ class RFMViewer(tk.Frame):
         application.refresh_workspace_controls()
 
     def _refresh_workspace_controls(self) -> None:
-        application = self._app_root._rfm_application
-        actions = application.addon_runtime.toolbar_actions(self.workspace_document)
+        runtime = self._app_root._rfm_application.addon_runtime
+        actions = runtime.toolbar_actions(self.workspace_document)
         buttons = self.addon_toolbar_buttons
         keys = {key for key, _, _, _ in actions}
         for key in buttons.keys() - keys:
             buttons.pop(key).destroy()
         statuses = []
-        for column, (key, text, enabled, status) in enumerate(actions):
+        if runtime.basic_sync_available:
+            text, enabled, status = runtime.basic_sync.toolbar_action(self.workspace_document)
+            self.basic_sync_button.configure(text=text)
+            self.basic_sync_button.state(["!disabled"] if enabled else ["disabled"])
+            self.basic_sync_button.grid(row=0, column=0, sticky="w", padx=(12, 0))
+            if status:
+                statuses.append(status)
+        else:
+            self.basic_sync_button.grid_remove()
+        for column, (key, text, enabled, status) in enumerate(actions, start=1):
             if key not in buttons:
                 buttons[key] = ttk.Button(
                     self.addon_toolbar, style=self.workspace_styles.toolbutton,
@@ -3031,6 +3044,12 @@ class RFMViewer(tk.Frame):
             self.addon_status_label.grid()
         else:
             self.addon_status_label.grid_remove()
+
+    def _toggle_basic_sync(self) -> None:
+        application = self._app_root._rfm_application
+        if application.addon_runtime.basic_sync_available:
+            application.addon_runtime.basic_sync.toggle(self.workspace_document)
+            application.refresh_workspace_controls()
 
     def _open_workspace_command(self, key: str):
         self.workspace.select(self, focus=False)
@@ -9624,24 +9643,47 @@ def run_workspace_addons_self_test(store: AddonStore, fixture: Path | None) -> N
                         raise RuntimeError(f"Missing workspace hook {hook} in {item.name}")
 
             if fixture is not None and "window_sync" in store.installed():
+                sync = store.installed()["window_sync"]
+                package = (store.root / sync.id / sync.asset).read_bytes()
+                store.remove(sync)
+                application.addons_changed()
                 second = RFMViewer(RFMappingData(fixture), master=first._app_root)
+                first._cycle_palette()
+                if first.palette_var.get() == second.palette_var.get():
+                    raise RuntimeError("Basic sync should start off.")
+                first.basic_sync_button.invoke()
+                third = RFMViewer(RFMappingData(fixture), master=first._app_root)
+                first.update()
+                if not first.palette_var.get() == second.palette_var.get() == third.palette_var.get():
+                    raise RuntimeError("Basic sync did not include an RF window opened after activation.")
+
+                store.install(sync, package)
+                application.addons_changed()
                 first.workspace.select(first)
                 picker = application.open_addon("window_sync")
                 picker.update()
-                row, = picker.tree.get_children()
+                row = next(row for row, doc in picker.documents.items() if doc is second.workspace_document)
                 picker.tree.selection_set(row)
                 picker.update()
                 picker.apply_button.invoke()
+                before = third.palette_var.get()
                 first._cycle_palette()
                 first.update()
-                if second.palette_var.get() != first.palette_var.get():
-                    raise RuntimeError("The packaged Window Sync picker did not link its selected document.")
-                application.addons.remove(store.installed()["window_sync"])
+                if second.palette_var.get() != first.palette_var.get() or third.palette_var.get() != before:
+                    raise RuntimeError("Grouped sync did not isolate the selected RF windows.")
+
+                store.remove(sync)
                 application.addons_changed()
+                before = second.palette_var.get()
                 first._cycle_palette()
                 first.update()
-                if second.palette_var.get() == first.palette_var.get() or "window_sync" in first.addon_toolbar_buttons:
-                    raise RuntimeError("Removing Window Sync did not disconnect the packaged document views.")
+                if second.palette_var.get() != before or not first.basic_sync_button.winfo_ismapped():
+                    raise RuntimeError("Removing Window Sync did not restore the inactive basic sync button.")
+                first.basic_sync_button.invoke()
+                if not first.palette_var.get() == second.palette_var.get() == third.palette_var.get():
+                    raise RuntimeError("Basic sync did not reconnect all three RF windows after uninstall.")
+                first.basic_sync_button.invoke()
+                _cli_print("Basic and grouped window sync self-test passed")
 
             if fixture is not None and "fast_switch" in store.installed():
                 from shutil import copyfile

@@ -1690,6 +1690,60 @@ class TkViewerTests(unittest.TestCase):
         self.app._step_unit(1)
         self.assertEqual([doc._selected_unit_id for doc in peers], [8, 7, 8])
 
+    def test_basic_all_window_sync_joins_new_tabs_and_resets_with_one_document(self):
+        first = self.app
+        self.assertTrue(first.basic_sync_button.instate(["disabled"]))
+        second = first._open_json_window(first.data.path)
+        self.addCleanup(second.destroy)
+        self.assertFalse(first.basic_sync_button.instate(["disabled"]))
+        first.next_unit_button.invoke()
+        self.assertEqual([first._selected_unit_id, second._selected_unit_id], [8, 7])
+        first.basic_sync_button.invoke()
+        self.assertEqual(second._selected_unit_id, 8)
+        tab = second._open_json_window(first.data.path, in_tab=True)
+        self.addCleanup(tab.destroy)
+        self.assertIs(tab.workspace, second.workspace)
+        self.assertIsNot(tab.workspace, first.workspace)
+        self.assertEqual(tab._selected_unit_id, 8)
+        tab.previous_unit_button.invoke()
+        self.assertEqual([doc._selected_unit_id for doc in (first, second, tab)], [7, 7, 7])
+        second._cycle_palette()
+        self.assertEqual([doc.palette_var.get() for doc in (first, tab)], [second.palette_var.get()] * 2)
+        tab.basic_sync_button.invoke()
+        first.next_unit_button.invoke()
+        self.assertEqual([doc._selected_unit_id for doc in (first, second, tab)], [8, 7, 7])
+
+        first.basic_sync_button.invoke()
+        tab.destroy()
+        second.destroy()
+        self.assertTrue(first.basic_sync_button.instate(["disabled"]))
+        replacement = first._open_json_window(first.data.path)
+        self.addCleanup(replacement.destroy)
+        self.assertEqual([first._selected_unit_id, replacement._selected_unit_id], [8, 7])
+
+    def test_installing_window_sync_replaces_basic_and_removal_restores_its_toggle(self):
+        first = self.app
+        app = first._app_root._rfm_application
+        second, third = [first._open_json_window(first.data.path) for _ in range(2)]
+        self.addCleanup(second.destroy)
+        self.addCleanup(third.destroy)
+        group = app.set_document_group(first.workspace_document, [second.workspace_document])
+        first.basic_sync_button.invoke()
+        first.next_unit_button.invoke()
+        self.assertEqual([doc._selected_unit_id for doc in (first, second, third)], [8, 8, 8])
+        install_window_sync(first)
+        self.assertFalse(first.basic_sync_button.winfo_manager())
+        first.previous_unit_button.invoke()
+        self.assertEqual([doc._selected_unit_id for doc in (first, second, third)], [7, 7, 8])
+        app.addons.remove(app.addons.installed()["window_sync"])
+        app.addons_changed()
+        self.assertTrue(first.basic_sync_button.winfo_manager())
+        self.assertIs(group, second.workspace_document.tab_group)
+        first.next_unit_button.invoke()
+        self.assertEqual([doc._selected_unit_id for doc in (first, second, third)], [8, 7, 8])
+        second.basic_sync_button.invoke()
+        self.assertEqual([doc._selected_unit_id for doc in (first, second, third)], [7, 7, 7])
+
     def test_window_sync_install_two_groups_uninstall_and_reinstall(self):
         docs = [self.app] + [self.app._open_json_window(self.app.data.path) for _ in range(4)]
         for peer in docs[1:]:
