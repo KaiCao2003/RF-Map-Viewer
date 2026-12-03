@@ -174,9 +174,7 @@ class AutocorrelogramWindow(tk.Toplevel):
         self._request = request
         self.save_button.state(["disabled"])
         self.retry_button.grid_remove()
-        if self._canvas is not None:
-            self._canvas.get_tk_widget().destroy()
-            self._canvas = None
+        self._retire_canvas()
         self.notice.configure(text=notice)
         self.notice.grid()
         if request is not None and self._poll_after is None:
@@ -237,15 +235,28 @@ class AutocorrelogramWindow(tk.Toplevel):
             for label in figure.findobj(Text):
                 label.set_path_effects([Normal()])
         canvas = FigureCanvasTkAgg(figure, master=self.plot)
+        self._canvas = canvas
         try:
             canvas.draw()
+            canvas.get_tk_widget().grid(row=0, column=0, sticky="nsew")
         except Exception:
-            canvas.get_tk_widget().destroy()
+            self._retire_canvas()
             raise
-        canvas.get_tk_widget().grid(row=0, column=0, sticky="nsew")
-        self._canvas = canvas
         self.notice.grid_remove()
         self.save_button.state(["!disabled"])
+
+    def _retire_canvas(self):
+        canvas = self._canvas
+        if canvas is None:
+            return
+        self._canvas = None
+        widget = canvas.get_tk_widget()
+        if canvas._idle_draw_id is not None:
+            widget.after_cancel(canvas._idle_draw_id)
+            canvas._idle_draw_id = None
+        widget.destroy()
+        # Break the Figure–canvas cycle so Tk's PhotoImage is released on this thread.
+        canvas.figure.set_canvas(None)
 
     def _save(self):
         self.refresh()
@@ -269,4 +280,5 @@ class AutocorrelogramWindow(tk.Toplevel):
         if self._poll_after is not None:
             self.after_cancel(self._poll_after)
             self._poll_after = None
+        self._retire_canvas()
         super().destroy()

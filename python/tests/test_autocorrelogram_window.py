@@ -1,5 +1,6 @@
 import threading
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -191,9 +192,12 @@ def test_welcome_utilities_opens_standalone_acg_and_plots_selected_cluster(tmp_p
         assert tuple(window.probe_combo.cget("values")) == ("A", "B")
 
         wait_for(welcome, window.probe_combo.winfo_viewable)
+        first_image = weakref.ref(window._canvas._tkphoto)
         window.probe_combo.current(1)
         window.probe_combo.event_generate("<<ComboboxSelected>>", when="tail")
         wait_for(welcome, lambda: window.unit.get() == "9" and not window.save_button.instate(["disabled"]))
+        # Tk images must be released on the UI thread before another loader can collect them.
+        assert first_image() is None
         assert tuple(map(int, window.unit_combo.cget("values"))) == (9, 41)
         wait_for(welcome, window.unit_combo.winfo_viewable)
         window.unit_combo.current(1)
@@ -208,6 +212,9 @@ def test_welcome_utilities_opens_standalone_acg_and_plots_selected_cluster(tmp_p
         np.testing.assert_allclose(rates, expected)
         assert welcome.nametowidget(utilities.invoke(command)) is window
         assert (window.probe.get(), window.unit.get()) == ("B", "41")
+        last_image = weakref.ref(window._canvas._tkphoto)
+        window.destroy()
+        assert last_image() is None
         gui.messagebox.showinfo.assert_not_called()
         gui.messagebox.showerror.assert_not_called()
     finally:
