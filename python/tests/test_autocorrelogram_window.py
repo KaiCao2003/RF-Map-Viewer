@@ -130,8 +130,9 @@ def test_choose_source_for_detached_map_and_close_during_load(workspace, monkeyp
     assert window.session == choose
     assert "probe" in window.notice.cget("text")
     assert not compute.called
-    window.probe.set("A")
-    window.probe_combo.event_generate("<<ComboboxSelected>>")
+    wait_for(root, window.probe_combo.winfo_viewable)
+    window.probe_combo.current(0)
+    window.probe_combo.event_generate("<<ComboboxSelected>>", when="tail")
     wait_for(root, lambda: "Missing spike file" in window.notice.cget("text"))
     compute.assert_called_once_with(choose, "A", 7, .001, .05)
     assert window.save_button.instate(["disabled"])
