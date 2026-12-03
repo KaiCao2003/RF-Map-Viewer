@@ -1,5 +1,6 @@
 import threading
 import time
+import weakref
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -146,3 +147,109 @@ def test_choose_source_for_detached_map_and_close_during_load(workspace, monkeyp
         root.update()
     finally:
         release.set()
+
+
+def test_welcome_utilities_opens_standalone_acg_and_plots_selected_cluster(tmp_path, monkeypatch):
+    import numpy as np
+    import rfmapping_gui as gui
+    from addon_test_support import install_test_tools
+
+    recording = tmp_path / "260922_2"
+    for probe, times, clusters in (
+        ("A", [0, .006], [5, 5]),
+        ("B", [0, .002, .006, .012], [41, 9, 41, 41]),
+    ):
+        data = recording / "data" / f"probe{probe}"
+        sorting = recording / "kilosort" / f"Probe{probe}" / "kilosort_2"
+        data.mkdir(parents=True)
+        sorting.mkdir(parents=True)
+        np.save(data / "adc_spike_time.npy", times)
+        np.save(sorting / "spike_clusters.npy", clusters)
+
+    tk_test_root()
+    install_test_tools(tmp_path, "acg")
+    monkeypatch.setattr(gui, "viewer_settings_path", lambda: tmp_path / "settings.json")
+    monkeypatch.setattr(gui, "list_recent_documents", lambda: [])
+    monkeypatch.setattr(gui.messagebox, "showinfo", Mock())
+    monkeypatch.setattr(gui.messagebox, "showerror", Mock())
+    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(recording))
+    welcome = gui.RFMViewer()
+    application = welcome._app_root._rfm_application
+    try:
+        assert welcome._startup_chooser_frame is not None
+        assert application.active_workspace_document() is None
+        menu = welcome._menu
+        if gui.sys.platform == "darwin":
+            menu = menu.nametowidget(menu.entrycget("RF Map Viewer", "menu"))
+        utilities = menu.nametowidget(menu.entrycget("Utilities", "menu"))
+        command = "Autocorrelogram (ACG)…"
+        window = welcome.nametowidget(utilities.invoke(command))
+        wait_for(welcome, window.choose_button.winfo_viewable)
+        assert window.save_button.instate(["disabled"])
+        window.choose_button.invoke()
+        wait_for(welcome, lambda: not window.save_button.instate(["disabled"]))
+        assert (window.probe.get(), window.unit.get()) == ("A", "5")
+        assert tuple(window.probe_combo.cget("values")) == ("A", "B")
+
+        wait_for(welcome, window.probe_combo.winfo_viewable)
+        first_image = weakref.ref(window._canvas._tkphoto)
+        window.probe_combo.current(1)
+        window.probe_combo.event_generate("<<ComboboxSelected>>", when="tail")
+        wait_for(welcome, lambda: window.unit.get() == "9" and not window.save_button.instate(["disabled"]))
+        # Tk images must be released on the UI thread before another loader can collect them.
+        assert first_image() is None
+        assert tuple(map(int, window.unit_combo.cget("values"))) == (9, 41)
+        wait_for(welcome, window.unit_combo.winfo_viewable)
+        window.unit_combo.current(1)
+        window.unit_combo.event_generate("<<ComboboxSelected>>", when="tail")
+        wait_for(welcome, lambda: window._canvas is not None and "Unit 41" in window._canvas.figure.axes[0].get_title())
+        axis = window._canvas.figure.axes[0]
+        assert "ProbeB" in axis.get_title()
+        rates = axis.patches[0].get_data().values
+        expected = np.zeros(101)
+        expected[[44, 56]] = 2 / .003
+        expected[[38, 62]] = 1 / .003
+        np.testing.assert_allclose(rates, expected)
+        assert welcome.nametowidget(utilities.invoke(command)) is window
+        assert (window.probe.get(), window.unit.get()) == ("B", "41")
+        last_image = weakref.ref(window._canvas._tkphoto)
+        window.destroy()
+        assert last_image() is None
+        gui.messagebox.showinfo.assert_not_called()
+        gui.messagebox.showerror.assert_not_called()
+    finally:
+        application.quit()
+
+
+def test_closing_standalone_during_discovery_allows_a_fresh_window(workspace, monkeypatch, tmp_path):
+    session, _, _ = workspace
+    root = session.host.root
+    session.host.active_workspace_document = lambda: None
+    recording = tmp_path / "260922_2"
+    monkeypatch.setattr(acg.filedialog, "askdirectory", lambda **kwargs: str(recording))
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+    def discover(path):
+        assert path == recording
+        assert threading.current_thread() is not threading.main_thread()
+        started.set()
+        assert release.wait(8)
+        finished.set()
+        return ["A"]
+
+    monkeypatch.setattr(acg, "available_probes", discover)
+    window = session.open_tool()
+    try:
+        window.choose_button.invoke()
+        wait_for(root, started.is_set)
+        window.destroy()
+        replacement = session.open_tool()
+        assert replacement is not window
+        wait_for(root, replacement.winfo_viewable)
+    finally:
+        release.set()
+    wait_for(root, finished.is_set)
+    root.update()
+    assert replacement.session is None
+    assert replacement._canvas is None
+    assert replacement.save_button.instate(["disabled"])

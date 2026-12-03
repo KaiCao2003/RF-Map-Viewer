@@ -6,7 +6,9 @@ import pytest
 from matplotlib.colors import to_rgba
 from PIL import Image
 
-from addons.acg.analysis import compute_autocorrelogram, make_autocorrelogram_figure
+from addons.acg.analysis import (
+    available_probes, available_unit_ids, compute_autocorrelogram, make_autocorrelogram_figure,
+)
 
 
 def _session(tmp_path, times, clusters, probe="B"):
@@ -18,6 +20,26 @@ def _session(tmp_path, times, clusters, probe="B"):
     np.save(data / "adc_spike_time.npy", np.array(times)[:, None])
     np.save(kilosort / "spike_clusters.npy", np.array(clusters)[:, None])
     return session
+
+
+def test_unit_picker_reads_sorted_ids_only_from_the_selected_probes_assignments(tmp_path):
+    clusters = np.zeros(1_000_003, dtype=np.int16)
+    clusters[0], clusters[-2], clusters[-1] = 31, 4, 31
+    session = _session(tmp_path, [], clusters)
+    (session / "data/probeB/adc_spike_time.npy").unlink()
+    _session(tmp_path, [0.1], [99], probe="A")
+    assert available_unit_ids(session, "B") == [0, 4, 31]
+    assert available_unit_ids(session, "A") == [99]
+
+
+def test_probe_picker_requires_both_recording_files(tmp_path):
+    session = _session(tmp_path, [0.1], [17])
+    assert available_probes(session) == ["B"]
+    _session(tmp_path, [0.1], [99], probe="A")
+    assert available_probes(session) == ["A", "B"]
+    (session / "data/probeB/adc_spike_time.npy").unlink()
+    (session / "kilosort/ProbeA/kilosort_2/spike_clusters.npy").unlink()
+    assert available_probes(session) == []
 
 
 def test_rates_use_only_distinct_pairs_from_the_requested_unit(tmp_path):
