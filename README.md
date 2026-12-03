@@ -23,6 +23,7 @@ desktop viewers can check GitHub for application updates. Open **Utilities →
 Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
 and generating probe and waveform companions. Use **Sync all windows** to link
 all open RF documents. The Python viewer also offers
+**Autocorrelogram (ACG)** to inspect spike timing for the selected unit,
 **Fast Switch** to switch between matching ON and OFF RF tabs,
 **Window Sync** to synchronize documents by named tab group, and **File Labels** to
 label RF files and display probe and shank IDs. Web 1.10.4

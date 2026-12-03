@@ -161,6 +161,8 @@ def test_published_index_discovers_extensions_and_preserves_legacy_packages(tmp_
     with mock.patch.object(addons, "fetch", side_effect=replies.__getitem__):
         release_tag, items = addons.catalog()
     assert release_tag == tag
+    assert items["acg"].api_version == 4
+    assert items["acg"].contributes == ("command", "workspace")
     assert items["file_labels"].contributes == ("command", "file_labels")
     assert items["window_sync"].contributes == ("command", "workspace")
     assert items["window_sync"].compatible
