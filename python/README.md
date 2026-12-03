@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.12.0`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.12.1`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -289,18 +289,24 @@ cluster ID. Switching requires one matching counterpart with that cluster
 visible. The add-on recognizes the RF export's stimulus condition, including
 the `rfmapping_off` folder and ON/OFF filenames.
 
-### Sync grouped documents
+### Sync all documents or a tab group
 
-Install **Window Sync** in **Utilities → Add-ons…** to keep unit navigation,
-spatial cell, time selection, RF windows and display controls together in a
-named tab group. To select members, open **Sync…** and Command-click on macOS
+With at least two open RF documents, click **Sync all windows** to share unit
+navigation, spatial cell, time selection, RF windows and display controls
+across all open windows and tabs. New RF documents join while sync is on.
+Click **Stop syncing all** to resume independent navigation. Basic sync starts
+off and turns off when fewer than two RF documents remain.
+
+Install **Window Sync** in **Utilities → Add-ons…** to sync each named tab
+group independently. To select members, open **Sync…** and Command-click on macOS
 or Ctrl-click the documents to include. The active document supplies the
 initial view. Tab groups created from the tab strip and from the sync picker
 share the same membership, including across windows.
 
 A missing or filtered cluster appears as unavailable in that document. Removing
-Window Sync stops synchronization. The named and colored tab groups remain
-available for navigation and Fast Switch.
+Window Sync stops group synchronization and restores the **Sync all windows**
+button in its off state. The named and colored tab groups remain available for
+navigation and Fast Switch.
 
 ### Export data and figures
 
@@ -802,7 +808,7 @@ Opening the app without a path shows the native file chooser. Release packages
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.12.0` / `112000`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.12.1` / `112001`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh

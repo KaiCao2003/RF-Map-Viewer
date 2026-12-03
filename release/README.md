@@ -19,7 +19,7 @@ index (`addons-v3.json`), the API 2/3 index (`addons-v2.json`), and the
 original utility index (`addons.json`). The add-on workflow copies compatible
 archives from the published API 3 release and checks their SHA-256 digests.
 For example, 1.11.23 can install Window Sync 1.0.0 from the same release that
-offers Window Sync 1.1.0 to 1.12.0.
+offers Window Sync 1.1.0 to 1.12.x.
 [Python add-on API and publishing](../contracts/python-addons.md).
 Figure Studio adds compact slides and poster output, and
 exports the current probe region and unit selection.
@@ -45,7 +45,7 @@ component tag and artifact name:
 
 | Component | Release | Tag | Channel |
 | --- | --- | --- | --- |
-| Python stable (macOS Apple Silicon) | `1.12.0` | `python-v1.12.0` | stable |
+| Python stable (macOS Apple Silicon) | `1.12.1` | `python-v1.12.1` | stable |
 | Python stable (Windows x64) | `1.11.21` | `python-v1.11.21` | stable |
 | Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
 | Web | `1.10.4` | `web-v1.10.4` | stable |

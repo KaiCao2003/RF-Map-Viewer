@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from rfmapping_viewer.addons import Addon
+from rfmapping_viewer.basic_sync import BasicWindowSync
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -186,6 +187,7 @@ class AddonRuntime:
         self.store = application.addons
         self.active_document = active_document
         self.refresh_labels = refresh_labels
+        self.basic_sync = BasicWindowSync(application.workspace_documents)
         self.shortcuts: dict[str, str] = {}
         self.has_navigation_actions = False
         self._sessions: dict[str, tuple[Addon, WorkspaceSession]] = {}
@@ -212,6 +214,9 @@ class AddonRuntime:
             if item.compatible and "workspace" in item.contributes and item.id not in self._sessions:
                 try:
                     session = self.store.load_module(item).activate_workspace(self._host(item))
+                    if item.id == "window_sync":
+                        # Drop the global unit union before the add-on attaches to tab groups.
+                        self.basic_sync.close()
                     self._sessions[item.id] = (item, session)
                     if item.api_version >= 4:
                         activated.append((item, session))
@@ -235,7 +240,14 @@ class AddonRuntime:
             self.refresh_providers()
         return self._sessions.values()
 
+    @property
+    def basic_sync_available(self) -> bool:
+        if self._providers is None:
+            self.refresh_providers()
+        return "window_sync" not in self._sessions
+
     def event(self, event: str, document: WorkspaceDocument | None, value=None):
+        self.basic_sync.event(event, document, value)
         for item, session in self._workspace_hooks():
             try:
                 session.event(event, document, value)
@@ -243,6 +255,10 @@ class AddonRuntime:
                 logging.getLogger(__name__).exception("Cannot dispatch %s to %s", event, item.id)
 
     def navigation_units(self, document: WorkspaceDocument):
+        if self.basic_sync.enabled:
+            units = self.basic_sync.navigation_units(document)
+            if units is not None:
+                return units
         for item, session in self._workspace_hooks():
             try:
                 units = session.navigation_units(document)
