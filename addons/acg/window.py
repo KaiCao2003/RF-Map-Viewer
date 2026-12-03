@@ -7,7 +7,7 @@ import threading
 from pathlib import Path
 
 from rfmapping_viewer.constants import _RECORDING_SESSION_RE
-from rfmapping_viewer.keyboard import bind_action
+from rfmapping_viewer.keyboard import bind_action, command_modifier_mask
 from rfmapping_viewer.macos_style import configure_workspace_styles
 from rfmapping_viewer.tk_support import filedialog, messagebox, tk, ttk
 
@@ -42,6 +42,7 @@ class AutocorrelogramWindow(tk.Toplevel):
         self._canvas = None
         self._build()
         bind_action(self, "s", self.save_button.invoke)
+        self._bind_unit_arrows(self)
 
     def _build(self):
         styles = configure_workspace_styles(self)
@@ -67,6 +68,7 @@ class AutocorrelogramWindow(tk.Toplevel):
             combo = ttk.Combobox(controls, textvariable=variable, values=choices, width=5, state="readonly")
             combo.grid(row=0, column=column * 2 + 1, padx=(0, 12))
             combo.bind("<<ComboboxSelected>>", lambda _event: self.refresh())
+            self._bind_unit_arrows(combo)
         self.source_controls = ttk.Frame(body, style=styles.surface)
         self.source_controls.grid(row=1, column=0, sticky="w", pady=(8, 0))
         self.choose_button = ttk.Button(self.source_controls, text="Choose session…", style=styles.button,
@@ -78,12 +80,14 @@ class AutocorrelogramWindow(tk.Toplevel):
                                         width=3, state="readonly")
         self.probe_combo.grid(row=0, column=2, padx=(0, 12))
         self.probe_combo.bind("<<ComboboxSelected>>", self._probe_changed)
+        self._bind_unit_arrows(self.probe_combo)
         if self.document is None:
             self.probe_combo.configure(values=(), state="disabled")
             ttk.Label(self.source_controls, text="Unit", style=styles.label).grid(row=0, column=3, padx=(0, 4))
             self.unit_combo = ttk.Combobox(self.source_controls, textvariable=self.unit, width=7, state="disabled")
             self.unit_combo.grid(row=0, column=4)
             self.unit_combo.bind("<<ComboboxSelected>>", lambda _event: self.refresh())
+            self._bind_unit_arrows(self.unit_combo)
 
         self.plot = ttk.Frame(body, style=styles.surface)
         self.plot.grid(row=3, column=0, sticky="nsew")
@@ -95,6 +99,48 @@ class AutocorrelogramWindow(tk.Toplevel):
                                       command=lambda: self.refresh(force=True))
         self.retry_button.grid(row=1, column=0)
         self.retry_button.grid_remove()
+
+    def _bind_unit_arrows(self, widget):
+        # Bind pickers before their entry-class cursor bindings, and the window for other controls.
+        widget.bind("<Left>", self._unit_arrow)
+        widget.bind("<Right>", self._unit_arrow)
+
+    def _unit_arrow(self, event):
+        system = self.tk.call("tk", "windowingsystem")
+        if event.state & (command_modifier_mask(system) | 0x0001):
+            return None
+        if isinstance(event.widget, ttk.Combobox) and event.widget.instate(["pressed"]):
+            return None
+        delta = 1 if event.keysym == "Right" else -1
+        if self.document is None:
+            index = self.unit_combo.current()
+            count = len(self.unit_combo["values"])
+            if index >= 0 and count > 1:
+                self.unit_combo.current((index + delta) % count)
+                self.refresh()
+        else:
+            self._step_document_unit(delta)
+        return "break"
+
+    def _step_document_unit(self, delta):
+        doc = self.document
+        current = doc.selected_unit_id
+        if current is None:
+            return
+        units = doc.visible_unit_ids
+        try:
+            index = units.index(current)
+        except ValueError:
+            # A synced selection can be absent from this document.
+            index = -1 if delta > 0 else 0
+        for offset in range(1, len(units) + 1):
+            unit = units[(index + delta * offset) % len(units)]
+            if unit == current:
+                break
+            # The document may further restrict navigation to a spatial selection.
+            if doc.select_visible_unit(unit):
+                self.refresh()
+                break
 
     def set_source(self, probe, *, force=False):
         session = next((p for p in self.document.path.parents if _RECORDING_SESSION_RE.fullmatch(p.name)), None)
@@ -174,7 +220,7 @@ class AutocorrelogramWindow(tk.Toplevel):
         self._request = request
         self.save_button.state(["disabled"])
         self.retry_button.grid_remove()
-        self._retire_canvas()
+        self._retire_canvas(keep_focus=True)
         self.notice.configure(text=notice)
         self.notice.grid()
         if request is not None and self._poll_after is None:
@@ -245,12 +291,15 @@ class AutocorrelogramWindow(tk.Toplevel):
         self.notice.grid_remove()
         self.save_button.state(["!disabled"])
 
-    def _retire_canvas(self):
+    def _retire_canvas(self, *, keep_focus=False):
         canvas = self._canvas
         if canvas is None:
             return
         self._canvas = None
         widget = canvas.get_tk_widget()
+        if keep_focus and str(self.tk.call("focus")) == str(widget):
+            # While the next plot computes, repeated arrow keys still belong to this window.
+            self.focus_set()
         if canvas._idle_draw_id is not None:
             widget.after_cancel(canvas._idle_draw_id)
             canvas._idle_draw_id = None
