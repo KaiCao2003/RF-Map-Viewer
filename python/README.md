@@ -416,8 +416,10 @@ an output folder (normally the session's `data` directory) and one or both outpu
 
 ### Autocorrelogram (ACG)
 
-With a recording’s RF map open, choose **Utilities → Autocorrelogram (ACG)…**.
-The plot follows the selected cluster in that document. It reads the session’s
+Choose **Utilities → Autocorrelogram (ACG)…**. From Welcome, use
+**Choose session…** to open a recording folder, then select a probe and unit.
+When opened from an RF map, the plot follows the selected cluster in that document.
+It reads the session’s
 ADC spike times and Kilosort cluster assignments for the same probe. If you
 opened a copy of the map outside the recording folder, use **Choose session…**
 to locate the original recording. If prompted, select its probe.

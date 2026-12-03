@@ -11,6 +11,34 @@ if TYPE_CHECKING:
     from pandas import Series
 
 
+def _spike_paths(session_dir: Path, probe_name: str) -> tuple[Path, Path]:
+    recording_number = int(session_dir.name.rsplit("_", 1)[1])
+    return (
+        session_dir / "kilosort" / f"Probe{probe_name}" / f"kilosort_{recording_number}" / "spike_clusters.npy",
+        session_dir / "data" / f"probe{probe_name}" / "adc_spike_time.npy",
+    )
+
+
+def available_probes(session_dir: Path) -> list[str]:
+    return [
+        probe for probe in ("A", "B")
+        if all(path.is_file() for path in _spike_paths(session_dir, probe))
+    ]
+
+
+def available_unit_ids(session_dir: Path, probe_name: str) -> list[int]:
+    import numpy as np
+
+    cluster_path, _ = _spike_paths(session_dir, probe_name)
+    clusters = np.load(cluster_path, mmap_mode="r").ravel()
+    # Bound the temporary arrays used by unique for long recordings.
+    chunk_size = 1_000_000
+    ids = set()
+    for start in range(0, clusters.size, chunk_size):
+        ids.update(np.unique(clusters[start:start + chunk_size]).tolist())
+    return sorted(ids)
+
+
 def compute_autocorrelogram(
     session_dir: Path,
     probe_name: str,
@@ -26,15 +54,10 @@ def compute_autocorrelogram(
     import numpy as np
     import pandas as pd
 
-    recording_number = int(session_dir.name.rsplit("_", 1)[1])
-    clusters = np.load(
-        session_dir / "kilosort" / f"Probe{probe_name}" / f"kilosort_{recording_number}"
-        / "spike_clusters.npy", mmap_mode="r",
-    ).ravel()
+    cluster_path, timestamp_path = _spike_paths(session_dir, probe_name)
+    clusters = np.load(cluster_path, mmap_mode="r").ravel()
     # ADC timestamps are seconds, aligned row-for-row with Kilosort cluster IDs.
-    timestamps = np.load(
-        session_dir / "data" / f"probe{probe_name}" / "adc_spike_time.npy", mmap_mode="r",
-    ).ravel()
+    timestamps = np.load(timestamp_path, mmap_mode="r").ravel()
     if timestamps.size != clusters.size:
         raise ValueError("Spike timestamps and cluster assignments have different lengths.")
     times = np.asarray(timestamps[clusters == unit_id], dtype=np.float64)

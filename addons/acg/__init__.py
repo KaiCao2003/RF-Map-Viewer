@@ -1,7 +1,6 @@
-"""Follow the selected unit of each RF document with an open ACG window."""
+"""Open a recording's ACG directly or follow the selected unit of an RF map."""
 
 from rfmapping_viewer.companions import probe_name_for_rf
-from rfmapping_viewer.tk_support import messagebox
 
 from .window import AutocorrelogramWindow
 
@@ -24,9 +23,6 @@ class Autocorrelograms:
 
     def open_tool(self):
         doc = self.host.active_workspace_document()
-        if doc is None:
-            messagebox.showinfo("Autocorrelogram", "Open an RF map and select a unit.", parent=self.host.root)
-            return None
         window = self.windows.get(doc)
         if window is None:
             window = AutocorrelogramWindow(self.host.root, doc)
@@ -37,17 +33,21 @@ class Autocorrelograms:
                     self.windows.pop(doc, None)
 
             window.bind("<Destroy>", forget, add="+")
-        window.set_source(self._probe(doc))
+        if doc is None:
+            window.refresh()
+        else:
+            window.set_source(self._probe(doc))
         window.deiconify()
         window.lift()
+        window.focus_set()
         return window
 
     def event(self, event, doc, value=None):
-        if not self.windows:
+        if not any(source is not None for source in self.windows):
             return
-        if event == "closed" and doc in self.windows:
+        if event == "closed" and doc is not None and doc in self.windows:
             self.windows[doc].destroy()
-        elif event == "ready" and doc in self.windows:
+        elif event == "ready" and doc is not None and doc in self.windows:
             self.windows[doc].set_source(self._probe(doc), force=True)
         if event in ("ready", "closed", "changed", "units_changed", "settings", "groups_changed"):
             # Sync can update other open views later in the same host callback.
@@ -56,8 +56,9 @@ class Autocorrelograms:
 
     def _refresh(self):
         self._refresh_after = None
-        for window in self.windows.values():
-            window.refresh()
+        for doc, window in self.windows.items():
+            if doc is not None:
+                window.refresh()
 
     def navigation_units(self, doc):
         return None
