@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.11.23`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.12.0`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -276,22 +276,31 @@ explicitly attaching a position file remains available.
 If a companion is missing or does not contain the selected unit, the RF map
 remains usable. Attach the matching file or continue without that view.
 
-### Compare viewer windows
+### Compare ON and OFF maps
 
-In **Utilities → Add-ons…**, choose **Get** beside **Window Sync**. Open
-**Sync…** in a document and select the other files to compare. Use
-**Command-click** on macOS or **Ctrl-click** to select multiple rows, then
-choose **Sync selected**. The active document supplies the initial view.
-**Sync group N…** reopens the selection and offers **Leave group**. Open
-**Sync…** from an ungrouped document to make another independent group.
-Documents opened later start ungrouped. Removing Window Sync from Add-ons
-ends the current groups immediately. File labels also appear in the sync
-picker and the document tab menu when available.
+Install **Fast Switch** from **Utilities → Add-ons…**. Open the ON and OFF
+maps for the same recording and probe, then put them in the same named tab
+group. A group can span windows and contain several ON/OFF pairs. You can
+also compare two ungrouped tabs in the same window.
 
-Within each sync group, documents share unit navigation, spatial cell, time
-selection, RF windows, and display controls. A missing or filtered cluster is
-shown as unavailable in the affected recording. Tab group colors organize the
-workspace independently of these synchronization settings.
+With either map active, press **⌘J** (or **Ctrl+J**) or choose **Switch to
+OFF** or **Switch to ON** in the toolbar. The other map opens at the same
+cluster ID. Switching requires one matching counterpart with that cluster
+visible. The add-on recognizes the RF export's stimulus condition, including
+the `rfmapping_off` folder and ON/OFF filenames.
+
+### Sync grouped documents
+
+Install **Window Sync** in **Utilities → Add-ons…** to keep unit navigation,
+spatial cell, time selection, RF windows and display controls together in a
+named tab group. To select members, open **Sync…** and Command-click on macOS
+or Ctrl-click the documents to include. The active document supplies the
+initial view. Tab groups created from the tab strip and from the sync picker
+share the same membership, including across windows.
+
+A missing or filtered cluster appears as unavailable in that document. Removing
+Window Sync stops synchronization. The named and colored tab groups remain
+available for navigation and Fast Switch.
 
 ### Export data and figures
 
@@ -793,7 +802,7 @@ Opening the app without a path shows the native file chooser. Release packages
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.11.23` / `111023`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.12.0` / `112000`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh

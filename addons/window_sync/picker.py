@@ -31,7 +31,7 @@ class SyncGroupPicker(tk.Toplevel):
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 14))
 
         columns = [("file", "Document", 210), ("folder", "Folder", 180),
-                   ("labels", "Labels", 180), ("group", "Sync group", 105)]
+                   ("labels", "Labels", 180), ("group", "Tab group", 125)]
         self.tree = ttk.Treeview(
             content, columns=[key for key, _, _ in columns], show="headings",
             style=styles.tree, selectmode="extended", height=min(10, max(3, len(documents) - 1)),
@@ -59,7 +59,7 @@ class SyncGroupPicker(tk.Toplevel):
         buttons = ttk.Frame(content, style=styles.surface)
         buttons.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(15, 0))
         self.leave_button = ttk.Button(buttons, text="Leave group", style=styles.metric_button, command=self._leave)
-        self.apply_button = ttk.Button(buttons, text="Sync selected", style=styles.action, command=self._apply)
+        self.apply_button = ttk.Button(buttons, text="Group and sync", style=styles.action, command=self._apply)
         self.apply_button.pack(side="right")
         ttk.Button(buttons, text="Cancel", style=styles.button, command=self.destroy).pack(side="right", padx=6)
         self.tree.bind("<<TreeviewSelect>>", self._selection_changed)
@@ -70,9 +70,9 @@ class SyncGroupPicker(tk.Toplevel):
         self.tree.focus_set()
 
     def refresh_documents(self, documents, *, initial=False):
-        group = self.session.group_for(self.owner)
+        group = self.owner.tab_group
         if initial:
-            selected = set(group.baselines) if group is not None else set()
+            selected = {doc for doc in documents if group is not None and doc.tab_group is group}
         else:
             selected = {self.documents[item] for item in self.tree.selection()}
         self.tree.delete(*self.tree.get_children())
@@ -86,8 +86,8 @@ class SyncGroupPicker(tk.Toplevel):
                 continue
             path = doc.path
             name = f"{path.name} ({index})" if copies[path] > 1 else path.name
-            membership = self.session.group_for(doc)
-            values = (name, str(path.parent), " · ".join(doc.labels), membership.number if membership else "—")
+            membership = doc.tab_group
+            values = (name, str(path.parent), " · ".join(doc.labels), membership.name if membership else "—")
             row = self.tree.insert("", "end", values=values)
             self.documents[row] = doc
             if doc in selected:

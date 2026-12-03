@@ -1,16 +1,15 @@
-"""Synchronize selected documents in independent, session-local groups."""
+"""Synchronize views that share a named viewer tab group."""
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 
 from .picker import SyncGroupPicker
 
 
 @dataclass(eq=False)
-class SyncGroup:
-    number: int
+class GroupState:
     state: object
     # Each document may clamp the shared state to its own time range or grid.
-    baselines: dict = field(default_factory=dict)
+    baselines: dict
     broadcasting: bool = False
 
 
@@ -27,12 +26,13 @@ def _next_visible_unit(units, selected):
 class WindowSync:
     def __init__(self, host):
         self.host = host
-        self.membership = {}
-        self.next_number = 1
+        self.states = {}
+        self._group_source = None
         self.picker = None
 
     def group_for(self, doc):
-        return self.membership.get(doc)
+        state = self.states.get(doc.tab_group)
+        return state if state is not None and doc in state.baselines else None
 
     def open_tool(self):
         if self.picker is not None:
@@ -52,71 +52,65 @@ class WindowSync:
     def toolbar_action(self, doc):
         group = self.group_for(doc)
         enabled = len(self.host.workspace_documents()) >= 2
+        title = f"Sync · {doc.tab_group.name}…" if doc.tab_group is not None else "Sync…"
         if group is None:
-            return "Sync…", enabled, ""
+            return title, enabled, ""
         first, *others = group.baselines
         warnings = []
         if any(peer.unit_ids != first.unit_ids for peer in others):
             warnings.append("Unit lists differ · Missing units: N/A")
         if any(peer.grid_axes != first.grid_axes for peer in others):
             warnings.append("Cell selection uses source indices; spatial coordinates differ")
-        return f"Sync group {group.number}…", enabled, "\n".join(warnings)
+        return title, enabled, "\n".join(warnings)
 
     def navigation_units(self, doc):
         group = self.group_for(doc)
         return _visible_units(group) if group is not None else None
 
     def set_partners(self, owner, selected):
-        ready = self.host.workspace_documents()
-        if owner not in ready:
-            return
-        peers = [doc for doc in ready if doc is not owner and doc in selected]
-        if not peers:
-            return
-        group = self.group_for(owner)
-        if group is None:
-            state = owner.capture()
-            group = SyncGroup(self.next_number, state, {owner: state})
-            self.next_number += 1
-            self.membership[owner] = group
+        self._group_source = owner
+        try:
+            self.host.set_document_group(owner, selected)
+        finally:
+            self._group_source = None
 
-        for doc in list(group.baselines):
-            if doc is not owner and doc not in peers:
-                del group.baselines[doc]
-                del self.membership[doc]
-                doc.restore_selection()
+    def leave(self, doc):
+        self.host.leave_document_group(doc)
 
-        joining = [doc for doc in peers if doc not in group.baselines]
-        losing_members = set()
-        for doc in joining:
-            old = self.group_for(doc)
-            if old is not None:
-                del old.baselines[doc]
-                losing_members.add(old)
-            group.baselines[doc] = None
-            self.membership[doc] = group
-        for old in losing_members:
-            self._reconcile(old)
-        self._reconcile(group, joining)
-        self.host.refresh_workspace_controls()
+    def _update_groups(self, documents, reloaded=None):
+        # Only the host owns membership. Cache view baselines while at least two members are open.
+        rosters = {}
+        for doc in documents:
+            if doc.tab_group is not None:
+                rosters.setdefault(doc.tab_group, []).append(doc)
 
-    def leave(self, doc, *, closed=False):
-        group = self.group_for(doc)
-        if group is not None:
-            del group.baselines[doc]
-            del self.membership[doc]
-            if not closed:
-                doc.restore_selection()
-            self._reconcile(group)
-        if not closed:
-            self.host.refresh_workspace_controls()
+        previous = {doc for state in self.states.values() for doc in state.baselines}
+        active = {}
+        changes = []
+        for key, members in rosters.items():
+            if len(members) < 2:
+                continue
+            state = self.states.get(key)
+            if state is None:
+                source = self._group_source or self.host.active_workspace_document()
+                if source not in members:
+                    source = members[0]
+                baseline = source.capture()
+                state = GroupState(baseline, {source: baseline})
+            joining = [doc for doc in members if doc not in state.baselines or doc is reloaded]
+            if joining or len(members) != len(state.baselines):
+                state.baselines = {doc: state.baselines.get(doc) for doc in members}
+                changes.append((state, joining))
+            active[key] = state
+
+        self.states = active
+        paired = {doc for state in active.values() for doc in state.baselines}
+        for doc in previous.difference(paired).intersection(documents):
+            doc.restore_selection()
+        for state, joining in changes:
+            self._reconcile(state, joining)
 
     def _reconcile(self, group, joining=()):
-        if len(group.baselines) < 2:
-            for doc in group.baselines:
-                del self.membership[doc]
-                doc.restore_selection()
-            return
         units = _visible_units(group)
         unit = _next_visible_unit(units, group.state.unit_id)
         changed = unit != group.state.unit_id
@@ -175,27 +169,23 @@ class WindowSync:
             group.broadcasting = False
 
     def event(self, event, doc, value=None):
+        if event in ("groups_changed", "closed", "ready"):
+            ready = self.host.workspace_documents()
+            self._update_groups(ready, reloaded=doc if event == "ready" else None)
+            if self.picker is not None:
+                if self.picker.owner not in ready or len(ready) < 2:
+                    self.picker.destroy()
+                else:
+                    self.picker.refresh_documents(ready)
+            return
         if event == "units_changed" and doc is None:
-            for group in set(self.membership.values()):
+            for group in self.states.values():
                 if not group.broadcasting:
                     self._reconcile(group)
             self.host.refresh_workspace_controls()
             return
         group = self.group_for(doc)
-        if event == "closed":
-            self.leave(doc, closed=True)
-            if self.picker is not None:
-                ready = self.host.workspace_documents()
-                if self.picker.owner is doc or len(ready) < 2:
-                    self.picker.destroy()
-                else:
-                    self.picker.refresh_documents(ready)
-        elif event == "ready":
-            if group is not None:
-                self._reconcile(group, (doc,))
-            if self.picker is not None:
-                self.picker.refresh_documents(self.host.workspace_documents())
-        elif group is not None and not group.broadcasting:
+        if group is not None and not group.broadcasting:
             if event == "changed":
                 self._publish(group, doc)
             elif event == "units_changed":
@@ -206,9 +196,10 @@ class WindowSync:
     def close(self):
         if self.picker is not None:
             self.picker.destroy()
-        members, self.membership = self.membership, {}
-        for doc in members:
-            doc.restore_selection()
+        states, self.states = self.states, {}
+        for state in states.values():
+            for doc in state.baselines:
+                doc.restore_selection()
 
 
 def activate_workspace(host):

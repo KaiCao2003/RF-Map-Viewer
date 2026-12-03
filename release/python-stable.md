@@ -1,3 +1,11 @@
+## Python 1.12.0
+
+Full edition for macOS Apple Silicon, build **112000**.
+
+- Install **Fast Switch** from **Utilities → Add-ons…**. Press **⌘J** to compare the matching ON and OFF RF maps at the same cluster. Each named tab group can contain several pairs across windows. Ungrouped tabs can compare within their window.
+- **Window Sync 1.1.0** uses the same named, colored groups as the tab strip. Removing the add-on stops synchronization and keeps those groups.
+- Workspace add-ons can use API 4 to access the current group, activate another document and expose a keyboard shortcut.
+
 ## Python 1.11.23
 
 Full edition for macOS Apple Silicon, build **111023**.

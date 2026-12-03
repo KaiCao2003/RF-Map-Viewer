@@ -69,7 +69,7 @@ def test_latest_catalog_uses_highest_stable_addon_tag():
 
 
 @pytest.mark.parametrize("unavailable", ["tag only", "draft", "prerelease", "catalog missing",
-                                         "catalog uploading", "full index uploading", "catalog 404", "utility missing"])
+                                         "catalog uploading", "full index uploading", "v3 index uploading", "catalog 404", "utility missing"])
 def test_catalog_keeps_previous_release_until_new_tag_is_published(unavailable):
     item, _ = release_package("roi")
     newest, previous = "addons-v2.0.0", "addons-v1.0.0"
@@ -97,6 +97,8 @@ def test_catalog_keeps_previous_release_until_new_tag_is_published(unavailable):
                 release["assets"] = [{"name": "addons.json", "state": "starter"}, assets[1]]
             if unavailable == "full index uploading":
                 release["assets"] = assets + [{"name": "addons-v2.json", "state": "starter"}]
+            if unavailable == "v3 index uploading":
+                release["assets"] = assets + [{"name": "addons-v3.json", "state": "starter"}]
             if unavailable == "utility missing":
                 release["assets"] = assets[:1]
         return json.dumps(release)
@@ -154,7 +156,7 @@ def test_published_index_discovers_extensions_and_preserves_legacy_packages(tmp_
         f"{addons.API}/git/matching-refs/tags/addons-v": json.dumps([{"ref": "refs/tags/" + tag}]),
         f"{addons.API}/releases/tags/{tag}": json.dumps({
             "tag_name": tag, "draft": False, "prerelease": False, "assets": assets}),
-        f"{addons.DOWNLOAD}/{tag}/addons-v2.json": (tmp_path / "addons-v2.json").read_bytes(),
+        f"{addons.DOWNLOAD}/{tag}/addons-v3.json": (tmp_path / "addons-v3.json").read_bytes(),
     }
     with mock.patch.object(addons, "fetch", side_effect=replies.__getitem__):
         release_tag, items = addons.catalog()
@@ -164,6 +166,33 @@ def test_published_index_discovers_extensions_and_preserves_legacy_packages(tmp_
     assert items["window_sync"].compatible
     assert items["file_labels"].compatible
     assert all(items[key].sha256 == item.sha256 for key, item in legacy_items.items())
+
+
+def test_api3_catalog_preserves_the_previous_compatible_archive(tmp_path):
+    from addon_test_support import ROOT
+    from release.build_addons import build_addons
+
+    previous = tmp_path / "previous"
+    previous.mkdir()
+    data = b"previously published package"
+    entry = vars(release_package("window_sync")[0]) | {
+        "version": "1.0.0", "asset": "window_sync-1.0.0.zip", "api_version": 3,
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    (previous / "addons-v2.json").write_text(json.dumps({"schema": 2, "addons": [entry]}))
+    (previous / entry["asset"]).write_bytes(data)
+    output = tmp_path / "catalog"
+    build_addons(ROOT / "addons", output, previous)
+    v2 = {item["id"]: item for item in json.loads((output / "addons-v2.json").read_bytes())["addons"]}
+    v3 = {item["id"]: item for item in json.loads((output / "addons-v3.json").read_bytes())["addons"]}
+    assert v2["window_sync"]["sha256"] == entry["sha256"]
+    assert (output / v2["window_sync"]["asset"]).read_bytes() == data
+    assert v3["window_sync"]["api_version"] == 4
+    assert v3["window_sync"]["asset"] != v2["window_sync"]["asset"]
+    assert v3["fast_switch"] == v2["fast_switch"]
+    (previous / entry["asset"]).write_bytes(b"incomplete download")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        build_addons(ROOT / "addons", output, previous)
 
 
 @pytest.mark.parametrize("override", [{"api_version": addons.ADDON_API_VERSION + 1}, {"contributes": ["future_hook"]}])
@@ -233,13 +262,15 @@ def test_workspace_session_handles_commands_and_is_replaced_on_update(tmp_path):
     receipts["example"] = replace(base, id="example")
     runtime.refresh_providers()
     runtime.refresh_providers()
+    first.event.assert_called_once_with("groups_changed", None, None)
+    first.event.reset_mock()
     assert runtime.open_command("example") is first.open_tool.return_value
     runtime.event("settings", doc, "new settings")
     first.event.assert_called_once_with("settings", doc, "new settings")
     assert runtime.navigation_units(doc) == (3, 7)
     assert runtime.toolbar_actions(doc) == [("example", "Link…", True, "")]
 
-    receipts["example"] = replace(receipts["example"], version="1.0.1")
+    receipts["example"] = replace(receipts["example"], version="2.0.0")
     assert runtime.open_command("example") is second.open_tool.return_value
     first.close.assert_called_once_with()
     receipts.clear()
@@ -374,3 +405,32 @@ def test_native_view_uses_shared_jobs_and_detaches_before_closing(tmp_path):
         finally:
             if window.winfo_exists():
                 window.destroy()
+
+def test_shortcut_collisions_and_native_reservations_leave_commands_available(tmp_path):
+    from rfmapping_viewer.addon_api import AddonRuntime
+
+    base, _ = release_package("fast_switch")
+    app = mock.Mock()
+    app.addons.root = tmp_path / "addons"
+    receipts = {key: replace(base, id=key, shortcut=shortcut)
+                for key, shortcut in (("first", "Primary+J"), ("second", "Primary+J"), ("native", "Primary+W"))}
+    app.addons.installed.side_effect = receipts.copy
+    runtime = AddonRuntime(app, mock.Mock(), mock.Mock())
+    runtime.refresh_providers()
+    assert runtime.shortcuts == {}
+    assert runtime.open_command("first") is not None
+
+    del receipts["first"]
+    runtime.refresh_providers()
+    assert runtime.shortcuts == {"j": "second"}
+    app.addons.installed.reset_mock()
+    runtime.open_command("second", workspace_action=True)
+    app.addons.installed.assert_not_called()
+
+
+def test_earlier_window_sync_receipt_can_be_updated():
+    current, _ = release_package("window_sync")
+    previous = replace(current, version="1.0.0", api_version=3)
+    assert not previous.compatible and "Update Window Sync" in previous.version_label(previous)
+    assert current.compatible and current.update_available(previous)
+    assert replace(previous, id="another_workspace").compatible

@@ -2,7 +2,8 @@
 
 An add-on declares its API version and contributions in `addons/catalog.json`.
 API versions 1 and 2 support commands and file labels. API 3 also supports
-extensions that operate on open documents.
+extensions that operate on open documents. API 4 adds shared tab groups,
+view activation and keyboard commands.
 
 | Contribution | Function in the package's `__init__.py` | When the host calls it |
 | --- | --- | --- |
@@ -11,9 +12,9 @@ extensions that operate on open documents.
 | `workspace` | `activate_workspace(host)` | The viewer activates an installed extension. Return a session object implementing the hooks below. Requires API 3. |
 
 For example, a menu command alone uses `"api_version": 1, "contributes": ["command"]`.
-File Labels combines `command` and `file_labels` in API 2. Window Sync uses
-`"api_version": 3, "contributes": ["command", "workspace"]`. Both its menu
-and its toolbar button call the same session's `open_tool()`.
+File Labels combines `command` and `file_labels` in API 2. Fast Switch uses
+`"api_version": 4, "contributes": ["command", "workspace"], "shortcut": "Primary+J"`.
+The menu, shortcut and toolbar button call the same session's `open_tool()`.
 
 ## Host services
 
@@ -90,6 +91,38 @@ Unit selection uses cluster IDs and timeline selections use milliseconds.
 `refresh_units()` update local navigation. View changes may trigger callbacks,
 so a session that forwards changes should guard against sending them back.
 
+## Groups and view activation in API 4
+
+A named, colored tab group can contain documents in several native windows.
+The viewer owns its membership. Window Sync follows that membership while
+installed. Fast Switch reads the same group to find comparison pairs.
+
+- `document.tab_group` is a stable read-only handle with `name` and `color`,
+  or `None`. Group identity survives renaming and recoloring. Compare handles
+  by identity since distinct groups may share a name.
+- `document.group_documents()` lists ready views in that group across all
+  windows. For an ungrouped document it returns the ungrouped tabs in its own
+  window. It returns an empty tuple for a closed document.
+- `host.set_document_group(owner, partners)` groups the owner with exactly
+  the supplied ready partners. It reuses the owner’s current group or creates
+  one. An empty selection detaches the owner.
+  `host.leave_document_group(document)` removes one member.
+- All API 4 workspace sessions receive `event("groups_changed", None, None)`
+  on activation. Group edits also send this event after updating membership.
+  Read the current groups at that point. A session can keep comparison state
+  keyed by group identity and release it in `close()`.
+- `document.metadata_value(key)` reads a scalar from the loaded RF header
+  without reopening the file. Missing fields and compound values yield `None`.
+- `document.selected_unit_id` is a recorded cluster ID.
+  `can_select_unit(unit_id)` checks the local recording and active filters.
+  `select_visible_unit(unit_id)` returns whether the selection is available.
+  `activate()` brings the document’s window and tab forward, returning
+  `False` when the view has closed.
+- A workspace command can declare one optional shortcut. `Primary+J` is
+  ⌘J on macOS and Ctrl+J elsewhere. The host lists supported keys in
+  `ADDON_SHORTCUT_KEYS`. Reserved keys and competing assignments leave the
+  commands accessible from the menu.
+
 ## Publish a catalog
 
 Put the package in `addons/<id>/`. Give its manifest entry a name,
@@ -103,9 +136,10 @@ catalog when Add-ons opens and whenever the user chooses Check for Updates.
 Installing, updating, and removing providers refreshes the open documents.
 Installed packages work offline.
 
-`addons-v2.json` is the full catalog. Hosts that encounter a future API
-version or unknown contribution display its compatibility requirement.
-`addons.json` is the compatibility index for older viewers. Set the source
-manifest flag `legacy_compatible` only for command packages that also work
-with the old `open_tool(application)` host. Both indexes use the same ZIPs
-and release tag. The catalog version and the viewer version advance independently.
+`addons-v3.json` is the full catalog for viewer 1.12 and later.
+`addons-v2.json` serves API 2/3 viewers and includes the last compatible
+Window Sync archive. Viewers show a compatibility requirement for future
+API versions. The legacy `addons.json` index includes only packages marked
+`legacy_compatible` that also work with the old `open_tool(application)` host.
+All three indexes and their ZIPs are published under one add-on release tag.
+The catalog and viewer versions advance independently.

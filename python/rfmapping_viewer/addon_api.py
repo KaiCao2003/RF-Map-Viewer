@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,20 @@ class AddonDocument:
     shank_ids: tuple[int, ...] = ()
     file_labels: tuple[str, ...] | None = None
     source_identity: FrozenFileIdentity | None = None
+
+
+class WorkspaceGroup:
+    """Stable, read-only identity and presentation of a document group."""
+    def __init__(self, group):
+        self._group = group
+
+    @property
+    def name(self) -> str:
+        return self._group.name
+
+    @property
+    def color(self) -> str:
+        return self._group.color
 
 
 class WorkspaceDocument:
@@ -56,6 +71,63 @@ class WorkspaceDocument:
     def grid_axes(self):
         data = self._viewer.data
         return tuple(data.x_positions), tuple(data.y_positions)
+
+    @property
+    def _ready(self) -> bool:
+        viewer = self._viewer
+        return viewer._viewer_ready and not viewer._quitting and not viewer.workspace.closing
+
+    @property
+    def tab_group(self) -> WorkspaceGroup | None:
+        if self._ready and (group := self._viewer.workspace.membership.get(self._viewer)) is not None:
+            return group.handle
+        return None
+
+    def group_documents(self) -> tuple[WorkspaceDocument, ...]:
+        """Return ready members of this group, or the ungrouped tabs in this window."""
+        if not self._ready:
+            return ()
+        viewer = self._viewer
+        window = viewer.workspace
+        group = window.membership.get(viewer)
+        windows = (window,) if group is None else dict.fromkeys(page.workspace for page in viewer._app_root._rfm_viewer_windows)
+        return tuple(page.workspace_document for space in windows for page in space.pages
+                     if window.membership.get(page) is group and page.workspace_document._ready)
+
+    def metadata_value(self, key: str) -> str | int | float | bool | None:
+        """Read an immutable scalar from the currently loaded RF header."""
+        value = self._viewer.data.metadata.get(key) if self._ready else None
+        return value if isinstance(value, (str, int, float, bool)) else None
+
+    def activate(self) -> bool:
+        if not self._ready:
+            return False
+        window = self._viewer.workspace
+        window.deiconify()
+        window.lift()
+        window.select(self._viewer)
+        return True
+
+    @property
+    def selected_unit_id(self) -> int | None:
+        return self._viewer._selected_unit_id_value() if self._ready else None
+
+    def can_select_unit(self, unit_id: int) -> bool:
+        if not self._ready:
+            return False
+        viewer = self._viewer
+        if viewer._addon_navigation_state is not None:
+            return unit_id in viewer._addon_navigation_state[1]
+        return (unit_id in viewer._unit_combo_unit_ids and viewer._local_unit_index(unit_id) is not None
+                and viewer._local_unit_is_visible(unit_id))
+
+    def select_visible_unit(self, unit_id: int) -> bool:
+        if not self.can_select_unit(unit_id):
+            return False
+        if unit_id != self.selected_unit_id:
+            self._viewer._set_workspace_unit(unit_id)
+            self._viewer._publish_pairing_state_if_changed()
+        return True
 
     def capture(self) -> ViewerSyncState:
         return self._viewer._capture_pairing_state()
@@ -104,6 +176,8 @@ class AddonHost:
     workspace_documents: Callable[[], tuple[WorkspaceDocument, ...]]
     active_workspace_document: Callable[[], WorkspaceDocument | None]
     refresh_workspace_controls: Callable[[], None]
+    set_document_group: Callable[[WorkspaceDocument, Sequence[WorkspaceDocument]], WorkspaceGroup | None]
+    leave_document_group: Callable[[WorkspaceDocument], None]
 
 
 class AddonRuntime:
@@ -112,6 +186,8 @@ class AddonRuntime:
         self.store = application.addons
         self.active_document = active_document
         self.refresh_labels = refresh_labels
+        self.shortcuts: dict[str, str] = {}
+        self.has_navigation_actions = False
         self._sessions: dict[str, tuple[Addon, WorkspaceSession]] = {}
         self._providers: tuple[Addon, ...] | None = None
 
@@ -131,13 +207,28 @@ class AddonRuntime:
                     session.close()
                 except Exception:
                     logging.getLogger(__name__).exception("Cannot close workspace add-on %s", key)
+        activated = []
         for item in installed.values():
             if item.compatible and "workspace" in item.contributes and item.id not in self._sessions:
                 try:
                     session = self.store.load_module(item).activate_workspace(self._host(item))
                     self._sessions[item.id] = (item, session)
+                    if item.api_version >= 4:
+                        activated.append((item, session))
                 except Exception:
                     logging.getLogger(__name__).exception("Cannot activate workspace add-on %s", item.id)
+
+        commands = [item for item, _ in self._sessions.values() if "command" in item.contributes]
+        self.has_navigation_actions = any(item.api_version >= 4 for item in commands)
+        keys = Counter(item.shortcut_key for item in commands)
+        self.shortcuts = {item.shortcut_key: item.id for item in commands
+                          if item.shortcut_key is not None and keys[item.shortcut_key] == 1}
+        for item, session in activated:
+            try:
+                # Its routing hooks are registered before attaching to already-open groups.
+                session.event("groups_changed", None, None)
+            except Exception:
+                logging.getLogger(__name__).exception("Cannot initialize document groups for %s", item.id)
 
     def _workspace_hooks(self):
         if self._providers is None:
@@ -188,14 +279,18 @@ class AddonRuntime:
             self.application.open_crosscorrelogram, self.application.open_roi_annotation,
             self.application.labels_saved, self.application.workspace_documents,
             self.application.active_workspace_document, self.application.refresh_workspace_controls,
+            self.application.set_document_group, self.application.leave_document_group,
         )
 
-    def open_command(self, key: str):
+    def open_command(self, key: str, *, workspace_action: bool = False):
+        if workspace_action:
+            # Installed toolbar and keyboard commands already have a live workspace session.
+            return self._sessions[key][1].open_tool()
         item = self.store.installed().get(key)
         if item is None:
             raise ValueError("Install this add-on in Utilities → Add-ons first.")
         if not item.compatible:
-            raise ValueError(f"{item.name} requires a newer viewer.")
+            raise ValueError(item.compatibility_message)
         if "command" not in item.contributes:
             raise ValueError(f"{item.name} has no menu command.")
         if "workspace" in item.contributes:

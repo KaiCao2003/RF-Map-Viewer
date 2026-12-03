@@ -1712,11 +1712,17 @@ class TkViewerTests(unittest.TestCase):
         docs[1]._step_unit(-1)
         self.assertEqual([doc._selected_unit_id for doc in docs], [7, 7, 7, 8, 7])
 
+        groups = [doc.workspace_document.tab_group for doc in docs]
+        self.assertIs(groups[0], groups[2])
+        self.assertIs(groups[1], groups[3])
+        self.assertIsNot(groups[0], groups[1])
+        self.assertIsNone(groups[4])
         install_window_sync(docs[0])
-        self.assertEqual([doc.addon_toolbar_buttons["window_sync"].cget("text") for doc in docs],
-                         ["Sync…"] * 5)
+        self.assertEqual([doc.workspace_document.tab_group for doc in docs], groups)
         docs[0]._step_unit(1)
-        self.assertEqual([doc._selected_unit_id for doc in docs], [8, 7, 7, 8, 7])
+        self.assertEqual(docs[2]._selected_unit_id, docs[0]._selected_unit_id)
+        self.assertEqual(docs[1]._selected_unit_id, docs[3]._selected_unit_id)
+        self.assertEqual(docs[4]._selected_unit_id, 7)
 
     def test_documents_show_their_sync_group(self) -> None:
         second = self.app._open_json_window(self.app.data.path)
@@ -1725,8 +1731,8 @@ class TkViewerTests(unittest.TestCase):
         self.addCleanup(second.destroy)
 
         select_sync_partners(self.app, [second])
-        self.assertEqual(self.app.addon_toolbar_buttons["window_sync"].cget("text"), "Sync group 1…")
-        self.assertEqual(second.addon_toolbar_buttons["window_sync"].cget("text"), "Sync group 1…")
+        self.assertEqual(self.app.addon_toolbar_buttons["window_sync"].cget("text"), "Sync · Group 1…")
+        self.assertEqual(second.addon_toolbar_buttons["window_sync"].cget("text"), "Sync · Group 1…")
         self.assertEqual(second.addon_status_label.cget("text"), "")
 
     def test_paired_filter_settings_reconcile_one_shared_visible_unit(self) -> None:

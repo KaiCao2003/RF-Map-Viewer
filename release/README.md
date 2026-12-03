@@ -1,10 +1,9 @@
 # Component versioning and releases
 
 Python is the feature reference for this repository. The supported stable
-feature generation is `1.11.x`; an implementation one complete feature
-generation behind uses `1.10.x`. Patch numbers identify coordinated or
-target-specific releases within that feature generation; supported input
-contracts are stated explicitly rather than inferred from the patch number.
+feature generation is `1.12.x`. Patch numbers identify coordinated or
+target-specific releases within each generation. Each viewer documents its
+supported input contracts.
 
 The Free-Moving alpha application has been retired from the active source and
 release workflow. Its historical Git tags and published artifacts are retained.
@@ -15,8 +14,12 @@ Swift 1.11.1 (build 111001) include automatic GitHub updates and an opt-in
 utility catalog. Desktop builders require Go 1.25 or later. The independent
 `addons-v*` tags publish a catalog and a separate archive for each utility.
 Set each changed add-on's version and contributions in `addons/catalog.json`
-before publishing a new catalog tag. The release contains both the current
-Python desktop index and the compatibility index for previous viewers.
+before publishing a new catalog tag. The release contains the API 4 desktop
+index (`addons-v3.json`), the API 2/3 index (`addons-v2.json`), and the
+original utility index (`addons.json`). The add-on workflow copies compatible
+archives from the published API 3 release and checks their SHA-256 digests.
+For example, 1.11.23 can install Window Sync 1.0.0 from the same release that
+offers Window Sync 1.1.0 to 1.12.0.
 [Python add-on API and publishing](../contracts/python-addons.md).
 Figure Studio adds compact slides and poster output, and
 exports the current probe region and unit selection.
@@ -42,7 +45,7 @@ component tag and artifact name:
 
 | Component | Release | Tag | Channel |
 | --- | --- | --- | --- |
-| Python stable (macOS Apple Silicon) | `1.11.23` | `python-v1.11.23` | stable |
+| Python stable (macOS Apple Silicon) | `1.12.0` | `python-v1.12.0` | stable |
 | Python stable (Windows x64) | `1.11.21` | `python-v1.11.21` | stable |
 | Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
 | Web | `1.10.4` | `web-v1.10.4` | stable |
@@ -118,9 +121,9 @@ selection, the schema-v4 SpikeInterface waveform viewer/exporter, and matching
 rectangle/polar and palette keyboard shortcuts.
 
 Each active component records a `feature_generation_offset` from the Python
-stable reference. Swift uses offset `0` for the aligned `1.11.x` core viewer;
-Web retains offset `-1` and its `1.10.x` series. The manifest records released versions
-independently of unreleased source updates.
+stable reference. Swift uses offset `-1` for its `1.11.x` release, and Web
+uses offset `-2` for its `1.10.x` release. The manifest records released
+versions independently of unreleased source updates.
 
 `versions.json` is the canonical machine-readable manifest. Validate every
 runtime, package, and build declaration from the repository root with:

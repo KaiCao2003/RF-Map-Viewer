@@ -32,12 +32,32 @@ class WindowPairingTests(unittest.TestCase):
 
     def setUp(self):
         self.documents = []
+        self.next_group = 1
         self.host = SimpleNamespace(workspace_documents=lambda: self.documents,
+                                    active_workspace_document=lambda: None,
+                                    set_document_group=self.set_group, leave_document_group=self.leave_group,
                                     refresh_workspace_controls=mock.Mock())
         self.sync = self.extension.activate_workspace(self.host)
 
+    def set_group(self, owner, selected):
+        key = owner.tab_group
+        if key is None:
+            key = mock.Mock()
+            key.name = f"Group {self.next_group}"
+            self.next_group += 1
+        for doc in self.documents:
+            if doc is owner or doc in selected:
+                doc.tab_group = key
+            elif doc.tab_group is key:
+                doc.tab_group = None
+        self.sync.event("groups_changed", None)
+
+    def leave_group(self, doc):
+        doc.tab_group = None
+        self.sync.event("groups_changed", None)
+
     def document(self, units, state=None):
-        doc = mock.Mock(unit_ids=tuple(units), visible_unit_ids=tuple(units),
+        doc = mock.Mock(tab_group=None, unit_ids=tuple(units), visible_unit_ids=tuple(units),
                         grid_axes=((0.0,), (0.0,)))
         doc.state = state or self.state(unit_id=units[0])
         doc.capture.side_effect = lambda: doc.state
@@ -83,7 +103,7 @@ class WindowPairingTests(unittest.TestCase):
         second = self.document([20, 10])
         self.assertEqual(self.sync.toolbar_action(first), ("Sync…", True, ""))
         self.sync.set_partners(first, [second])
-        self.assertEqual(self.sync.toolbar_action(second)[0], "Sync group 1…")
+        self.assertEqual(self.sync.toolbar_action(second)[0], "Sync · Group 1…")
         self.assertIn("Unit lists differ", self.sync.toolbar_action(first)[2])
         second.grid_axes = ((20.0,), (0.0,))
         self.assertIn("Cell selection uses source indices", self.sync.toolbar_action(second)[2])
