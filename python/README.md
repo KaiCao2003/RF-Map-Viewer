@@ -385,7 +385,7 @@ tools also work offline.
 **File Labels** displays labels below the RF plot. Open **Utilities → File
 Labels…** to add or remove custom labels, one per line. Every open view of
 the same file reloads when you save. The viewer warns before downloading the
-add-on for installation or update. File Labels 1.1.1 repeats the recovery
+add-on for installation or update. File Labels repeats the recovery
 warning when you click **Save**. Back up the RF file before saving labels.
 The editor writes labels directly into the file, so copies and renamed files
 carry them. Uninstalling File Labels leaves those edits in place. Without a
