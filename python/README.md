@@ -29,6 +29,7 @@ custom label metadata.
 - [Compare viewer windows](#compare-viewer-windows)
 - [Export data and figures](#export-data-and-figures)
 - [Install utilities](#install-utilities)
+- [Autocorrelogram (ACG)](#autocorrelogram-acg)
 - [Cross-correlogram utility](#cross-correlogram-utility)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [When something is unavailable](#when-something-is-unavailable)
@@ -412,6 +413,20 @@ an output folder (normally the session's `data` directory) and one or both outpu
   spanning 0.5 ms before to 1.5 ms after each spike. It writes a schema-v4
   companion in `waveform/ProbeA` or `waveform/ProbeB`. Existing output
   directories are protected. Reload the RF document after generation.
+
+### Autocorrelogram (ACG)
+
+With a recording’s RF map open, choose **Utilities → Autocorrelogram (ACG)…**.
+The plot follows the selected cluster in that document. It reads the session’s
+ADC spike times and Kilosort cluster assignments for the same probe. If you
+opened a copy of the map outside the recording folder, use **Choose session…**
+to locate the original recording. If prompted, select its probe.
+
+The default view uses 1 ms bins over ±50 ms. Each bar shows the number of
+other spikes at that lag divided by the number of reference spikes and the bin
+width in seconds (Hz). A spike’s pairing with itself is excluded. Distinct
+spikes that fall in the zero-lag bin still count. Adjust **Bin (ms)** or
+**Window ± (ms)** to change the plot. **Save…** exports it as PNG, PDF, or SVG.
 
 ### Cross-correlogram utility
 
