@@ -860,7 +860,12 @@ class RFMViewer(tk.Frame):
         allow_macos_fullscreen_resize(self.workspace)
         if self.workspace.active is self:
             self.lift()
-            self._focus_after = self.after_idle(self._focus_active_canvas)
+            if self.tk.call("tk", "windowingsystem") == "win32":
+                # Closing the previous window can still have FocusIn queued.
+                # Request focus with the raise; Tk defers it if the canvas is unmapped.
+                self._focus_active_canvas()
+            else:
+                self._focus_after = self.after_idle(self._focus_active_canvas)
         self._schedule_optional_autoload()
         pending_documents = tuple(self._pending_open_documents)
         self._pending_open_documents.clear()
