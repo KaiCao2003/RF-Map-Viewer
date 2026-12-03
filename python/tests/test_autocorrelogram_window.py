@@ -10,6 +10,7 @@ import pytest
 from addons.acg import activate_workspace, window as acg
 from gui_test_support import tk_test_root
 from rfmapping_viewer.tk_support import TK_AVAILABLE, tk
+from test_autocorrelogram import write_oe_session, write_sorter
 
 
 class Document:
@@ -56,17 +57,27 @@ def wait_for(root, predicate):
     assert predicate()
 
 
+def linked_recording(tmp_path, doc):
+    outer = tmp_path / "m20" / "260922" / "260922_2"
+    raw = write_oe_session(outer / "260922", probe="B")
+    sorter = write_sorter(outer / "kilosort" / "ProbeB" / "kilosort_2",
+                          [20, 40, 60, 80, 100, 120], [11, 7, 9, 7, 9, 11])
+    doc.path = outer / "data" / "rfmapping" / "ProbeB" / "regular" / "unit.rfmap"
+    return raw, sorter
+
+
 def test_synced_selection_discards_outdated_work_and_exports_current_unit(workspace, monkeypatch, tmp_path):
     from PIL import Image
     import pandas as pd
 
     session, doc, _ = workspace
+    raw, sorter = linked_recording(tmp_path, doc)
     root = session.host.root
     release = threading.Event()
     calls = []
 
-    def compute(session_dir, probe, unit, bin_size, window_size):
-        calls.append((session_dir.name, probe, unit, bin_size, window_size))
+    def compute(session_dir, sort_dir, unit, bin_size, window_size):
+        calls.append((session_dir, sort_dir, unit, bin_size, window_size))
         assert threading.current_thread() is not threading.main_thread()
         if unit == 7:
             assert release.wait(8)
@@ -86,12 +97,11 @@ def test_synced_selection_discards_outdated_work_and_exports_current_unit(worksp
     finally:
         release.set()
     wait_for(root, lambda: not window.save_button.instate(["disabled"]))
-    assert calls == [("260922_1", "B", unit, .001, .05) for unit in (7, 11)]
+    assert calls == [(raw, sorter, unit, .001, .05) for unit in (7, 11)]
     canvas = window._canvas
     assert session.open_tool() is window
     assert window._canvas is canvas
-    assert not window.probe_combo.winfo_manager()
-    assert not window.choose_button.winfo_manager()
+    assert window.sort_dir == sorter
 
     output = tmp_path / "unit11.png"
     dialog = Mock(return_value=str(output))
@@ -129,19 +139,15 @@ def test_choose_source_for_detached_map_and_close_during_load(workspace, monkeyp
     window = session.open_tool()
     root = session.host.root
     assert window.choose_button.winfo_manager()
-    assert window.probe_combo.winfo_manager()
     assert window.save_button.instate(["disabled"])
-    choose = tmp_path / "260922_2"
-    monkeypatch.setattr(acg.filedialog, "askdirectory", lambda **kwargs: str(choose))
+    raw = write_oe_session(tmp_path / "acquisition" / "arbitrary session")
+    sorter = write_sorter(tmp_path / "offline" / "sorted", [100, 300], [7, 7])
+    choose = Mock(side_effect=[str(raw), str(sorter)])
+    monkeypatch.setattr(acg.filedialog, "askdirectory", choose)
     window.choose_button.invoke()
-    assert window.session == choose
-    assert "probe" in window.notice.cget("text")
-    assert not compute.called
-    wait_for(root, window.probe_combo.winfo_viewable)
-    window.probe_combo.current(0)
-    window.probe_combo.event_generate("<<ComboboxSelected>>", when="tail")
     wait_for(root, lambda: "Missing spike file" in window.notice.cget("text"))
-    compute.assert_called_once_with(choose, "A", 7, .001, .05)
+    assert choose.call_count == 2
+    compute.assert_called_once_with(raw, sorter, 7, .001, .05)
     assert window.save_button.instate(["disabled"])
     release = threading.Event()
     monkeypatch.setattr(acg, "compute_autocorrelogram", lambda *_: release.wait(8))
@@ -160,17 +166,10 @@ def test_welcome_utilities_opens_standalone_acg_and_plots_selected_cluster(tmp_p
     import rfmapping_gui as gui
     from addon_test_support import install_test_tools
 
-    recording = tmp_path / "260922_2"
-    for probe, times, clusters in (
-        ("A", [0, .006], [5, 5]),
-        ("B", [0, .002, .006, .012], [41, 9, 41, 41]),
-    ):
-        data = recording / "data" / f"probe{probe}"
-        sorting = recording / "kilosort" / f"Probe{probe}" / "kilosort_2"
-        data.mkdir(parents=True)
-        sorting.mkdir(parents=True)
-        np.save(data / "adc_spike_time.npy", times)
-        np.save(sorting / "spike_clusters.npy", clusters)
+    recording = write_oe_session(tmp_path / "acquisitions" / "morning recording")
+    first_sort = write_sorter(tmp_path / "curated" / "first pass", [0, 120], [5, 5])
+    second_sort = write_sorter(tmp_path / "different parent" / "manually curated",
+                               [0, 40, 120, 240], [41, 9, 41, 41])
 
     tk_test_root()
     install_test_tools(tmp_path, "acg")
@@ -178,7 +177,8 @@ def test_welcome_utilities_opens_standalone_acg_and_plots_selected_cluster(tmp_p
     monkeypatch.setattr(gui, "list_recent_documents", lambda: [])
     monkeypatch.setattr(gui.messagebox, "showinfo", Mock())
     monkeypatch.setattr(gui.messagebox, "showerror", Mock())
-    monkeypatch.setattr(gui.filedialog, "askdirectory", lambda **kwargs: str(recording))
+    choose = Mock(side_effect=[str(recording), str(first_sort), str(second_sort)])
+    monkeypatch.setattr(gui.filedialog, "askdirectory", choose)
     welcome = gui.RFMViewer()
     application = welcome._app_root._rfm_application
     try:
@@ -194,13 +194,15 @@ def test_welcome_utilities_opens_standalone_acg_and_plots_selected_cluster(tmp_p
         assert window.save_button.instate(["disabled"])
         window.choose_button.invoke()
         wait_for(welcome, lambda: not window.save_button.instate(["disabled"]))
-        assert (window.probe.get(), window.unit.get()) == ("A", "5")
-        assert tuple(window.probe_combo.cget("values")) == ("A", "B")
+        assert window.session == recording and window.sort_dir == first_sort
+        assert window.unit.get() == "5"
+        assert choose.call_count == 2
+        titles = [call.kwargs["title"].lower() for call in choose.call_args_list]
+        assert "open ephys" in titles[0] and "kilosort" in titles[1]
 
-        wait_for(welcome, window.probe_combo.winfo_viewable)
+        wait_for(welcome, window.sort_button.winfo_viewable)
         first_image = weakref.ref(window._canvas._tkphoto)
-        window.probe_combo.current(1)
-        window.probe_combo.event_generate("<<ComboboxSelected>>", when="tail")
+        window.sort_button.invoke()
         wait_for(welcome, lambda: window.unit.get() == "9" and not window.save_button.instate(["disabled"]))
         # Tk images must be released on the UI thread before another loader can collect them.
         assert first_image() is None
@@ -210,14 +212,14 @@ def test_welcome_utilities_opens_standalone_acg_and_plots_selected_cluster(tmp_p
         window.unit_combo.event_generate("<<ComboboxSelected>>", when="tail")
         wait_for(welcome, lambda: window._canvas is not None and "Unit 41" in window._canvas.figure.axes[0].get_title())
         axis = window._canvas.figure.axes[0]
-        assert "ProbeB" in axis.get_title()
+        assert recording.name in axis.get_title() and second_sort.name in axis.get_title()
         rates = axis.patches[0].get_data().values
         expected = np.zeros(101)
         expected[[44, 56]] = 2 / .003
         expected[[38, 62]] = 1 / .003
         np.testing.assert_allclose(rates, expected)
         assert welcome.nametowidget(utilities.invoke(command)) is window
-        assert (window.probe.get(), window.unit.get()) == ("B", "41")
+        assert (window.session, window.sort_dir, window.unit.get()) == (recording, second_sort, "41")
         last_image = weakref.ref(window._canvas._tkphoto)
         window.destroy()
         assert last_image() is None
@@ -227,12 +229,57 @@ def test_welcome_utilities_opens_standalone_acg_and_plots_selected_cluster(tmp_p
         application.quit()
 
 
-def test_closing_standalone_during_discovery_allows_a_fresh_window(workspace, monkeypatch, tmp_path):
+def test_cancelled_or_changed_session_cannot_reuse_another_sessions_sorter(workspace, monkeypatch, tmp_path):
     session, _, _ = workspace
     root = session.host.root
     session.host.active_workspace_document = lambda: None
-    recording = tmp_path / "260922_2"
-    monkeypatch.setattr(acg.filedialog, "askdirectory", lambda **kwargs: str(recording))
+    first = write_oe_session(tmp_path / "raw data" / "morning")
+    second = write_oe_session(tmp_path / "raw data" / "afternoon")
+    sort_a = write_sorter(tmp_path / "sort A", [0, 80], [7, 7])
+    sort_b = write_sorter(tmp_path / "new sorting" / "sort B", [0, 120], [11, 11])
+    chooser = Mock(side_effect=[str(first), str(sort_a), "", str(second), "", str(sort_b)])
+    monkeypatch.setattr(acg.filedialog, "askdirectory", chooser)
+    window = session.open_tool()
+    window.choose_button.invoke()
+    wait_for(root, lambda: window._canvas is not None)
+    original = window._canvas
+    window.choose_button.invoke()
+    assert (window.session, window.sort_dir, window._canvas) == (first, sort_a, original)
+    window.choose_button.invoke()
+    wait_for(root, lambda: chooser.call_count == 5)
+    assert window.session == second and window.sort_dir is None
+    assert window._canvas is None and window.save_button.instate(["disabled"])
+    assert not window.unit_combo.cget("values")
+    assert not window.sort_button.instate(["disabled"])
+    window.sort_button.invoke()
+    wait_for(root, lambda: window._canvas is not None)
+    assert (window.session, window.sort_dir, window.unit.get()) == (second, sort_b, "11")
+    assert (window.session_path.get(), window.sort_path.get()) == (str(second), str(sort_b))
+    assert window._canvas.figure.axes[0].get_title().endswith("Unit 11")
+
+
+def test_outer_folder_is_rejected_before_the_kilosort_picker(workspace, monkeypatch, tmp_path):
+    session, _, _ = workspace
+    session.host.active_workspace_document = lambda: None
+    outer = tmp_path / "260922_2"
+    write_oe_session(outer / "260922")
+    chooser = Mock(side_effect=[str(outer)])
+    monkeypatch.setattr(acg.filedialog, "askdirectory", chooser)
+    window = session.open_tool()
+    window.choose_button.invoke()
+    wait_for(session.host.root, window.retry_button.winfo_viewable)
+    chooser.assert_called_once()
+    assert "Open Ephys" in window.notice.cget("text")
+    assert window.sort_dir is None and window.sort_button.instate(["disabled"])
+
+
+def test_closing_standalone_during_validation_never_opens_a_sorter_prompt(workspace, monkeypatch, tmp_path):
+    session, _, _ = workspace
+    root = session.host.root
+    session.host.active_workspace_document = lambda: None
+    recording = tmp_path / "raw session"
+    choose = Mock(side_effect=[str(recording)])
+    monkeypatch.setattr(acg.filedialog, "askdirectory", choose)
     started, release, finished = threading.Event(), threading.Event(), threading.Event()
 
     def discover(path):
@@ -241,9 +288,9 @@ def test_closing_standalone_during_discovery_allows_a_fresh_window(workspace, mo
         started.set()
         assert release.wait(8)
         finished.set()
-        return ["A"]
+        return True
 
-    monkeypatch.setattr(acg, "available_probes", discover)
+    monkeypatch.setattr(acg, "is_openephys_session", discover)
     window = session.open_tool()
     try:
         window.choose_button.invoke()
@@ -256,6 +303,7 @@ def test_closing_standalone_during_discovery_allows_a_fresh_window(workspace, mo
         release.set()
     wait_for(root, finished.is_set)
     root.update()
+    choose.assert_called_once()
     assert replacement.session is None
     assert replacement._canvas is None
     assert replacement.save_button.instate(["disabled"])
@@ -263,23 +311,14 @@ def test_closing_standalone_during_discovery_allows_a_fresh_window(workspace, mo
 
 @pytest.mark.parametrize("standalone", [True, False], ids=["standalone", "rf_document"])
 def test_plain_arrows_follow_unit_order_and_redraw_the_focused_window(workspace, monkeypatch, tmp_path, standalone):
-    import numpy as np
-
     session, doc, _ = workspace
     root = session.host.root
-    recording = tmp_path / "260922_2"
-    data = recording / "data" / "probeB"
-    sorting = recording / "kilosort" / "ProbeB" / "kilosort_2"
-    data.mkdir(parents=True)
-    sorting.mkdir(parents=True)
-    np.save(data / "adc_spike_time.npy", [.001, .002, .003, .004, .005, .006])
-    np.save(sorting / "spike_clusters.npy", [11, 7, 9, 7, 9, 11])
+    raw, sorting = linked_recording(tmp_path, doc)
     if standalone:
         session.host.active_workspace_document = lambda: None
-        monkeypatch.setattr(acg.filedialog, "askdirectory", lambda **kwargs: str(recording))
+        monkeypatch.setattr(acg.filedialog, "askdirectory", Mock(side_effect=[str(raw), str(sorting)]))
         order = [7, 9, 11]
     else:
-        doc.path = data / "unit.rfmap"
         doc.visible_unit_ids = (7, 13, 11, 9)
         order = [7, 11, 9]  # Unit 13 cannot be selected in this RF document.
     window = session.open_tool()
@@ -321,4 +360,4 @@ def test_plain_arrows_follow_unit_order_and_redraw_the_focused_window(workspace,
     for key in modified:
         press(key)
         assert (int(window.unit.get()) if standalone else doc.selected_unit_id) == order[0]
-    assert window.probe.get() == "B"
+    assert (window.session, window.sort_dir) == (raw, sorting)

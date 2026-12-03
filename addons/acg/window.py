@@ -6,12 +6,14 @@ import queue
 import threading
 from pathlib import Path
 
-from rfmapping_viewer.constants import _RECORDING_SESSION_RE
 from rfmapping_viewer.keyboard import bind_action, command_modifier_mask
 from rfmapping_viewer.macos_style import configure_workspace_styles
 from rfmapping_viewer.tk_support import filedialog, messagebox, tk, ttk
 
-from .analysis import available_probes, available_unit_ids, compute_autocorrelogram, make_autocorrelogram_figure
+from .analysis import (
+    available_unit_ids, compute_autocorrelogram, infer_document_sources,
+    is_openephys_session, make_autocorrelogram_figure,
+)
 
 
 def _run(operation, arguments, results):
@@ -31,7 +33,10 @@ class AutocorrelogramWindow(tk.Toplevel):
         self.minsize(580, 340)
         self.document = document
         self.session = None
-        self.probe = tk.StringVar(self)
+        self.sort_dir = None
+        self._linked_context = None
+        self._manual_sources = False
+        self._source_task = None
         self.unit = tk.StringVar(self)
         self.bin_ms = tk.StringVar(self, value="1")
         self.window_ms = tk.StringVar(self, value="50")
@@ -70,22 +75,27 @@ class AutocorrelogramWindow(tk.Toplevel):
             combo.bind("<<ComboboxSelected>>", lambda _event: self.refresh())
             self._bind_unit_arrows(combo)
         self.source_controls = ttk.Frame(body, style=styles.surface)
-        self.source_controls.grid(row=1, column=0, sticky="w", pady=(8, 0))
-        self.choose_button = ttk.Button(self.source_controls, text="Choose session…", style=styles.button,
-                                        command=self._choose_session)
-        self.choose_button.grid(row=0, column=0, padx=(0, 12))
-        self.probe_label = ttk.Label(self.source_controls, text="Probe", style=styles.label)
-        self.probe_label.grid(row=0, column=1, padx=(0, 4))
-        self.probe_combo = ttk.Combobox(self.source_controls, values=("A", "B"), textvariable=self.probe,
-                                        width=3, state="readonly")
-        self.probe_combo.grid(row=0, column=2, padx=(0, 12))
-        self.probe_combo.bind("<<ComboboxSelected>>", self._probe_changed)
-        self._bind_unit_arrows(self.probe_combo)
+        self.source_controls.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.source_controls.columnconfigure(1, weight=1)
+        self.session_path = tk.StringVar(self)
+        self.sort_path = tk.StringVar(self)
+        self._path_fields = []
+        for row, (label, value) in enumerate((("Open Ephys", self.session_path), ("Kilosort", self.sort_path))):
+            ttk.Label(self.source_controls, text=label, style=styles.label).grid(
+                row=row, column=0, sticky="w", padx=(0, 8))
+            field = ttk.Entry(self.source_controls, textvariable=value, state="readonly")
+            field.grid(row=row, column=1, sticky="ew", padx=(0, 8), pady=2)
+            self._path_fields.append(field)
+            self._bind_unit_arrows(field)
+        self.choose_button = ttk.Button(self.source_controls, text="Choose…", style=styles.button, command=self._choose_session)
+        self.choose_button.grid(row=0, column=2)
+        self.sort_button = ttk.Button(self.source_controls, text="Choose…", style=styles.button,
+                                      command=self._choose_sorting, state="disabled")
+        self.sort_button.grid(row=1, column=2)
         if self.document is None:
-            self.probe_combo.configure(values=(), state="disabled")
-            ttk.Label(self.source_controls, text="Unit", style=styles.label).grid(row=0, column=3, padx=(0, 4))
-            self.unit_combo = ttk.Combobox(self.source_controls, textvariable=self.unit, width=7, state="disabled")
-            self.unit_combo.grid(row=0, column=4)
+            ttk.Label(controls, text="Unit", style=styles.label).grid(row=0, column=4, padx=(0, 4))
+            self.unit_combo = ttk.Combobox(controls, textvariable=self.unit, width=7, state="disabled")
+            self.unit_combo.grid(row=0, column=5)
             self.unit_combo.bind("<<ComboboxSelected>>", lambda _event: self.refresh())
             self._bind_unit_arrows(self.unit_combo)
 
@@ -143,60 +153,63 @@ class AutocorrelogramWindow(tk.Toplevel):
                 break
 
     def set_source(self, probe, *, force=False):
-        session = next((p for p in self.document.path.parents if _RECORDING_SESSION_RE.fullmatch(p.name)), None)
-        if session is not None:
-            self.session = session
-            self.choose_button.grid_remove()
-        else:
-            self.choose_button.grid()
         probe = str(probe).upper().removeprefix("PROBE").strip(" _-")
-        if probe in ("A", "B"):
-            self.probe.set(probe)
-            self.probe_combo.grid_remove()
-            self.probe_label.grid_remove()
-        else:
-            if not self.probe_combo.winfo_manager():
-                self.probe.set("")
-            self.probe_combo.grid()
-            self.probe_label.grid()
-        if self.choose_button.winfo_manager() or self.probe_combo.winfo_manager():
-            self.source_controls.grid()
-        else:
-            self.source_controls.grid_remove()
+        context = self.document.path, probe if probe in ("A", "B") else None
+        if self._linked_context is not None and self._linked_context[0] != context[0]:
+            self._manual_sources = False
+        needs_lookup = not self._manual_sources and (context != self._linked_context or force)
+        self._linked_context = context
+        if needs_lookup:
+            self._source_task = ("linked", context)
+            self._set_sources(None, None)
         self.refresh(force=force)
 
-    def _choose_session(self):
-        initialdir = self.session or (self.document.path.parent if self.document is not None else None)
-        path = filedialog.askdirectory(parent=self, title="Choose recording session folder", initialdir=initialdir)
-        if path and self.winfo_exists():
-            if not _RECORDING_SESSION_RE.fullmatch(Path(path).name):
-                messagebox.showerror("Recording session", "Choose the recording folder named YYMMDD_N.", parent=self)
-                return
-            self.session = Path(path)
-            if self.document is None:
-                self.probe.set("")
-                self.probe_combo.configure(values=(), state="disabled")
-            self._probe_changed(force=True)
-
-    def _probe_changed(self, _event=None, *, force=False):
+    def _set_sources(self, session, sort_dir):
+        self.session = session
+        self.sort_dir = sort_dir
+        self.session_path.set(str(session) if session else "")
+        self.sort_path.set(str(sort_dir) if sort_dir else "")
+        for field in self._path_fields:
+            field.xview_moveto(1)
+        self.sort_button.state(["!disabled"] if session is not None and self._source_task is None else ["disabled"])
         if self.document is None:
             self.unit.set("")
             self.unit_combo.configure(values=(), state="disabled")
-        self.refresh(force=force)
 
-    def _next_request(self, probe, unit):
+    def _choose_session(self):
+        initialdir = self.session or (self.document.path.parent if self.document is not None else None)
+        path = filedialog.askdirectory(parent=self, title="Choose Open Ephys session folder", initialdir=initialdir)
+        if path and self.winfo_exists():
+            self._manual_sources = True
+            session = Path(path)
+            self._source_task = ("session", (session,))
+            self._set_sources(session, None)
+            self.refresh(force=True)
+
+    def _choose_sorting(self):
+        session = self.session
+        path = filedialog.askdirectory(parent=self, title="Choose Kilosort output folder",
+                                       initialdir=self.sort_dir or session.parent)
+        if path and self.winfo_exists() and self.session == session:
+            self._manual_sources = True
+            self._set_sources(session, Path(path))
+            self.refresh(force=True)
+
+    def _next_request(self, unit):
+        if self._source_task is not None:
+            notice = ("Finding recording sources…" if self._source_task[0] == "linked"
+                      else "Checking Open Ephys session…")
+            return self._source_task, notice
+        if self.session is None:
+            return None, "Choose an Open Ephys session folder."
+        if self.sort_dir is None:
+            return None, "Choose the Kilosort output folder for this recording."
         if self.document is not None and (unit is None or not self.document.can_select_unit(unit)):
             return None, "Select a unit available in this RF map."
-        if self.session is None:
-            return None, "Choose a recording session to view its spike autocorrelogram."
-        if not probe:
-            if self.document is not None:
-                return None, "Choose the recording probe for this RF map."
-            return ("probes", (self.session,)), "Finding recording probes…"
         if unit is None:
-            return ("units", (self.session, probe)), f"Loading units from Probe{probe}…"
+            return ("units", (self.sort_dir,)), "Loading Kilosort units…"
         return ("plot", (
-            self.session, probe, unit, float(self.bin_ms.get()) / 1000, float(self.window_ms.get()) / 1000,
+            self.session, self.sort_dir, unit, float(self.bin_ms.get()) / 1000, float(self.window_ms.get()) / 1000,
         )), "Computing autocorrelogram…"
 
     def refresh(self, *, force=False):
@@ -204,14 +217,8 @@ class AutocorrelogramWindow(tk.Toplevel):
             unit = self.document.selected_unit_id
         else:
             unit = int(self.unit.get()) if self.unit.get() else None
-        probe = self.probe.get()
-        parts = [f"Unit {unit}"] if unit is not None else []
-        if probe:
-            parts.append(f"Probe{probe}")
-        if self.session:
-            parts.append(self.session.name)
-        self.heading.configure(text=" · ".join(parts) or "Autocorrelogram")
-        request, notice = self._next_request(probe, unit)
+        self.heading.configure(text=f"Unit {unit}" if unit is not None else "Autocorrelogram")
+        request, notice = self._next_request(unit)
         if request == self._request and not force:
             if request is None:
                 self.notice.configure(text=notice)
@@ -228,7 +235,10 @@ class AutocorrelogramWindow(tk.Toplevel):
 
     def _start(self):
         task, arguments = self._request
-        operation = {"probes": available_probes, "units": available_unit_ids, "plot": compute_autocorrelogram}[task]
+        operation = {
+            "linked": infer_document_sources, "session": is_openephys_session,
+            "units": available_unit_ids, "plot": compute_autocorrelogram,
+        }[task]
         threading.Thread(target=_run, args=(operation, arguments, self._results), name="autocorrelogram", daemon=True).start()
         self._poll_after = self.after(40, self._poll, self._generation)
 
@@ -248,15 +258,20 @@ class AutocorrelogramWindow(tk.Toplevel):
         if error is None:
             try:
                 task, _ = self._request
-                if task == "probes":
+                if task == "linked":
+                    self._source_task = None
+                    self._set_sources(*(result or (None, None)))
+                    self.refresh()
+                elif task == "session":
                     if not result:
-                        raise ValueError("No probe has both ADC spike times and Kilosort cluster assignments in this session.")
-                    self.probe_combo.configure(values=result, state="readonly")
-                    self.probe_combo.current(0)
-                    self._probe_changed()
+                        raise ValueError("Choose an Open Ephys session folder containing a recording descriptor.")
+                    self._source_task = None
+                    self.sort_button.state(["!disabled"])
+                    self.refresh()
+                    self._choose_sorting()
                 elif task == "units":
                     if not result:
-                        raise ValueError(f"Probe{self.probe.get()} has no sorted units.")
+                        raise ValueError("The selected Kilosort folder has no sorted units.")
                     self.unit_combo.configure(values=result, state="readonly")
                     self.unit_combo.current(0)
                     self.refresh()
@@ -264,15 +279,15 @@ class AutocorrelogramWindow(tk.Toplevel):
                     self._show_figure(result)
             except Exception as exc:
                 error = str(exc)
-        if error is not None:
+        if error is not None and self.winfo_exists():
             self.notice.configure(text=error)
             self.retry_button.grid()
 
     def _show_figure(self, result):
         from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
-        _, (session, probe, _, bin_size, window_size) = self._request
-        figure = make_autocorrelogram_figure(result, session, probe, bin_size, window_size)
+        _, (session, sort_dir, _, bin_size, window_size) = self._request
+        figure = make_autocorrelogram_figure(result, session, sort_dir, bin_size, window_size)
         if self.tk.call("tk", "windowingsystem") == "x11":
             # Xft can load a different FreeType before Matplotlib. Draw glyph outlines on X11.
             from matplotlib.patheffects import Normal
@@ -312,9 +327,9 @@ class AutocorrelogramWindow(tk.Toplevel):
         if self._canvas is None:
             return
         generation = self._generation
-        _, (session, probe, unit, _, _) = self._request
+        _, (session, sort_dir, unit, _, _) = self._request
         path = filedialog.asksaveasfilename(
-            parent=self, title="Save autocorrelogram", initialfile=f"{session.name}_Probe{probe}_unit{unit}_acg.png",
+            parent=self, title="Save autocorrelogram", initialfile=f"{session.name}_{sort_dir.name}_unit{unit}_acg.png",
             defaultextension=".png", filetypes=(("PNG image", "*.png"), ("PDF document", "*.pdf"), ("SVG image", "*.svg")),
         )
         if path and self.winfo_exists():
