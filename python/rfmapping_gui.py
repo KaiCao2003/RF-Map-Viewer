@@ -23,7 +23,7 @@ from rfmapping_viewer.addons import AddonStore
 from rfmapping_viewer.addon_api import AddonRuntime, WorkspaceDocument
 from rfmapping_viewer.addon_document import document_snapshot
 from rfmapping_viewer.addons_window import AddonsWindow
-from rfmapping_viewer.document_tabs import DocumentWindow
+from rfmapping_viewer.document_tabs import GROUP_COLORS, DocumentWindow, TabGroup
 from rfmapping_viewer.inspector import RFInspector
 from rfmapping_viewer.figure_export import (
     ExportPage,
@@ -170,6 +170,9 @@ class ViewerApplication:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.closing_all = False
+        self.tab_membership = {}
+        self._next_group_number = 1
+        self._refresh_actions_after = None
         self.addons = AddonStore(root._rfm_settings_path.parent / "addons")
         self.addon_runtime = AddonRuntime(self, self.active_addon_document, self.refresh_file_labels)
         self.addons_window = None
@@ -260,7 +263,12 @@ class ViewerApplication:
             if commands:
                 utilities.add_separator()
             for item in sorted(commands, key=lambda entry: entry.name):
-                utilities.add_command(label=item.name + "…", command=lambda key=item.id: self.open_addon(key))
+                key = item.shortcut_key
+                shortcut = ""
+                if key and self.addon_runtime.shortcuts.get(key) == item.id:
+                    shortcut = ("⌘" if sys.platform == "darwin" else "Ctrl+") + key.upper()
+                utilities.add_command(label=item.name + ("…" if not shortcut else ""), accelerator=shortcut,
+                                      command=lambda key=item.id: self.open_addon(key))
             if sys.platform != "darwin":
                 self.updates.add_menu_items(utilities, refresh_on_post=False)
         populate()
@@ -286,6 +294,57 @@ class ViewerApplication:
     def active_workspace_document(self):
         viewer = self.current_viewer()
         return viewer.workspace_document if viewer is not None and viewer._viewer_ready else None
+
+    def set_document_group(self, owner, partners):
+        documents = self.workspace_documents()
+        if owner not in documents or not owner._ready or any(doc not in documents or not doc._ready for doc in partners):
+            return None
+        members = {doc._viewer for doc in partners if doc is not owner}
+        page = owner._viewer
+        if not members:
+            self.leave_document_group(owner)
+            return None
+        members.add(page)
+        group = self.tab_membership.get(page)
+        if group is None:
+            names = {existing.name for existing in self.tab_membership.values()}
+            while f"Group {self._next_group_number}" in names:
+                self._next_group_number += 1
+            color = tuple(GROUP_COLORS)[(self._next_group_number - 1) % len(GROUP_COLORS)]
+            group = TabGroup(f"Group {self._next_group_number}", color)
+            self._next_group_number += 1
+        for member, old in list(self.tab_membership.items()):
+            if old is group and member not in members:
+                member.workspace.assign(member, None, notify=False)
+        for candidate in self.root._rfm_viewer_windows:
+            if candidate in members and self.tab_membership.get(candidate) is not group:
+                candidate.workspace.assign(candidate, group, notify=False)
+        self.groups_changed()
+        return group.handle
+
+    def leave_document_group(self, document):
+        viewer = document._viewer
+        if viewer in self.tab_membership:
+            viewer.workspace.assign(viewer, None)
+
+    def refresh_document_strips(self):
+        for window in dict.fromkeys(viewer.workspace for viewer in self.root._rfm_viewer_windows):
+            window.refresh()
+
+    def groups_changed(self):
+        self.refresh_document_strips()
+        self.addon_runtime.event("groups_changed", None)
+        self.refresh_workspace_controls()
+
+    def schedule_navigation_actions(self):
+        if self._refresh_actions_after is None:
+            self._refresh_actions_after = self.root.after_idle(self._refresh_navigation_actions)
+
+    def _refresh_navigation_actions(self):
+        self._refresh_actions_after = None
+        for viewer in self.root._rfm_viewer_windows:
+            if viewer._viewer_ready and viewer.workspace.active is viewer and not viewer.workspace.closing:
+                viewer._refresh_workspace_controls()
 
     def refresh_workspace_controls(self):
         for viewer in self.root._rfm_viewer_windows:
@@ -317,9 +376,9 @@ class ViewerApplication:
         self.refresh_file_labels()
         self.refresh_workspace_controls()
 
-    def open_addon(self, key):
+    def open_addon(self, key, *, workspace_action=False):
         try:
-            window = self.addon_runtime.open_command(key)
+            window = self.addon_runtime.open_command(key, workspace_action=workspace_action)
             if isinstance(window, tk.Toplevel):
                 self.watch_utility(window)
             return window
@@ -588,6 +647,7 @@ class RFMViewer(tk.Frame):
         self._viewer_ready = False
         self._pair_apply_in_progress = False
         self.workspace_document = WorkspaceDocument(self)
+        self._addon_navigation_state = None
         self._unit_cache_after: str | None = None
         self._unit_cache_count = 0
         self._unit_cache_waiting = False
@@ -2974,7 +3034,7 @@ class RFMViewer(tk.Frame):
 
     def _open_workspace_command(self, key: str):
         self.workspace.select(self, focus=False)
-        return self._app_root._rfm_application.open_addon(key)
+        return self._app_root._rfm_application.open_addon(key, workspace_action=True)
 
     def _set_workspace_unit(self, unit_id: int, *, unavailable: bool = False) -> None:
         if self.spatial_region is not None and unit_id not in self._unit_navigation_ids():
@@ -5234,6 +5294,14 @@ class RFMViewer(tk.Frame):
                 values.append(f"{local_index:03d}  cluster {unit_id}")
         self.unit_combo.configure(values=values)
         selected_unit_id = self._selected_unit_id_value()
+        application = self._app_root._rfm_application
+        if application.addon_runtime.has_navigation_actions and self._viewer_ready:
+            state = (selected_unit_id, local_visible.intersection(unit_ids))
+            if state != self._addon_navigation_state:
+                self._addon_navigation_state = state
+                application.schedule_navigation_actions()
+        else:
+            self._addon_navigation_state = None
         try:
             selected_index = unit_ids.index(selected_unit_id)
         except ValueError:
@@ -9539,7 +9607,7 @@ def run_workspace_addons_self_test(store: AddonStore, fixture: Path | None) -> N
     if not items:
         return
     settings_path = store.root.parent / "settings.json"
-    save_viewer_settings(ViewerSettings(auto_update=False), settings_path)
+    save_viewer_settings(ViewerSettings(auto_update=False, rf_filter_units_with_zero_bins=False), settings_path)
     with (patch.object(sys.modules[__name__], "viewer_settings_path", return_value=settings_path),
           patch.object(sys.modules[__name__], "record_recent_document")):
         first = RFMViewer(RFMappingData(fixture) if fixture else None)
@@ -9574,6 +9642,26 @@ def run_workspace_addons_self_test(store: AddonStore, fixture: Path | None) -> N
                 first.update()
                 if second.palette_var.get() == first.palette_var.get() or "window_sync" in first.addon_toolbar_buttons:
                     raise RuntimeError("Removing Window Sync did not disconnect the packaged document views.")
+
+            if fixture is not None and "fast_switch" in store.installed():
+                from shutil import copyfile
+                workspace = first.workspace
+                views = []
+                for condition in ("ON", "OFF"):
+                    path = store.root.parent / f"comparison_{condition}{fixture.suffix}"
+                    copyfile(fixture, path)
+                    views.append(RFMViewer(RFMappingData(path), master=first._app_root, workspace=workspace))
+                on, off = views
+                workspace.select(on)
+                on.update()
+                for source, target in ((on, off), (off, on)):
+                    button = source.addon_toolbar_buttons["fast_switch"]
+                    if button.instate(["disabled"]):
+                        raise RuntimeError("The packaged Fast Switch command cannot compare the test RF pair.")
+                    button.invoke()
+                    source.update()
+                    if workspace.active is not target or source._selected_unit_id != target._selected_unit_id:
+                        raise RuntimeError("The packaged Fast Switch command did not switch the RF pair.")
         finally:
             application.quit()
 
@@ -9583,9 +9671,10 @@ def run_addon_self_test(catalog_dir: Path, fixture: Path | None = None) -> None:
     from tempfile import TemporaryDirectory
     from rfmapping_viewer.addons import Addon, CONTRIBUTION_HOOKS
 
-    catalog_path = catalog_dir / "addons-v2.json"
-    if not catalog_path.exists():
-        catalog_path = catalog_dir / "addons.json"
+    catalog_path = next(
+        (path for filename in ("addons-v3.json", "addons-v2.json", "addons.json")
+         if (path := catalog_dir / filename).is_file())
+    )
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
     with TemporaryDirectory() as scratch:
         root = Path(scratch)

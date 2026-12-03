@@ -16,7 +16,11 @@ jobs:
         with:
           python-version: '3.14'
       - name: Build catalog and individual utility downloads
-        run: python release/build_addons.py dist/addons
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download addons-v1.2.0 --pattern 'addons-v2.json' --pattern '*.zip' --dir "$RUNNER_TEMP/addons-api3"
+          python release/build_addons.py dist/addons --previous "$RUNNER_TEMP/addons-api3"
       - name: Publish catalog
         env:
           GH_TOKEN: ${{ github.token }}

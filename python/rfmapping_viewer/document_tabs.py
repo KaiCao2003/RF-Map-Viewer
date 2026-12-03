@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from rfmapping_viewer.addon_api import WorkspaceGroup
+from rfmapping_viewer.keyboard import command_modifier_mask
 
 from rfmapping_viewer.document_tab_strip import GROUP_COLORS, DocumentTabStrip
 from rfmapping_viewer.macos_style import configure_workspace_styles
@@ -14,6 +17,10 @@ class TabGroup:
     name: str
     color: str
     collapsed: bool = False
+    handle: WorkspaceGroup = field(init=False, repr=False)
+
+    def __post_init__(self):
+        self.handle = WorkspaceGroup(self)
 
 
 class DocumentWindow(tk.Toplevel):
@@ -22,7 +29,7 @@ class DocumentWindow(tk.Toplevel):
         self.withdraw()
         self.pages = []
         self.active = None
-        self.membership = {}
+        self.membership = root._rfm_application.tab_membership
         self.closing = False
         self._tabs_in_titlebar = False
         self.columnconfigure(0, weight=1)
@@ -50,8 +57,28 @@ class DocumentWindow(tk.Toplevel):
                           lambda event, n=digit: self._switch(index=-1 if n == 9 else n - 1))
             self.bind(f"<{modifier}-Tab>", lambda event: self._switch(delta=1))
             self.bind(f"<{modifier}-Shift-Tab>", lambda event: self._switch(delta=-1))
-        if self.tk.call("tk", "windowingsystem") == "x11":
+        system = self.tk.call("tk", "windowingsystem")
+        primary = "Command" if system == "aqua" else "Control"
+        self.bind(f"<{primary}-KeyPress>", self._addon_shortcut)
+        if system == "x11":
             self.bind("<Control-ISO_Left_Tab>", lambda event: self._switch(delta=-1))
+
+    def _addon_shortcut(self, event):
+        page = self.active
+        application = self.master._rfm_application
+        key = application.addon_runtime.shortcuts.get(event.keysym.lower())
+        if key is None or page is None or not page._viewer_ready or page._shortcut_uses_editing_widget(event):
+            return None
+        system = self.tk.call("tk", "windowingsystem")
+        primary_bit = 0x0008 if system == "aqua" else 0x0004
+        if event.state & ((command_modifier_mask(system) & ~primary_bit) | 0x0001):
+            return None
+        button = page.addon_toolbar_buttons.get(key)
+        if button is None or button.instate(["disabled"]):
+            return None
+        self.master._rfm_active_viewer = page
+        application.open_addon(key, workspace_action=True)
+        return "break"
 
     def _switch(self, *, index=None, delta=0):
         if len(self.pages) < 2:
@@ -99,7 +126,8 @@ class DocumentWindow(tk.Toplevel):
 
     def select(self, page, *, focus=True):
         group = self.membership.get(page)
-        if group:
+        expanding_group = group is not None and group.collapsed
+        if expanding_group:
             group.collapsed = False
         previous = self.active
         if previous is not page:
@@ -108,7 +136,12 @@ class DocumentWindow(tk.Toplevel):
             self.active = page
             page.grid(row=1, column=0, sticky="nsew")
         self.master._rfm_active_viewer = page
-        self.refresh()
+        if expanding_group:
+            self.master._rfm_application.refresh_document_strips()
+        else:
+            self.refresh()
+        if previous is not page and page._viewer_ready and self.master._rfm_application.addon_runtime.has_navigation_actions:
+            page._refresh_workspace_controls()
         if focus:
             if page._viewer_ready:
                 page._focus_active_canvas()
@@ -125,7 +158,7 @@ class DocumentWindow(tk.Toplevel):
         menu = getattr(page, "_menu", None)
         if menu is not None:
             self.configure(menu=menu)
-        if len(self.pages) < 2 and not self.membership and not (
+        if len(self.pages) < 2 and page not in self.membership and not (
             self.master._rfm_settings.open_files_in_tabs and page._viewer_ready
         ):
             self.bar.grid_remove()
@@ -163,8 +196,8 @@ class DocumentWindow(tk.Toplevel):
                 member = self.membership.get(page)
                 if member is None or not member.collapsed:
                     self.select(page)
-                    return
-        self.refresh()
+                    break
+        self.master._rfm_application.refresh_document_strips()
 
     def reorder(self, page, target):
         if page is target:
@@ -178,6 +211,7 @@ class DocumentWindow(tk.Toplevel):
         else:
             self.membership.pop(page, None)
         self.select(page)
+        self.master._rfm_application.groups_changed()
 
     def _tab_label(self, page, *, full=False):
         path = page.document_path
@@ -207,7 +241,7 @@ class DocumentWindow(tk.Toplevel):
         for child in menu.winfo_children():
             child.destroy()
         page = page or self.active
-        groups = list(dict.fromkeys(self.membership[p] for p in self.pages if p in self.membership))
+        groups = list(dict.fromkeys(self.membership.values()))
         group = self.membership.get(page)
         menu.add_command(label="New Group…", command=lambda: self._edit_name(page, new=True))
         if groups:
@@ -245,7 +279,7 @@ class DocumentWindow(tk.Toplevel):
                 self.assign(page, TabGroup(title, selected_color))
             else:
                 group.name, group.color = title, selected_color
-                self.refresh()
+                self.master._rfm_application.groups_changed()
 
         if self.tk.call("tk", "windowingsystem") == "aqua":
             from rfmapping_viewer.macos_tab_group import GroupPopover
@@ -315,9 +349,9 @@ class DocumentWindow(tk.Toplevel):
 
     def _recolor(self, group, color):
         group.color = color
-        self.refresh()
+        self.master._rfm_application.groups_changed()
 
-    def assign(self, page, group):
+    def assign(self, page, group, *, notify=True):
         previous = self.membership.pop(page, None)
         position = self.pages.index(page)
         self.pages.pop(position)
@@ -333,14 +367,17 @@ class DocumentWindow(tk.Toplevel):
             self.membership[page] = group
             if page is self.active:
                 group.collapsed = False
-        self.refresh()
+        if notify:
+            self.master._rfm_application.groups_changed()
 
     def remove(self, page):
         index = self.pages.index(page)
         self.pages.pop(index)
-        self.membership.pop(page, None)
+        departed_group = self.membership.pop(page, None)
         if self.active is page:
             self.active = None
+        if departed_group is not None and not self.master._rfm_quitting:
+            self.master._rfm_application.groups_changed()
         if self.closing:
             return
         if not self.pages:

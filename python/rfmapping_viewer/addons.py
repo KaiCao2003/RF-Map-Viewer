@@ -23,7 +23,9 @@ REPO = "KaiCao2003/RF-Map-Viewer"
 API = f"https://api.github.com/repos/{REPO}"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-ADDON_API_VERSION = 3
+ADDON_API_VERSION = 4
+# Leave existing document commands, native menu commands and text editing shortcuts to the platform.
+ADDON_SHORTCUT_KEYS = frozenset("BDGIJKLU")
 CONTRIBUTION_HOOKS = {"command": "open_tool", "file_labels": "file_labels", "workspace": "activate_workspace"}
 
 
@@ -39,6 +41,7 @@ class Addon:
     tint: str = "indigo"
     api_version: int = 0  # Receipts written before the contribution API are standalone tools.
     contributes: tuple[str, ...] = ("command",)
+    shortcut: str | None = None
 
     @classmethod
     def parse(cls, value: dict) -> Addon:
@@ -51,11 +54,12 @@ class Addon:
             id=value["id"], name=value["name"], description=value["description"],
             version=value["version"], asset=value["asset"], sha256=value["sha256"],
             symbol=value.get("symbol", cls.symbol), tint=value.get("tint", cls.tint),
-            api_version=value.get("api_version", 0), contributes=tuple(contributes),
+            api_version=value.get("api_version", 0), contributes=tuple(contributes), shortcut=value.get("shortcut"),
         )
         if not (all(isinstance(v, str) for v in (
                     item.id, item.name, item.description, item.version, item.asset,
                     item.sha256, item.symbol, item.tint))
+                and (item.shortcut is None or isinstance(item.shortcut, str))
                 and type(item.api_version) is int and item.api_version >= 0
                 and re.fullmatch(r"[a-z][a-z0-9_]*", item.id)
                 and re.fullmatch(VERSION, item.version)
@@ -65,12 +69,33 @@ class Addon:
         return item
 
     @property
+    def _uses_legacy_groups(self):
+        # Window Sync 1.0.0 maintains a separate roster predating shared document groups.
+        return self.id == "window_sync" and self.version == "1.0.0"
+
+    @property
+    def compatibility_message(self) -> str:
+        if self._uses_legacy_groups:
+            return "Update Window Sync in Add-ons for this viewer."
+        return f"{self.name} requires a newer viewer."
+
+    @property
     def compatible(self) -> bool:
+        if self._uses_legacy_groups:
+            return False
         if self.api_version == 0:
             return self.contributes == ("command",)
         if "workspace" in self.contributes and self.api_version < 3:
             return False
         return self.api_version <= ADDON_API_VERSION and all(name in CONTRIBUTION_HOOKS for name in self.contributes)
+
+    @property
+    def shortcut_key(self) -> str | None:
+        if self.api_version >= 4 and self.shortcut and self.shortcut.startswith("Primary+"):
+            key = self.shortcut.removeprefix("Primary+")
+            if key in ADDON_SHORTCUT_KEYS:
+                return key.lower()
+        return None
 
     @property
     def version_parts(self):
@@ -82,6 +107,8 @@ class Addon:
     def version_label(self, installed: Addon | None) -> str:
         if not self.compatible:
             prefix = f"Installed {installed.version}  ·  " if installed else ""
+            if self._uses_legacy_groups:
+                return prefix + self.compatibility_message
             return prefix + f"{self.version} requires a newer viewer"
         if installed is None:
             return f"Available {self.version}"
@@ -121,8 +148,9 @@ def catalog() -> tuple[str, dict[str, Addon]]:
             published_assets = release["assets"]
             assets = {asset["name"] for asset in published_assets if asset["state"] == "uploaded"}
             # During publication the smaller compatibility index may finish uploading first.
-            has_full_index = any(asset["name"] == "addons-v2.json" for asset in published_assets)
-            catalog_name = "addons-v2.json" if has_full_index else "addons.json"
+            names = {asset["name"] for asset in published_assets}
+            catalogs = (("addons-v3.json", 3), ("addons-v2.json", 2), ("addons.json", 1))
+            catalog_name, schema = next((index for index in catalogs if index[0] in names), ("addons.json", 1))
             if catalog_name not in assets:
                 continue
             payload = json.loads(fetch(f"{DOWNLOAD}/{tag}/{catalog_name}"))
@@ -130,7 +158,7 @@ def catalog() -> tuple[str, dict[str, Addon]]:
             if error.code == 404:  # The release or its catalog may still be publishing.
                 continue
             raise
-        if payload["schema"] != (2 if catalog_name == "addons-v2.json" else 1):
+        if payload["schema"] != schema:
             raise ValueError("This catalog needs a newer RF Map Viewer.")
         entries = [Addon.parse(item) for item in payload["addons"]]
         if all(item.asset in assets for item in entries):
@@ -164,7 +192,7 @@ class AddonStore:
 
     def install(self, item: Addon, content: bytes) -> None:
         if not item.compatible:
-            raise ValueError(f"{item.name} requires a newer viewer.")
+            raise ValueError(item.compatibility_message)
         if hashlib.sha256(content).hexdigest() != item.sha256:
             raise ValueError(f"Downloaded file failed SHA-256 verification: {item.name}")
         directory = self.root / item.id
@@ -194,7 +222,7 @@ class AddonStore:
 
     def load_module(self, item: Addon):
         if not item.compatible:
-            raise ValueError(f"{item.name} requires a newer viewer.")
+            raise ValueError(item.compatibility_message)
         name = f"_rfmap_addon_{self._namespace}_{item.id}_{item.sha256}"
         if name in self._loaded:
             return self._loaded[name]
