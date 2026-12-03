@@ -126,8 +126,10 @@ class LabelEditor(tk.Toplevel):
         if not messagebox.askokcancel(
             "Save labels in the RF file?",
             f'Save labels inside “{self.document.path.name}”?',
-            detail="Older viewers and apps without the File Labels add-on may ignore these labels "
-                   "or be unable to open the updated file.",
+            detail="Back up this file before saving. Uninstalling File Labels leaves saved edits "
+                   "in place. Without a backup, you’ll need to rerun the original analysis to "
+                   "generate a fresh RF file.\n\nOlder viewers and apps without File Labels may "
+                   "ignore the labels or be unable to open the updated file.",
             icon="warning", default="cancel", parent=self,
         ):
             return

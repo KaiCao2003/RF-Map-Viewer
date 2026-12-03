@@ -229,10 +229,11 @@ class MacOSLifecycleTests(unittest.TestCase):
 
         open_document.assert_called_once_with(readme.as_uri())
 
-    def test_settings_request_is_deferred_until_the_viewer_is_ready(self) -> None:
+    def test_settings_request_is_deferred_during_document_loading(self) -> None:
         class FakeViewer:
             def __init__(self) -> None:
                 self._viewer_ready = False
+                self._startup_chooser_frame = None
                 self._show_settings_when_ready = False
 
             def _active_viewer(self):
@@ -242,9 +243,10 @@ class MacOSLifecycleTests(unittest.TestCase):
         gui.RFMViewer._show_settings(viewer)
         self.assertTrue(viewer._show_settings_when_ready)
 
-    def test_settings_commit_does_not_persist_to_an_unready_viewer(self) -> None:
+    def test_settings_commit_waits_during_document_loading(self) -> None:
         active = viewer_stub(
             _viewer_ready=False,
+            _startup_chooser_frame=None,
             _apply_viewer_settings=mock.Mock(),
         )
         window = SimpleNamespace(

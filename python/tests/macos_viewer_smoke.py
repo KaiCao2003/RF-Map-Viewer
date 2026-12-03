@@ -396,7 +396,7 @@ def check_native_keys(path: Path) -> None:
                 check_native_waveform(child)
 
                 apple = child._menu.nametowidget(child._menu.entrycget(0, "menu"))
-                utilities = apple.nametowidget(apple.entrycget(0, "menu"))
+                utilities = apple.nametowidget(apple.entrycget("Utilities", "menu"))
                 check_native_adn_close(child, utilities)
                 utilities.invoke("Cross-correlogram…")
                 utility = root._rfm_crosscorrelogram_window

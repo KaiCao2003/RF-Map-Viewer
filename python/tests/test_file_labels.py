@@ -231,7 +231,9 @@ def test_open_viewers_refresh_on_install_edit_and_uninstall(tmp_path):
         with patch.object(gui.messagebox, "askokcancel", return_value=False) as warning:
             editor.save_button.invoke()
         assert path.name in warning.call_args.args[1]
-        assert "Older viewers" in warning.call_args.kwargs["detail"]
+        detail = warning.call_args.kwargs["detail"]
+        assert "Older viewers" in detail
+        assert "Uninstalling File Labels" in detail and "rerun the original analysis" in detail
         assert editor.winfo_exists() and path.read_text() == original
         with patch.object(gui.messagebox, "askokcancel", return_value=True):
             editor.save_button.invoke()

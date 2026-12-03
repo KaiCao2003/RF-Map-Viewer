@@ -325,13 +325,50 @@ def test_manager_lists_available_tools_and_only_adds_an_installed_command(tmp_pa
             install()
             wait_for_job(window, installed=item.id)
         assert "Cross-correlogram…" in labels()
-        with mock.patch.object(application, "open_crosscorrelogram") as open_tool:
+        tool_window = gui.tk.Toplevel(application.root)
+        with mock.patch.object(application, "open_crosscorrelogram", return_value=tool_window) as open_tool:
             menu.invoke("Cross-correlogram…")
             open_tool.assert_called_once()
         remove()
         assert labels() == ["Add-ons…"]
+        assert window.status.get() == "Cross-correlogram removed. Its open windows still work until you close them."
+        assert tool_window.winfo_exists()
+        tool_window.destroy()
+        assert item.id not in window.open_addon_ids
     finally:
         application.quit()
+
+
+@pytest.mark.parametrize("updating", [False, True])
+def test_file_labels_warns_before_download(tmp_path, updating):
+    from gui_test_support import tk_test_root
+    from rfmapping_viewer import addons_window
+
+    item, payload = release_package("file_labels")
+    store = addons.AddonStore(tmp_path)
+    if updating:
+        previous = replace(item, version="1.1.0", asset="file_labels-1.1.0.zip")
+        store.install(previous, payload)
+    before = store.installed()
+    with mock.patch.object(addons, "catalog", return_value=("addons-test", {item.id: item})):
+        window = addons_window.AddonsWindow(tk_test_root(), store)
+        try:
+            wait_for_job(window)
+            with (mock.patch.object(addons_window.messagebox, "askokcancel", side_effect=[False, True]) as warn,
+                  mock.patch.object(addons, "fetch", return_value=payload) as fetch):
+                window._install(item.id)
+                assert warn.call_args.args[1] == ("Update File Labels?" if updating else "Install File Labels?")
+                assert warn.call_args.kwargs["default"] == "cancel"
+                detail = warn.call_args.kwargs["detail"]
+                assert "Uninstalling File Labels" in detail and "rerun the original analysis" in detail
+                fetch.assert_not_called()
+                assert not window.busy and not window.installing and store.installed() == before
+                window._install(item.id)
+                wait_for_job(window)
+                fetch.assert_called_once_with(f"{addons.DOWNLOAD}/addons-test/{item.asset}")
+                assert store.installed()[item.id] == item
+        finally:
+            window.destroy()
 
 
 def test_standalone_utility_exits_and_does_not_load_rf_without_request(tmp_path):
