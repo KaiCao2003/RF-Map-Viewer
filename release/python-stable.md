@@ -1,3 +1,17 @@
+## Python 1.12.2
+
+Full edition for macOS Apple Silicon, build **112002**, and Windows x64, build **11202**. Windows downloads include an installer and a portable ZIP.
+
+- The viewer warns before downloading **File Labels** for installation or update. **File Labels 1.1.1** repeats the warning before saving. Back up the original RF file first. Some older viewers may be unable to open the edited file. Uninstalling the add-on leaves saved edits in place. Without a backup, rerun the original analysis to generate a fresh RF file.
+- Open Settings from Welcome to set your defaults before loading a recording. Choose **View → Settings…** on Windows or **RF Map Viewer → Settings…** on macOS. **Help → About RF Map Viewer** shows the version from Welcome or an open document.
+- If an add-on has a tool window open when you uninstall it, the Add-ons window explains that you can finish using that window before closing it.
+
+### Also new on Windows since 1.11.21
+
+- Choose **Settings → General → Open RF maps in → Tab** to open recordings in the same window. Drag tabs to reorder them or right-click to organize them into named color groups.
+- With two or more RF documents open, choose **Sync all windows** to share unit navigation and display settings. Install **Window Sync** to synchronize the documents in each named group independently.
+- Install **Fast Switch** from **Utilities → Add-ons…** and press **Ctrl+J** to move between matching ON and OFF maps at the same cluster. Install **File Labels** there to display probe and shank IDs or save custom labels in an RF file.
+
 ## Python 1.12.1
 
 Full edition for macOS Apple Silicon, build **112001**.
