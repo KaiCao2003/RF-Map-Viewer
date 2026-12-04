@@ -527,9 +527,11 @@ def test_inspector_is_on_demand_reusable_and_closes_with_document(app):
     assert not inspector.winfo_exists()
 
 
-def test_windows_plot_click_reclaims_cells_covered_by_inspector(monkeypatch, request):
-    # Exercise the Windows stacking policy with real Tk widgets on the Linux test host too.
-    monkeypatch.setattr(inspector_module, "sys", SimpleNamespace(platform="win32"))
+def test_plot_clicks_with_inspector_follow_platform_stacking(monkeypatch, request):
+    platform = inspector_module.sys.platform
+    if platform.startswith("linux"):
+        # Xvfb also exercises the Windows policy. Aqua uses a document-owned inspector.
+        monkeypatch.setattr(inspector_module, "sys", SimpleNamespace(platform="win32"))
     app = request.getfixturevalue("app")
     app.geometry("1120x720+0+0")
     app.polar_layout_var.set(False)
@@ -550,7 +552,14 @@ def test_windows_plot_click_reclaims_cells_covered_by_inspector(monkeypatch, req
     assert inspector.winfo_ismapped() and app.grab_current() is None
     assert app.winfo_containing(right, y).winfo_toplevel() is inspector
 
-    for column, screen_x in enumerate((left, right)):
+    if platform == "darwin":
+        assert str(inspector.transient()) == str(app.winfo_toplevel())
+        clickable_cells = (left,)
+    else:
+        assert not inspector.transient()
+        clickable_cells = (left, right)
+
+    for column, screen_x in enumerate(clickable_cells):
         target = app.winfo_containing(screen_x, y)
         assert target is canvas
         coords = dict(x=screen_x - canvas.winfo_rootx(), y=y - canvas.winfo_rooty())
