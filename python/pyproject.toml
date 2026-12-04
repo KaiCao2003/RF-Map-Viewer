@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rfmapping-viewer-python"
-version = "1.12.2"
+version = "1.12.3"
 description = "Native Python/Tk RF Map Viewer"
 requires-python = ">=3.11"
 dependencies = [
@@ -19,6 +19,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+detect-rf = [
+  "rfmapping-analysis @ https://codeload.github.com/KaiCao2003/rfmapping/zip/1243ab49e40ab056d3b07cc648b08274c21f7d34",
+]
 test = [
   "pypdf>=5,<7",
   "pytest>=8,<10",

@@ -12,8 +12,13 @@ class RFInspector(tk.Toplevel):
     def __init__(self, owner):
         super().__init__(owner)
         self.withdraw()
-        # An owned window stays above its viewer without covering other apps.
-        self.transient(owner)
+        if sys.platform == "win32":
+            # Win32 keeps an owned window above its owner even after a plot click.
+            # The Tk parent still closes this independent window with its document.
+            owner.bind("<ButtonPress-1>", self._raise_clicked_window, add="+")
+            self.bind("<ButtonPress-1>", self._raise_clicked_window, add="+")
+        else:
+            self.transient(owner.winfo_toplevel())
         self.title("Inspector — RF Map Viewer")
         self.geometry("500x740")
         self.minsize(440, 400)
@@ -56,7 +61,7 @@ class RFInspector(tk.Toplevel):
         results.rowconfigure(1, weight=1)
         tabs.add(results, text="Saved results", **symbol_options(self, "list.bullet.rectangle"))
         tabs.select(results)
-        self.results_header = ttk.Label(results, style=self._heading, text="Saved results")
+        self.results_header = ttk.Label(results, style=self._heading)
         self.results_header.grid(row=0, column=0, sticky="w", pady=(0, 8))
         summary = ttk.Frame(results, style=self._surface)
         summary.grid(row=1, column=0, sticky="nsew")
@@ -72,15 +77,10 @@ class RFInspector(tk.Toplevel):
         self.result_cards_frame.columnconfigure(0, weight=1)
         self._bind_result_scroll(self._results_canvas)
         self._bind_result_scroll(self.result_cards_frame)
-        self.statistics_note = ttk.Label(
-            results, text="Saved: file values. Computed: current-source rates.",
-            style=self._caption, wraplength=440, justify="left",
-        )
-        self.statistics_note.grid(row=2, column=0, sticky="ew", pady=(8, 4))
-        ttk.Separator(results).grid(row=3, column=0, sticky="ew", pady=(3, 6))
-        self.details_button = ttk.Button(results, text="Show technical details", command=self._toggle_details,
+        ttk.Separator(results).grid(row=2, column=0, sticky="ew", pady=(8, 6))
+        self.details_button = ttk.Button(results, text="Show details", command=self._toggle_details,
                                          **symbol_options(self, "chevron.right", 10))
-        self.details_button.grid(row=4, column=0, sticky="w")
+        self.details_button.grid(row=3, column=0, sticky="w")
         self.details_frame = ttk.Frame(results)
         self.details_frame.columnconfigure(0, weight=1)
         self.details_frame.rowconfigure(0, weight=1)
@@ -96,7 +96,6 @@ class RFInspector(tk.Toplevel):
         self._summary_key = None
         self.summary_cards = []
         self._details_visible = False
-        results.bind("<Configure>", lambda event: self.statistics_note.configure(wraplength=max(200, event.width - 20)))
 
     def _resize_selection(self, event):
         width = max(220, event.width - 28)
@@ -115,7 +114,12 @@ class RFInspector(tk.Toplevel):
             return
         previous_unit = self._summary_key[1] if self._summary_key is not None else None
         self._summary_key = key
-        self.results_header.configure(text=f"Unit {unit_id}" if unit_id is not None else "Saved results")
+        if unit_id is None:
+            self.results_header.configure(text="")
+            self.results_header.grid_remove()
+        else:
+            self.results_header.configure(text=f"Unit {unit_id}")
+            self.results_header.grid()
         for widget in self.result_cards_frame.winfo_children():
             widget.destroy()
         self.summary_cards = []
@@ -124,10 +128,6 @@ class RFInspector(tk.Toplevel):
         if not summaries:
             ttk.Label(self.result_cards_frame, text="No unit selected" if unit_id is None else "No result layers selected",
                       style=self._caption).grid(sticky="w", pady=10)
-        if summaries:
-            self.statistics_note.grid()
-        else:
-            self.statistics_note.grid_remove()
         if unit_id != previous_unit:
             self._results_canvas.yview_moveto(0)
 
@@ -168,7 +168,7 @@ class RFInspector(tk.Toplevel):
             notes = []
             if stats is not None and stats.error:
                 notes.append("Mean/SD unavailable")
-            if result.warning:
+            if result.warning and result.status_kind != "unavailable":
                 notes.append("Result warning")
             if notes:
                 note = ttk.Label(item, text=" · ".join(notes) + " — see details", style=self._caption)
@@ -204,10 +204,10 @@ class RFInspector(tk.Toplevel):
     def _toggle_details(self):
         self._details_visible = not self._details_visible
         if self._details_visible:
-            self.details_frame.grid(row=5, column=0, sticky="nsew", pady=(8, 0))
+            self.details_frame.grid(row=4, column=0, sticky="nsew", pady=(8, 0))
         else:
             self.details_frame.grid_remove()
-        self.details_button.configure(text="Hide technical details" if self._details_visible else "Show technical details",
+        self.details_button.configure(text="Hide details" if self._details_visible else "Show details",
                                       **symbol_options(self, "chevron.down" if self._details_visible else "chevron.right", 10))
 
     def _bind_result_scroll(self, widget):
@@ -229,7 +229,14 @@ class RFInspector(tk.Toplevel):
     def show(self):
         self.deiconify()
         self.lift()
-        self.notebook.focus_force()
+        if sys.platform == "win32":
+            self.notebook.focus_set()
+        else:
+            self.notebook.focus_force()
+
+    def _raise_clicked_window(self, event):
+        if self.winfo_viewable():
+            event.widget.winfo_toplevel().lift()
 
     def _close(self, _event=None):
         self.withdraw()

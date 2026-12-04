@@ -1,3 +1,11 @@
+## Python 1.12.3
+
+Full edition for macOS Apple Silicon (build **112003**) and Windows x64 (build **11203**). Windows downloads include an installer and a portable ZIP.
+
+- Install **Detect RF** from **Utilities → Add-ons…**, then open it from **Utilities** with an RF document selected. Choose a whole-map baseline, a bottom-two-row baseline, or an independent 2D Gaussian fit. **Overlay** draws the result on the current unit's map. **Highlight overlap** marks bins shared by the methods you ran. **Save As…** writes the selected method's result to a separate NPZ file.
+- Recently opened RF documents persist across launches on macOS and Windows and appear in **File → Open Recent** and on the Welcome screen.
+- On Windows, the Inspector lets you keep using the mouse in the RF document. The Inspector and Settings use shorter labels.
+
 ## Python 1.12.2
 
 Full edition for macOS Apple Silicon, build **112002**, and Windows x64, build **11202**. Windows downloads include an installer and a portable ZIP.

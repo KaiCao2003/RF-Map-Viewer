@@ -3,7 +3,7 @@
 An add-on declares its API version and contributions in `addons/catalog.json`.
 API versions 1 and 2 support commands and file labels. API 3 also supports
 extensions that operate on open documents. API 4 adds shared tab groups,
-view activation and keyboard commands.
+view activation and keyboard commands. API 5 adds native RF snapshots and overlays.
 
 | Contribution | Function in the package's `__init__.py` | When the host calls it |
 | --- | --- | --- |
@@ -17,6 +17,19 @@ File Labels combines `command` and `file_labels` in API 2. Fast Switch uses
 The menu, shortcut and toolbar button call the same session's `open_tool()`.
 
 ## Host services
+
+For RF detection, `document.rf_selection()` identifies the source, selected
+unit and native time-bin boundaries. `document.rf_detection_input()` returns
+that selection, a read-only single-window count map, and the horizontal
+period in native units when the recording covers a full turn. Capture it on
+the Tk thread before starting a worker. Both calls require presentation
+counts and a single RF window. `document.time_bin_edges` exposes every source
+time edge in seconds.
+
+Use `document.set_rf_overlay(selection, mask, center, overlap=None)` on the
+Tk thread with native `(y, x)` masks. `center` and optional `overlap` must be
+subsets of `mask`. Clear the preview with `document.clear_rf_overlay()` when
+the tool closes.
 
 The API types live in `rfmapping_viewer.addon_api`. Hooks run on the Tk main
 thread. Keep label generation fast and return an empty tuple for documents

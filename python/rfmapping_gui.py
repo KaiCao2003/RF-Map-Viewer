@@ -17,6 +17,7 @@ import webbrowser
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
+from weakref import WeakSet
 import numpy as np
 from rfmapping_viewer.adn_selection import adn_selection_path, load_adn_units, remembered_roi, remember_roi
 from rfmapping_viewer.addons import AddonStore
@@ -169,6 +170,7 @@ class ViewerApplication:
 
     def __init__(self, root: tk.Tk):
         self.root = root
+        self._recent_menus: WeakSet[tk.Menu] = WeakSet()
         self.closing_all = False
         self.tab_membership = {}
         self._next_group_number = 1
@@ -422,12 +424,16 @@ class ViewerApplication:
 
     def add_recent_menu(self, file_menu: tk.Menu) -> None:
         recent = tk.Menu(file_menu, tearoff=False)
-        recent.configure(postcommand=lambda: self.populate_recent_menu(recent))
+        self._recent_menus.add(recent)
+        recent.configure(postcommand=lambda: self.populate_recent_menu(recent, list_recent_documents()))
+        self.populate_recent_menu(recent, list_recent_documents())
         file_menu.add_cascade(label="Open Recent", menu=recent)
 
-    def populate_recent_menu(self, menu: tk.Menu) -> None:
+    def populate_recent_menu(self, menu: tk.Menu, paths: Sequence[Path]) -> None:
+        paths = tuple(paths)
+        if paths == getattr(menu, "_rfm_recent_paths", None):
+            return
         menu.delete(0, "end")
-        paths = list_recent_documents()
         for path in paths:
             menu.add_command(
                 label=f"{path.name} — {path.parent}",
@@ -440,12 +446,20 @@ class ViewerApplication:
             label="Clear Recent", command=self.clear_recent_documents,
             state="normal" if paths else "disabled",
         )
+        menu._rfm_recent_paths = paths
 
     def clear_recent_documents(self) -> None:
         clear_recent_documents()
+        self.refresh_recent_documents()
+
+    def refresh_recent_documents(self) -> None:
+        paths = list_recent_documents()
+        for menu in self._recent_menus:
+            if menu.winfo_exists():
+                self.populate_recent_menu(menu, paths)
         for window in self.root._rfm_viewer_windows:
             if window._startup_chooser_frame is not None:
-                window._startup_chooser_frame.refresh_recent_documents([])
+                window._startup_chooser_frame.refresh_recent_documents(paths)
 
     def open_crosscorrelogram(self, window_type):
         window = self.root._rfm_crosscorrelogram_window
@@ -648,6 +662,7 @@ class RFMViewer(tk.Frame):
         self._app_root._rfm_viewer_windows.append(self)
         self._quitting = False
         self._viewer_ready = False
+        self._rf_detection_overlay = None
         self._pair_apply_in_progress = False
         self.workspace_document = WorkspaceDocument(self)
         self._addon_navigation_state = None
@@ -852,7 +867,7 @@ class RFMViewer(tk.Frame):
         self._viewer_ready = True
         self._refresh_file_labels()
         record_recent_document(data.path)
-        self._refresh_welcome_windows()
+        self._app_root._rfm_application.refresh_recent_documents()
         self._start_unit_cache()
         self._workspace_documents_changed("ready")
         self.workspace.refresh()
@@ -1114,11 +1129,6 @@ class RFMViewer(tk.Frame):
         set_macos_welcome_chrome(self.workspace, True)
         self.workspace.deiconify()
         self.lift()
-
-    def _refresh_welcome_windows(self) -> None:
-        for window in self._app_root._rfm_viewer_windows:
-            if window._startup_chooser_frame is not None:
-                window._startup_chooser_frame.refresh_recent_documents(list_recent_documents())
 
     def _clear_recent_documents(self) -> None:
         self._app_root._rfm_application.clear_recent_documents()
@@ -7029,7 +7039,7 @@ class RFMViewer(tk.Frame):
             "x_groups": x_groups, "y_groups": y_groups,
         }
         if key == "rf":
-            self._draw_saved_rf_overlay(result_only=result_only)
+            self._draw_rf_overlays(result_only=result_only)
         self._draw_selection_outline(
             canvas,
             x0,
@@ -7053,6 +7063,11 @@ class RFMViewer(tk.Frame):
         if not result_only:
             self._draw_colorbar(canvas, x0 + grid_w + 36, y0, min(220, grid_h), low, high, palette, value_suffix,
                                 show_missing=any(value is None or not math.isfinite(float(value)) for row in disp for value in row))
+
+    def _draw_rf_overlays(self, *, result_only: bool) -> None:
+        self._draw_saved_rf_overlay(result_only=result_only)
+        if not result_only and self._rf_detection_overlay is not None:
+            self._draw_detection_overlay()
 
     def _draw_saved_rf_overlay(self, *, result_only: bool) -> None:
         pane = self.results_pane
@@ -7084,12 +7099,7 @@ class RFMViewer(tk.Frame):
         unit_id = self._selected_unit_id_value()
         overlay = pane.cache.get(unit_id, mode=mode, rf_type=polarity)
         canvas = self.canvases["rf"]
-        if overlay.unavailable:
-            self.status_label.configure(text=f"{polarity.title()} " + " / ".join(overlay.unavailable) + " saved results unavailable. See Inspector for details.")
         if not overlay.available:
-            canvas.create_text(max(canvas.winfo_width(), 200) / 2, legend_y,
-                               text=f"No saved {polarity} result for this unit", fill="#6e6e73",
-                               tags="rf-result-notice")
             return
         if result_only and not overlay.flags.any():
             pane.status.set(pane.status.get() + " · No detected bins")
@@ -7104,6 +7114,37 @@ class RFMViewer(tk.Frame):
                       3: self.settings.rf_result_overlay_inhibitory_overlap_color}
         dash = (5, 3) if polarity == "inhibitory" and not result_only else ()
         border = self.settings.rf_result_overlay_width
+        self._draw_native_rf_flags(layout, overlay.flags, colors, fill=result_only, dash=dash,
+                                   width=border, prefix="rf-result", layer=f"rf-polarity-{polarity}")
+        if result_only:
+            self._draw_saved_rf_centers(layout, mode, polarity, unit_id)
+        x = 20
+        for flag, label in ((1, "2D"), (2, "1D"), (3, "Overlap")):
+            if (flag == 1 and mode == "1D") or (flag == 2 and mode == "2D") or (flag == 3 and mode != "Both"):
+                continue
+            canvas.create_rectangle(x, legend_y - 6, x + 11, legend_y + 5, outline=colors[flag], width=border, dash=dash,
+                                    fill=colors[flag] if result_only else "", tags="rf-result-legend")
+            canvas.create_text(x + 17, legend_y, anchor="w", text=f"{polarity.title()} {label}", fill="#475467", tags="rf-result-legend")
+            x += 148
+
+    def _draw_detection_overlay(self):
+        selection, flags, centers = self._rf_detection_overlay
+        try:
+            selected = self.workspace_document.rf_selection()
+        except ValueError:
+            return
+        if selection != selected:
+            return
+        layout = self._canvas_layouts["rf"]
+        self._draw_native_rf_flags(layout, flags, {1: "#007f83", 2: "#853bb3"}, fill=False, dash=(),
+                                   width=3, prefix="rf-detection", layer="rf-detection-bins")
+        canvas = self.canvases["rf"]
+        for y, x in centers:
+            cx, cy = self._saved_bin_center(layout, y, x)
+            canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3, outline="#ffffff", fill="#24323d", tags="rf-detection-center")
+
+    def _draw_native_rf_flags(self, layout, flags, colors, *, fill, dash, width, prefix, layer):
+        canvas = self.canvases["rf"]
         x_groups, y_groups = layout["x_groups"], layout["y_groups"]
         # Subdivide grouped display cells: a saved native bin keeps its mask
         # and only a true native intersection receives the overlap color.
@@ -7111,14 +7152,12 @@ class RFMViewer(tk.Frame):
             for display_x, (xs, xe) in enumerate(x_groups):
                 for source_y in range(ys, ye + 1):
                     for source_x in range(xs, xe + 1):
-                        flag = int(overlay.flags[source_y, source_x])
+                        flag = int(flags[source_y, source_x])
                         if not flag:
                             continue
                         color = colors[flag]
-                        options = dict(fill=color if result_only else "", outline=color,
-                                       width=border, dash=dash,
-                                       tags=("rf-result-overlay", f"rf-result-{flag}", f"rf-polarity-{polarity}",
-                                                           f"rf-source-{source_y}-{source_x}"))
+                        options = dict(fill=color if fill else "", outline=color, width=width, dash=dash,
+                                       tags=(f"{prefix}-overlay", f"{prefix}-{flag}", layer, f"rf-source-{source_y}-{source_x}"))
                         fx = (source_x - xs) / (xe - xs + 1)
                         dx = 1 / (xe - xs + 1)
                         if layout["geometry"] == "rectangle":
@@ -7138,16 +7177,6 @@ class RFMViewer(tk.Frame):
                             theta1 = math.radians(90 - self.data.spatial_axes.angular_edges[source_x + 1])
                             points = self._polar_cell_points(layout["cx"], layout["cy"], layout["scale"], inner, outer, theta0, theta1)
                             canvas.create_polygon(points, **options)
-        if result_only:
-            self._draw_saved_rf_centers(layout, mode, polarity, unit_id)
-        x = 20
-        for flag, label in ((1, "2D"), (2, "1D"), (3, "Overlap")):
-            if (flag == 1 and mode == "1D") or (flag == 2 and mode == "2D") or (flag == 3 and mode != "Both"):
-                continue
-            canvas.create_rectangle(x, legend_y - 6, x + 11, legend_y + 5, outline=colors[flag], width=border, dash=dash,
-                                    fill=colors[flag] if result_only else "", tags="rf-result-legend")
-            canvas.create_text(x + 17, legend_y, anchor="w", text=f"{polarity.title()} {label}", fill="#475467", tags="rf-result-legend")
-            x += 148
 
     def _saved_bin_center(self, layout, source_y, source_x):
         column, (xs, xe) = next((index, group) for index, group in enumerate(layout["x_groups"])
@@ -7493,7 +7522,7 @@ class RFMViewer(tk.Frame):
             "ring_rows": ring_rows, "ring_span": ring_span,
         }
         if key == "rf":
-            self._draw_saved_rf_overlay(result_only=result_only)
+            self._draw_rf_overlays(result_only=result_only)
         self._draw_polar_selection_outline(
             canvas,
             cx,
@@ -9764,6 +9793,18 @@ def run_addon_self_test(catalog_dir: Path, fixture: Path | None = None) -> None:
                     raise RuntimeError(f"Missing {hook} in {item.name}")
         if sys.platform == "darwin":
             run_macos_addons_view_self_test(store.installed())
+
+        if "detect_rf" in store.installed():
+            from importlib import import_module
+            from RF.rflocate import asrfmap
+
+            detector = import_module(store.module("detect_rf").__name__ + ".analysis")
+            y, x = np.mgrid[-3:4, -3:4]
+            counts = np.rint(100 + 200 * np.exp(-(x * x + y * y) / 2))
+            raw = replace(asrfmap(counts), presentation_counts=np.full_like(counts, 100))
+            field = detector.detect_gaussian_rf(raw)
+            if not field.center_2d[0, 3, 3]:
+                raise RuntimeError("The packaged Gaussian detector missed the synthetic RF center.")
 
         # Pynapple loads parts of its runtime lazily. Exercise a real pair on the frozen build.
         session = root / "synthetic_1"

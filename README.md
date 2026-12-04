@@ -17,12 +17,13 @@ through versioned file contracts, principally the RF formats described in
 
 ## Component versions
 
-Python 1.12.2 runs on macOS Apple Silicon (build 112002) and Windows x64
-(build 11202). Swift 1.11.2 runs natively on macOS. Both
+Python 1.12.3 runs on macOS Apple Silicon (build 112003) and Windows x64
+(build 11203). Swift 1.11.2 runs natively on macOS. Both
 desktop viewers can check GitHub for application updates. Open **Utilities →
 Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
 and generating probe and waveform companions. Use **Sync all windows** to link
 all open RF documents. The Python viewer also offers
+**Detect RF** to compare three detection methods on the RF map and save a unit's result,
 **Autocorrelogram (ACG)** to inspect spike timing for the selected unit,
 **Fast Switch** to switch between matching ON and OFF RF tabs,
 **Window Sync** to synchronize documents by named tab group, and **File Labels** to
@@ -34,8 +35,8 @@ offers cross-correlograms, ROI annotation, and companion generation through **Ad
 GitHub Actions builds the stable packages published on the
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases):
 
-- [Python 1.12.2 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.2/RF_Map_Viewer-python-1.12.2-full-macos-arm64.zip)
-- Python 1.12.2 for Windows x64 · [Installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.2/RF_Map_Viewer-python-1.12.2-full-windows-x64-build11202-setup.exe) · [Portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.2/RF_Map_Viewer-python-1.12.2-full-windows-x64-build11202-portable.zip)
+- [Python 1.12.3 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.3/RF_Map_Viewer-python-1.12.3-full-macos-arm64.zip)
+- Python 1.12.3 for Windows x64 · [Installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.3/RF_Map_Viewer-python-1.12.3-full-windows-x64-build11203-setup.exe) · [Portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.3/RF_Map_Viewer-python-1.12.3-full-windows-x64-build11203-portable.zip)
 - [Swift 1.11.2 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.11.2)
 - [Web 1.10.4 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.4)
 

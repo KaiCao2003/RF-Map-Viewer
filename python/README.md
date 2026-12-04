@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.12.2`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.12.3`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -57,8 +57,10 @@ tuning curves, probe geometry, waveforms, and saved RF results are replaced
 after their full read; a failed read keeps the previous display. Changed RF
 coordinates or time bins require a complete RF load before replacement.
 
-On macOS, recent documents use the application's native `NSDocumentController`
-history. Open one from the welcome window or **File → Open Recent**.
+Open a recent RF map from the welcome window or **File → Open Recent**.
+The viewer remembers the last 20 distinct files in your user profile on Windows
+and macOS. On the first run with this history, it imports available macOS recent
+documents. Newly opened files also appear in the macOS system history when enabled.
 **Clear Recent** clears that history without changing the files.
 On macOS, **Close Window** and **Close All Windows** keep the app running.
 Click its Dock icon or launch it again with no open windows to show Welcome.
@@ -185,7 +187,8 @@ RF window, value over the full time support, peak response and peak interval,
 and count-rate peak delay. If display bins combine multiple source cells, the
 reported index ranges describe that group. **Saved results** contains detection
 parameters, QC, source paths and compatibility diagnostics. Closing Inspector
-keeps the document open.
+keeps the document open. On Windows, click either window to bring it in front
+while both remain open.
 
 **Saved results** shows the mean, SD, and numerical threshold in Hz for each
 selected result layer. Excitatory and inhibitory results with the same saved
@@ -382,6 +385,24 @@ Use its **More options → Remove…** menu to uninstall it. On Windows, select
 the utility and choose **Uninstall**. Open RF maps pick up the change immediately.
 If a tool window stays open, you can finish your work and close it. Installed
 tools also work offline.
+
+**Detect RF** analyzes the selected unit and the RF plot's time window.
+Choose **Whole-map baseline**, **Bottom two rows**, or **2D Gaussian**, select
+a polarity, then click **Detect**. Both baselines use presentation-normalized
+Hz and a signed SD threshold. The bottom rows follow the file's native order.
+**Smooth once** applies the analysis package's exposure-weighted spatial
+smoothing before thresholding.
+
+The Gaussian fits one axis-aligned field directly to spike counts, with
+presentation count × window duration as exposure. The default acceptance
+threshold is ΔBIC ≥ 10 against a constant rate. Its outline covers observed
+bins within half maximum. All three methods can return an empty mask.
+**Overlay** draws the current result on the RF map. After running multiple
+methods, **Highlight overlap** marks bins shared by all of them in purple.
+**Save As…** writes the selected method's mask, center and settings to an
+independent `.npz`. Use **Open Result…** for the same unit and time window.
+Source installs of this add-on use Python 3.12+ and `pip install '.[detect-rf]'`
+from the `python/` directory.
 
 **File Labels** displays labels below the RF plot. Open **Utilities → File
 Labels…** to add or remove custom labels, one per line. Every open view of
@@ -832,7 +853,7 @@ Opening the app without a path shows Welcome with an **Open…** button and rece
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.12.2` / `112002`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.12.3` / `112003`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh
@@ -845,8 +866,8 @@ immediately with **Update Now**. **Skip This Version** suppresses that release.
 Windows Setup uses the normal Windows elevation prompt. Portable updates
 preserve the extraction location and personal files. Both builders require Go 1.25 or later.
 
-Version 1.12.2 targets Windows x64 as a portable ZIP and an Inno Setup installer
-(Windows build 11202). On a Windows build host with Python 3.14, PyInstaller,
+Version 1.12.3 targets Windows x64 as a portable ZIP and an Inno Setup installer
+(Windows build 11203). On a Windows build host with Python 3.14, PyInstaller,
 and Inno Setup 6 installed, build and smoke-test both artifacts with:
 
 ```powershell
@@ -855,9 +876,9 @@ script/build_python_stable_windows_app.ps1
 
 The Windows artifacts are:
 
-- `RF_Map_Viewer-python-1.12.2-full-windows-x64-build11202-portable.zip`
-- `RF_Map_Viewer-python-1.12.2-full-windows-x64-build11202-setup.exe`
-- `SHA256SUMS-python-1.12.2-full-windows-x64-build11202.txt`
+- `RF_Map_Viewer-python-1.12.3-full-windows-x64-build11203-portable.zip`
+- `RF_Map_Viewer-python-1.12.3-full-windows-x64-build11203-setup.exe`
+- `SHA256SUMS-python-1.12.3-full-windows-x64-build11203.txt`
 
 Setup registers RF Map Viewer in File Explorer’s **Open with** menu for RF
 `.rfmap` and `.json` files. Use **Ctrl+Shift+W** to close all viewer windows.

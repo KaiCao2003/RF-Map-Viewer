@@ -1,0 +1,1 @@
+rfmapping-analysis @ https://codeload.github.com/KaiCao2003/rfmapping/zip/1243ab49e40ab056d3b07cc648b08274c21f7d34 ; python_version >= "3.12"

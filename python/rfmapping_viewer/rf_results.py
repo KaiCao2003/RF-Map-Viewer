@@ -215,8 +215,9 @@ def _summary(source: RFResultSource, path: Path, ids: tuple[int, ...], manifest,
     return summary
 
 
-def load_saved_rf_result(source: RFResultSource, *, dimension="2d", rf_type="excitatory") -> SavedRFResult:
-    path = rf_result_path(
+def load_saved_rf_result(source: RFResultSource, *, dimension="2d", rf_type="excitatory", path: Path | None = None) -> SavedRFResult:
+    explicit_path = path is not None
+    path = Path(path) if explicit_path else rf_result_path(
         source.path, dimension=dimension, rf_type=rf_type,
         layout_pattern=source.layout_pattern,
     )
@@ -269,11 +270,13 @@ def load_saved_rf_result(source: RFResultSource, *, dimension="2d", rf_type="exc
     if any(not np.isclose(source.time_bin_edges, boundary, rtol=0, atol=1e-12).any() for boundary in time_range):
         raise ValueError("Saved time range does not match this RF document's bin edges")
     parameters = manifest.get("parameters")
-    if not isinstance(parameters, dict) or parameters.get("alternative") != ("less" if rf_type == "inhibitory" else "greater"):
+    if rf_type is None and isinstance(parameters, dict):
+        rf_type = {"less": "inhibitory", "greater": "excitatory"}.get(parameters.get("alternative"))
+    if rf_type not in ("excitatory", "inhibitory") or not isinstance(parameters, dict) or parameters.get("alternative") != ("less" if rf_type == "inhibitory" else "greater"):
         raise ValueError("Saved detection polarity differs from the selected result")
     summary_warning = None
     try:
-        summary = _summary(source, path, ids, manifest, dimension, rf_type)
+        summary = None if explicit_path else _summary(source, path, ids, manifest, dimension, rf_type)
     except (OSError, ValueError, TypeError, KeyError) as error:
         # The NPZ is the saved result. A separately overwritten analysis report
         # must not invalidate that result or lend it another run's QC values.

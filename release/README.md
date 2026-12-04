@@ -14,7 +14,7 @@ Swift 1.11.1 (build 111001) include automatic GitHub updates and an opt-in
 utility catalog. Desktop builders require Go 1.25 or later. The independent
 `addons-v*` tags publish a catalog and a separate archive for each utility.
 Set each changed add-on's version and contributions in `addons/catalog.json`
-before publishing a new catalog tag. The release contains the API 4 desktop
+before publishing a new catalog tag. The release contains the API 4/5 desktop
 index (`addons-v3.json`), the API 2/3 index (`addons-v2.json`), and the
 original utility index (`addons.json`). The add-on workflow copies compatible
 archives from the published API 3 release and checks their SHA-256 digests.
@@ -45,8 +45,8 @@ component tag and artifact name:
 
 | Component | Release | Tag | Channel |
 | --- | --- | --- | --- |
-| Python stable (macOS Apple Silicon) | `1.12.2` | `python-v1.12.2` | stable |
-| Python stable (Windows x64) | `1.12.2` | `python-v1.12.2` | stable |
+| Python stable (macOS Apple Silicon) | `1.12.3` | `python-v1.12.3` | stable |
+| Python stable (Windows x64) | `1.12.3` | `python-v1.12.3` | stable |
 | Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
 | Web | `1.10.4` | `web-v1.10.4` | stable |
 
@@ -154,3 +154,10 @@ installer, and Windows checksum file to that release. Preserve the tag and
 all existing macOS assets; do not replace attachments. Record the Windows
 build commit in the GitHub release body so both platforms' provenance remains
 explicit.
+
+## Detect RF analysis runtime
+
+The macOS and Windows builds bundle the analysis revision pinned in
+`python/requirements-detect-rf.txt`. Detect RF uses the bundled whole-map,
+bottom-two-row and Gaussian detectors. When updating the pinned revision,
+keep the source-install extra in `python/pyproject.toml` in sync.

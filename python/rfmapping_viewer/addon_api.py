@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+import numpy as np
+
 from rfmapping_viewer.addons import Addon
 from rfmapping_viewer.basic_sync import BasicWindowSync
 
@@ -26,6 +28,13 @@ class AddonDocument:
     shank_ids: tuple[int, ...] = ()
     file_labels: tuple[str, ...] | None = None
     source_identity: FrozenFileIdentity | None = None
+
+
+@dataclass(frozen=True)
+class RFSelection:
+    source: FrozenFileIdentity
+    unit_id: int
+    time_range_s: tuple[float, float]
 
 
 class WorkspaceGroup:
@@ -72,6 +81,63 @@ class WorkspaceDocument:
     def grid_axes(self):
         data = self._viewer.data
         return tuple(data.x_positions), tuple(data.y_positions)
+
+    @property
+    def time_bin_edges(self) -> tuple[float, ...]:
+        return tuple(self._viewer.data.time_bin_edges)
+
+    def rf_selection(self) -> RFSelection:
+        viewer = self._viewer
+        unit_id = self.selected_unit_id
+        if unit_id is None or unit_id not in viewer.data.unit_pool:
+            raise ValueError("Select a unit in this document.")
+        if viewer.rf_subtract_var.get():
+            raise ValueError("Turn off RF subtraction to detect a single response window.")
+        if viewer.data.presentation_counts is None:
+            raise ValueError("This RF file has no stimulus presentation counts.")
+        start, end = viewer._source_bins_for_time_controls()
+        edges = viewer.data.time_bin_edges
+        return RFSelection(viewer.data.source_identity, unit_id, (edges[start], edges[end + 1]))
+
+    def rf_detection_input(self):
+        """Capture one native count map and its horizontal period in source units."""
+        selection = self.rf_selection()
+        data = self._viewer.data
+        source = data.rf_map_by_unit_id(selection.unit_id)
+        period = None
+        axes = data.spatial_axes
+        if axes.span is not None and np.isclose(axes.span, 360., rtol=0, atol=1e-6) and source.n_x > 1:
+            x = source.x_positions
+            if axes.x_unit in ("°", ""):
+                period = 360.
+            else:
+                period = float(abs(x[-1] - x[0]) + (abs(x[1] - x[0]) + abs(x[-1] - x[-2])) / 2)
+        return selection, source.sum(*selection.time_range_s), period
+
+    def set_rf_overlay(self, selection: RFSelection, mask, center, overlap=None):
+        """Preview a native 2-D detection on this document's RF map."""
+        if selection != self.rf_selection():
+            raise ValueError("The selected unit or RF time window changed.")
+        shape = (self._viewer.data.n_y, self._viewer.data.n_x)
+        mask, center = np.asarray(mask, dtype=bool), np.asarray(center, dtype=bool)
+        if mask.shape != shape or center.shape != shape or np.any(center & ~mask):
+            raise ValueError("RF mask and center must match the native grid.")
+        flags = mask.astype(np.uint8)
+        if overlap is not None:
+            overlap = np.asarray(overlap, dtype=bool)
+            if overlap.shape != shape or np.any(overlap & ~mask):
+                raise ValueError("Overlap must be contained in the selected RF.")
+            flags[overlap] = 2
+        self._viewer._rf_detection_overlay = selection, flags, np.argwhere(center)
+        if self._viewer._active_tab_key() != "rf":
+            self._viewer._select_tab_key("rf")
+        self._viewer._schedule_redraw()
+
+    def clear_rf_overlay(self):
+        if self._viewer._rf_detection_overlay is not None:
+            self._viewer._rf_detection_overlay = None
+            if self._ready:
+                self._viewer._schedule_redraw()
 
     @property
     def _ready(self) -> bool:
