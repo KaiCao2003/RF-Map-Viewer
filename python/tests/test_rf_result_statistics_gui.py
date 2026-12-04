@@ -214,12 +214,15 @@ def test_inspector_defaults_to_readable_results_and_hides_diagnostics(stats_app)
     assert all(card.winfo_ismapped() for card in inspector.summary_cards)
 
 
-def test_inspector_is_owned_by_viewer_without_stealing_viewer_focus(stats_app):
+def test_inspector_stays_open_when_returning_to_viewer(stats_app):
     app = stats_app
     app._show_inspector()
     app.update()
     inspector = app.inspector_window
-    assert str(inspector.transient()) == str(app.winfo_toplevel())
+    if sys.platform == "win32":
+        assert not inspector.transient()
+    else:
+        assert str(inspector.transient()) == str(app.winfo_toplevel())
     assert not inspector.tk.getboolean(inspector.attributes("-topmost"))
 
     app.lift()
@@ -227,7 +230,7 @@ def test_inspector_is_owned_by_viewer_without_stealing_viewer_focus(stats_app):
     app.update()
     assert app.focus_get().winfo_toplevel() is app.winfo_toplevel()
     assert inspector.winfo_ismapped()
-    if sys.platform in {"win32", "darwin"}:
+    if sys.platform == "darwin":
         assert inspector.tk.getboolean(inspector.tk.call("wm", "stackorder", inspector, "isabove", app.winfo_toplevel()))
 
     inspector.withdraw()

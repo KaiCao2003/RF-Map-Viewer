@@ -57,8 +57,10 @@ tuning curves, probe geometry, waveforms, and saved RF results are replaced
 after their full read; a failed read keeps the previous display. Changed RF
 coordinates or time bins require a complete RF load before replacement.
 
-On macOS, recent documents use the application's native `NSDocumentController`
-history. Open one from the welcome window or **File → Open Recent**.
+Open a recent RF map from the welcome window or **File → Open Recent**.
+The viewer remembers the last 20 distinct files in your user profile on Windows
+and macOS. On the first run with this history, it imports available macOS recent
+documents. Newly opened files also appear in the macOS system history when enabled.
 **Clear Recent** clears that history without changing the files.
 On macOS, **Close Window** and **Close All Windows** keep the app running.
 Click its Dock icon or launch it again with no open windows to show Welcome.
@@ -185,7 +187,8 @@ RF window, value over the full time support, peak response and peak interval,
 and count-rate peak delay. If display bins combine multiple source cells, the
 reported index ranges describe that group. **Saved results** contains detection
 parameters, QC, source paths and compatibility diagnostics. Closing Inspector
-keeps the document open.
+keeps the document open. On Windows, click either window to bring it in front
+while both remain open.
 
 **Saved results** shows the mean, SD, and numerical threshold in Hz for each
 selected result layer. Excitatory and inhibitory results with the same saved

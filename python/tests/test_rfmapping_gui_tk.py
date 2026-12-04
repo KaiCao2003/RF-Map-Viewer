@@ -557,14 +557,28 @@ class TkViewerTests(unittest.TestCase):
         self.assertTrue(utility.winfo_exists())
         self.record_recent.assert_not_called()
 
-    def test_clear_recent_refreshes_all_welcome_windows(self) -> None:
+    def test_recent_menus_and_welcome_windows_refresh_on_open_and_clear(self) -> None:
         self.recent_paths.append(self.app.data.path)
         welcomes = [gui.RFMViewer(master=self.app._app_root) for _ in range(2)]
+        menus = []
         for welcome in welcomes:
             self.addCleanup(welcome.destroy)
-        welcomes[0]._clear_recent_documents()
+            file_menu = welcome.nametowidget(welcome._menu.entrycget("File", "menu"))
+            menus.append(welcome.nametowidget(file_menu.entrycget("Open Recent", "menu")))
+        for menu in menus:
+            self.assertIn(self.app.data.path.name, menu.entrycget(0, "label"))
+        new_path = Path(self.directory.name) / "second.rfmap"
+        new_path.write_bytes(self.app.data.path.read_bytes())
+        self.record_recent.side_effect = lambda path: self.recent_paths.insert(0, path)
+        opened = self.app._open_json_window(new_path)
+        self.addCleanup(opened.destroy)
+        for menu, welcome in zip(menus, welcomes):
+            self.assertIn(new_path.name, menu.entrycget(0, "label"))
+            self.assertEqual(welcome._startup_chooser_frame.recent_list.paths[0], opened.data.path)
+        menus[0].invoke("Clear Recent")
         self.assertTrue(self.app.data.path.exists())
-        for welcome in welcomes:
+        for menu, welcome in zip(menus, welcomes):
+            self.assertEqual(menu.entrycget("Clear Recent", "state"), "disabled")
             frame = welcome._startup_chooser_frame
             self.assertEqual(frame.recent_list.paths, ())
             self.assertIsNone(frame.recent_list.selected_path)

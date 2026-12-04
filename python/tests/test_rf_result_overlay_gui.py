@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 import rfmapping_gui as gui
+import rfmapping_viewer.inspector as inspector_module
 from gui_test_support import current_rf_payload, tk_test_root
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.rf_results import RFResultSource
@@ -524,6 +525,44 @@ def test_inspector_is_on_demand_reusable_and_closes_with_document(app):
     with mock.patch.object(app, "_quit_if_no_windows"):
         app.destroy()
     assert not inspector.winfo_exists()
+
+
+def test_windows_plot_click_reclaims_cells_covered_by_inspector(monkeypatch, request):
+    # Exercise the Windows stacking policy with real Tk widgets on the Linux test host too.
+    monkeypatch.setattr(inspector_module, "sys", SimpleNamespace(platform="win32"))
+    app = request.getfixturevalue("app")
+    app.geometry("1120x720+0+0")
+    app.polar_layout_var.set(False)
+    app.x_bins_var.set(app.data.n_x)
+    app.y_bins_var.set(app.data.n_y)
+    draw(app, "rf")
+    canvas = app.canvases["rf"]
+    layout = app._canvas_layouts["rf"]
+    x = canvas.winfo_rootx() + layout["x0"]
+    y = int(canvas.winfo_rooty() + layout["y0"] + layout["cell_y"] / 2)
+    left = int(x + layout["cell"] / 2)
+    right = int(x + 1.5 * layout["cell"])
+
+    inspector = app.inspector_window
+    inspector.geometry(f"440x400+{(left + right) // 2}+{y - 75}")
+    app._view_menu.invoke("Inspector…")
+    app.update()
+    assert inspector.winfo_ismapped() and app.grab_current() is None
+    assert app.winfo_containing(right, y).winfo_toplevel() is inspector
+
+    for column, screen_x in enumerate((left, right)):
+        target = app.winfo_containing(screen_x, y)
+        assert target is canvas
+        coords = dict(x=screen_x - canvas.winfo_rootx(), y=y - canvas.winfo_rooty())
+        target.event_generate("<ButtonPress-1>", **coords)
+        target.event_generate("<ButtonRelease-1>", **coords)
+        app.update()
+        assert app.selected_cell[2:] == layout["x_groups"][column]
+        assert str(app.data.cluster_id(app.unit_idx.get())) in inspector.unit_label.cget("text")
+    assert inspector.winfo_ismapped()
+    app._view_menu.invoke("Inspector…")
+    app.update()
+    assert app.winfo_containing(right, y).winfo_toplevel() is inspector
 
 
 @pytest.mark.parametrize("polar", [False, True])

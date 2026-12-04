@@ -356,8 +356,7 @@ class SettingsWindow(tk.Toplevel):
     def _build_paths_tab(self, tab: ttk.Frame) -> None:
         self._section_label(tab, "Saved RF result paths", 0)
         ttk.Label(
-            tab, text="Match the entire parent-folder/file-stem using a Python regular expression. "
-            "Use / on both Windows and macOS; omit the file extension.",
+            tab, text="Match the entire parent-folder/filename with a Python regex. Omit the extension.",
             wraplength=590, justify="left",
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 12))
         self.rf_result_layout_pattern_entry = ttk.Entry(
@@ -369,10 +368,7 @@ class SettingsWindow(tk.Toplevel):
             command=lambda: self.rf_result_layout_pattern_var.set(DEFAULT_RF_RESULT_LAYOUT_PATTERN),
         ).grid(row=3, column=0, columnspan=2, sticky="w", pady=12)
         ttk.Label(
-            tab, text="Matched .rfmap/.json files read rf_2d_ext.npz, rf_1d_ext.npz, "
-            "rf_2d_inh.npz and rf_1d_inh.npz, plus analysis_ext.json / analysis_inh.json "
-            "from the same folder. Other layouts retain source-named results. "
-            "Missing results never fall back to another layout.",
+            tab, text="Matches use shared result filenames. Other files use names based on the RF file.",
             wraplength=590, justify="left",
         ).grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 16))
         self._section_label(tab, "Preview", 5)

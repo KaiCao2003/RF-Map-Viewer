@@ -17,6 +17,7 @@ import webbrowser
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
+from weakref import WeakSet
 import numpy as np
 from rfmapping_viewer.adn_selection import adn_selection_path, load_adn_units, remembered_roi, remember_roi
 from rfmapping_viewer.addons import AddonStore
@@ -169,6 +170,7 @@ class ViewerApplication:
 
     def __init__(self, root: tk.Tk):
         self.root = root
+        self._recent_menus: WeakSet[tk.Menu] = WeakSet()
         self.closing_all = False
         self.tab_membership = {}
         self._next_group_number = 1
@@ -422,12 +424,16 @@ class ViewerApplication:
 
     def add_recent_menu(self, file_menu: tk.Menu) -> None:
         recent = tk.Menu(file_menu, tearoff=False)
-        recent.configure(postcommand=lambda: self.populate_recent_menu(recent))
+        self._recent_menus.add(recent)
+        recent.configure(postcommand=lambda: self.populate_recent_menu(recent, list_recent_documents()))
+        self.populate_recent_menu(recent, list_recent_documents())
         file_menu.add_cascade(label="Open Recent", menu=recent)
 
-    def populate_recent_menu(self, menu: tk.Menu) -> None:
+    def populate_recent_menu(self, menu: tk.Menu, paths: Sequence[Path]) -> None:
+        paths = tuple(paths)
+        if paths == getattr(menu, "_rfm_recent_paths", None):
+            return
         menu.delete(0, "end")
-        paths = list_recent_documents()
         for path in paths:
             menu.add_command(
                 label=f"{path.name} — {path.parent}",
@@ -440,12 +446,20 @@ class ViewerApplication:
             label="Clear Recent", command=self.clear_recent_documents,
             state="normal" if paths else "disabled",
         )
+        menu._rfm_recent_paths = paths
 
     def clear_recent_documents(self) -> None:
         clear_recent_documents()
+        self.refresh_recent_documents()
+
+    def refresh_recent_documents(self) -> None:
+        paths = list_recent_documents()
+        for menu in self._recent_menus:
+            if menu.winfo_exists():
+                self.populate_recent_menu(menu, paths)
         for window in self.root._rfm_viewer_windows:
             if window._startup_chooser_frame is not None:
-                window._startup_chooser_frame.refresh_recent_documents([])
+                window._startup_chooser_frame.refresh_recent_documents(paths)
 
     def open_crosscorrelogram(self, window_type):
         window = self.root._rfm_crosscorrelogram_window
@@ -852,7 +866,7 @@ class RFMViewer(tk.Frame):
         self._viewer_ready = True
         self._refresh_file_labels()
         record_recent_document(data.path)
-        self._refresh_welcome_windows()
+        self._app_root._rfm_application.refresh_recent_documents()
         self._start_unit_cache()
         self._workspace_documents_changed("ready")
         self.workspace.refresh()
@@ -1114,11 +1128,6 @@ class RFMViewer(tk.Frame):
         set_macos_welcome_chrome(self.workspace, True)
         self.workspace.deiconify()
         self.lift()
-
-    def _refresh_welcome_windows(self) -> None:
-        for window in self._app_root._rfm_viewer_windows:
-            if window._startup_chooser_frame is not None:
-                window._startup_chooser_frame.refresh_recent_documents(list_recent_documents())
 
     def _clear_recent_documents(self) -> None:
         self._app_root._rfm_application.clear_recent_documents()
@@ -7084,12 +7093,7 @@ class RFMViewer(tk.Frame):
         unit_id = self._selected_unit_id_value()
         overlay = pane.cache.get(unit_id, mode=mode, rf_type=polarity)
         canvas = self.canvases["rf"]
-        if overlay.unavailable:
-            self.status_label.configure(text=f"{polarity.title()} " + " / ".join(overlay.unavailable) + " saved results unavailable. See Inspector for details.")
         if not overlay.available:
-            canvas.create_text(max(canvas.winfo_width(), 200) / 2, legend_y,
-                               text=f"No saved {polarity} result for this unit", fill="#6e6e73",
-                               tags="rf-result-notice")
             return
         if result_only and not overlay.flags.any():
             pane.status.set(pane.status.get() + " · No detected bins")
