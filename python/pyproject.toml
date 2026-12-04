@@ -19,6 +19,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+detect-rf = [
+  "rfmapping-analysis @ https://codeload.github.com/KaiCao2003/rfmapping/zip/4b5ab02ab0b9a5c3c51c62a9c13d60f93119a780",
+]
 test = [
   "pypdf>=5,<7",
   "pytest>=8,<10",

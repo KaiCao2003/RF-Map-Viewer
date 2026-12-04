@@ -154,3 +154,11 @@ installer, and Windows checksum file to that release. Preserve the tag and
 all existing macOS assets; do not replace attachments. Record the Windows
 build commit in the GitHub release body so both platforms' provenance remains
 explicit.
+
+## Detect RF analysis runtime
+
+The desktop builds install the RF analysis revision pinned in
+`python/requirements-detect-rf.txt`. The add-on ships a source copy of
+`RF/rflocate/gaussian_detection.py` from the scientific RF repository.
+Update that implementation and its numerical tests there, then copy the
+module byte-for-byte into `addons/detect_rf/` when updating the add-on.

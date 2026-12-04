@@ -334,7 +334,7 @@ Assert-File $BuildPython "build Python"
     "matplotlib==$MatplotlibVersion" `
     "pynapple==$PynappleVersion" `
     "numba==$NumbaVersion" `
-    "pandas==$PandasVersion"
+    "pandas==$PandasVersion" -r (Join-Path $RootDir "requirements-detect-rf.txt")
 Assert-NativeSuccess "pinned Windows packaging dependency installation"
 
 $DependencyProbe = @"
@@ -344,6 +344,7 @@ import PyInstaller
 import numpy
 import PIL
 import pynapple
+import RF.rflocate
 import tkinter
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
@@ -447,6 +448,8 @@ $ReadmeDataArgument = "$ReadmePath;."
     --specpath $PyInstallerSpec `
     --additional-hooks-dir $HooksDir `
     --hidden-import pynapple `
+    --hidden-import RF.rflocate `
+    --hidden-import scipy.optimize `
     --hidden-import tkinter.simpledialog `
     --hidden-import matplotlib.backends.backend_tkagg `
     --add-data $ReadmeDataArgument `

@@ -274,7 +274,9 @@ BUILD_PYTHON_TARGET="$(
   || fail "Build virtual environment must use Python 3.14 $APP_ARCHITECTURE; got $BUILD_PYTHON_TARGET"
 
 if ! "$BUILD_VENV/bin/python" -c \
-  "import importlib.metadata as m
+  "import importlib.metadata as m, json, sys
+from pathlib import Path
+analysis_url = json.loads(m.distribution('rfmapping-analysis').read_text('direct_url.json'))['url']
 expected = {
     'pyinstaller': '$PYINSTALLER_VERSION',
     'certifi': '$CERTIFI_VERSION',
@@ -288,7 +290,7 @@ expected = {
     'numba': '$NUMBA_VERSION',
     'pandas': '$PANDAS_VERSION',
 }
-raise SystemExit(any(m.version(name) != version for name, version in expected.items()))"; then
+raise SystemExit(analysis_url != Path(sys.argv[1]).read_text().split()[2] or any(m.version(name) != version for name, version in expected.items()))" "$ROOT_DIR/requirements-detect-rf.txt"; then
   "$BUILD_VENV/bin/python" -m pip install --disable-pip-version-check \
     "pyinstaller==$PYINSTALLER_VERSION" \
     "certifi==$CERTIFI_VERSION" \
@@ -300,7 +302,7 @@ raise SystemExit(any(m.version(name) != version for name, version in expected.it
     "matplotlib==$MATPLOTLIB_VERSION" \
     "pynapple==$PYNAPPLE_VERSION" \
     "numba==$NUMBA_VERSION" \
-    "pandas==$PANDAS_VERSION"
+    "pandas==$PANDAS_VERSION" -r "$ROOT_DIR/requirements-detect-rf.txt"
 fi
 "$BUILD_VENV/bin/python" -c \
   'import tkinter, tkinterdnd2, pynapple; from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg; print("Tk runtime:", tkinter.TkVersion, tkinterdnd2.__file__); print("Pynapple runtime:", pynapple.__version__)'
@@ -348,6 +350,8 @@ run_pyinstaller() {
     --specpath "$WORK_DIR" \
     --additional-hooks-dir "$PYINSTALLER_HOOKS" \
     --hidden-import pynapple \
+    --hidden-import RF.rflocate \
+    --hidden-import scipy.optimize \
     --hidden-import tkinter.simpledialog \
     --hidden-import AppKit \
     --hidden-import Foundation \

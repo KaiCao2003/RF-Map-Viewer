@@ -386,6 +386,24 @@ the utility and choose **Uninstall**. Open RF maps pick up the change immediatel
 If a tool window stays open, you can finish your work and close it. Installed
 tools also work offline.
 
+**Detect RF** analyzes the selected unit and the RF plot's time window.
+Choose **Whole-map baseline**, **Bottom two rows**, or **2D Gaussian**, select
+a polarity, then click **Detect**. Both baselines use presentation-normalized
+Hz and a signed SD threshold. The bottom rows follow the file's native order.
+**Smooth once** applies the analysis package's exposure-weighted spatial
+smoothing before thresholding.
+
+The Gaussian fits one axis-aligned field directly to spike counts, with
+presentation count × window duration as exposure. The default acceptance
+threshold is ΔBIC ≥ 10 against a constant rate. Its outline covers observed
+bins within half maximum. All three methods can return an empty mask.
+**Overlay** draws the current result on the RF map. After running multiple
+methods, **Highlight overlap** marks bins shared by all of them in purple.
+**Save As…** writes the selected method's mask, center and settings to an
+independent `.npz`. Use **Open Result…** for the same unit and time window.
+Source installs of this add-on use Python 3.12+ and `pip install '.[detect-rf]'`
+from the `python/` directory.
+
 **File Labels** displays labels below the RF plot. Open **Utilities → File
 Labels…** to add or remove custom labels, one per line. Every open view of
 the same file reloads when you save. The viewer warns before downloading the
