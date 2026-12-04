@@ -9798,7 +9798,7 @@ def run_addon_self_test(catalog_dir: Path, fixture: Path | None = None) -> None:
             from importlib import import_module
             from RF.rflocate import asrfmap
 
-            detector = import_module(store.module("detect_rf").__name__ + ".gaussian_detection")
+            detector = import_module(store.module("detect_rf").__name__ + ".analysis")
             y, x = np.mgrid[-3:4, -3:4]
             counts = np.rint(100 + 200 * np.exp(-(x * x + y * y) / 2))
             raw = replace(asrfmap(counts), presentation_counts=np.full_like(counts, 100))

@@ -4,12 +4,9 @@ from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
-from RF.rflocate import RFMap, RFMapList, RFResult, detect_rf, load_rf, save_rf, smooth_rf_maps
+from RF.rflocate import RFMap, RFMapList, RFResult, detect_gaussian_rf, detect_rf, load_rf, save_rf, smooth_rf_maps
 
 from rfmapping_viewer.rf_results import RFResultSource, load_saved_rf_result
-
-from .gaussian_detection import detect_gaussian_rf
-
 
 METHODS = {"Whole-map baseline": "global", "Bottom two rows": "bottom_row", "2D Gaussian": "gaussian"}
 
