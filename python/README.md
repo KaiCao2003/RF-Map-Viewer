@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.12.3`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.12.4`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -861,7 +861,7 @@ Opening the app without a path shows Welcome with an **Open…** button and rece
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.12.3` / `112003`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.12.4` / `112004`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh

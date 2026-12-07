@@ -1,3 +1,11 @@
+## Python 1.12.4
+
+Full edition for macOS Apple Silicon, build **112004**.
+
+- Open **Utilities → Add-ons…** to browse the official catalog on research.kaicao.me. Existing official installations can update from the new host. The viewer uses GitHub Releases when the static host is unreachable.
+- Choose **Sources → Add Source…** to subscribe to a publisher’s catalog. Installs and updates verify the package SHA-256 and remember its publisher.
+- Choose **Sources → Add-on Developer Guide** for a working example, a local testing workflow and instructions for publishing your own tools. The Python package includes the `rfmapping-addon-build` command.
+
 ## Python 1.12.3
 
 Full edition for macOS Apple Silicon (build **112003**) and Windows x64 (build **11203**). Windows downloads include an installer and a portable ZIP.

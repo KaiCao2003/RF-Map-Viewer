@@ -17,8 +17,8 @@ through versioned file contracts, principally the RF formats described in
 
 ## Component versions
 
-Python 1.12.3 runs on macOS Apple Silicon (build 112003) and Windows x64
-(build 11203). Swift 1.11.2 runs natively on macOS. Both
+The Python viewer targets macOS Apple Silicon at 1.12.4 (build 112004) and
+Windows x64 at 1.12.3 (build 11203). Swift 1.11.2 runs natively on macOS. Both
 desktop viewers can check GitHub for application updates. Open **Utilities →
 Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
 and generating probe and waveform companions. Use **Sync all windows** to link
