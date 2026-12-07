@@ -1,6 +1,6 @@
 # Python desktop add-on API
 
-An add-on declares its API version and contributions in `addons/catalog.json`.
+An add-on declares its API version and contributions in its publisher's JSON catalog.
 API versions 1 and 2 support commands and file labels. API 3 also supports
 extensions that operate on open documents. API 4 adds shared tab groups,
 view activation and keyboard commands. API 5 adds native RF snapshots and overlays.
@@ -15,6 +15,19 @@ For example, a menu command alone uses `"api_version": 1, "contributes": ["comma
 File Labels combines `command` and `file_labels` in API 2. Fast Switch uses
 `"api_version": 4, "contributes": ["command", "workspace"], "shortcut": "Primary+J"`.
 The menu, shortcut and toolbar button call the same session's `open_tool()`.
+
+| Feature to build | Minimum API | Public interfaces |
+| --- | --- | --- |
+| Open a tool or show computed labels | 1 | `open_tool(host)`, `file_labels(host, document)`, `host.active_document()`, `host.root`, `host.data_dir` |
+| Edit the RF file's custom labels | 2 | `document.file_labels`, `document.source_identity.verify_path()`, `host.labels_saved(path)` |
+| Synchronize views or customize unit navigation and toolbar actions | 3 | `activate_workspace(host)`, `host.workspace_documents()`, `document.capture()`, `document.apply()`, session events |
+| Compare grouped tabs or bind a keyboard command | 4 | `document.group_documents()`, `document.metadata_value()`, `document.activate()`, `host.set_document_group()`, `shortcut` |
+| Analyze a unit's RF counts and preview a mask | 5 | `document.rf_selection()`, `document.rf_detection_input()`, `document.set_rf_overlay()`, `document.clear_rf_overlay()` |
+
+The viewer runs installed Python packages with the desktop user's file access.
+The contribution list specifies which functions the viewer calls. File Labels
+limits its source edits to `rfmapFileLabels` metadata. The RF analysis inputs
+are read-only, and Detect RF writes results to a separate file.
 
 ## Host services
 
@@ -136,7 +149,71 @@ installed. Fast Switch reads the same group to find comparison pairs.
   `ADDON_SHORTCUT_KEYS`. Reserved keys and competing assignments leave the
   commands accessible from the menu.
 
-## Publish a catalog
+## Publish a JSON source
+
+Give users a stable HTTP or HTTPS URL that returns the catalog JSON. One source
+can list several add-ons. Each `id` is unique within that list. Catalog
+`schema` identifies the index format, `api_version` selects the viewer hooks,
+and `version` identifies the specific package bytes. Authors can validate
+the fields against the [catalog schema](addon-catalog.schema.json).
+
+This example describes a formatter that edits files in place. Replace the
+illustrative digest with the SHA-256 of the complete downloadable archive.
+
+```json
+{
+  "schema": 3,
+  "download_base_url": "packages/",
+  "addons": [
+    {
+      "id": "prettier",
+      "name": "Prettier",
+      "description": "Format the selected JSON file in place.",
+      "install_message": "Formatting permanently rewrites the selected file. Back it up first.",
+      "download_url": "prettier.addon",
+      "version": "1.0.1",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "api_version": 1,
+      "contributes": ["command"]
+    }
+  ]
+}
+```
+
+- A source at `https://example.org/tools/catalog.json` resolves the example
+  package to `https://example.org/tools/packages/prettier.addon`. The optional
+  `download_base_url` is a directory relative to the subscribed URL or an
+  absolute URL. Omitting it uses the catalog directory.
+- Each entry can also use a complete `download_url`, including a GitHub
+  release-asset URL. Published viewer indexes use `asset` as the relative
+  filename. An explicit `download_url` takes precedence.
+- Omit `install_message` or set it to `""` for an ordinary installation.
+  The viewer displays a nonblank message as plain text before downloading
+  an install or update. Cancel keeps the current installation.
+- Both `.addon` and `.zip` contain a ZIP archive with `__init__.py` at its
+  root. Place supporting modules and resources beside it and use relative
+  Python imports. Downloads may be up to 64 MiB, with 256 MiB unpacked.
+- The digest is 64 lowercase hex characters. The viewer verifies the archive
+  before installing it and again before loading its Python module from disk.
+  The checksum verifies the bytes supplied by the selected publisher. Install
+  executable packages from sources you trust.
+
+For a single-module command, run these commands from the directory containing
+the add-on's `__init__.py`. They create the package and print the digest for
+the catalog.
+
+```sh
+mkdir -p packages
+python -m zipfile -c packages/prettier.addon __init__.py
+python -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('packages/prettier.addon').read_bytes()).hexdigest())"
+```
+
+Publish the archive first, then publish the updated JSON with its version and
+digest. The viewer accepts an update from the catalog URL recorded at install.
+Changing a package's contents requires a newer three-part version. Removing a
+source leaves its packages available in **Sources → Installed add-ons**.
+
+## Publish the official catalog
 
 Put the package in `addons/<id>/`. Give its manifest entry a name,
 description, semantic version, API version, and contribution list. The

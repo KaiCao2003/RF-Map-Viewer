@@ -138,6 +138,32 @@ class MacOSAddonsTests(unittest.TestCase):
         self.wait_for(lambda: self.remove.called)
         self.remove.assert_called_once_with("roi")
 
+    def test_sources_toolbar_dispatches_selected_catalog_and_management_actions(self):
+        import AppKit as A
+
+        url = "https://lab.example/addons.json"
+        self.owner.source = url
+        self.owner.sources = (url,)
+        self.owner.source_choices = lambda: [("", "Official catalog"), (url, url)]
+        self.owner.select_source = Mock()
+        self.owner.add_source = Mock()
+        self.owner.remove_source = Mock()
+        view = self.view
+        self.owner.update()
+        self.assertEqual(view.sources_button.window(), view.window)
+        menu = view.sources_menu()
+        self.assertEqual(menu.itemWithTitle_(url).state(), A.NSControlStateValueOn)
+        for label, callback, args in (("Official catalog", self.owner.select_source, ("",)),
+                                      ("Add Source…", self.owner.add_source, ()),
+                                      ("Remove This Source", self.owner.remove_source, ())):
+            menu.performActionForItemAtIndex_(menu.indexOfItemWithTitle_(label))
+            self.wait_for(lambda: callback.called)
+            callback.assert_called_once_with(*args)
+        view.update({}, {}, True, "Checking source")
+        self.assertTrue(view.sources_button.isEnabled())
+        view.update({}, {}, True, "Installing", installing=True)
+        self.assertFalse(view.sources_button.isEnabled())
+
     def test_empty_and_keyboard_close(self):
         self.view.update({}, {}, False, "Catalog unavailable while offline.")
         self.owner.update()
