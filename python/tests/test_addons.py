@@ -1,6 +1,7 @@
 import hashlib
 import io
 import json
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -315,7 +316,7 @@ def test_manager_lists_available_tools_and_only_adds_an_installed_command(tmp_pa
 
     try:
         assert labels() == ["Add-ons…"]
-        with mock.patch.object(addons, "catalog", return_value=("addons-v1.0.0", {item.id: item})):
+        with mock.patch.object(addons, "desktop_catalog", return_value=("addons-v1.0.0", {item.id: item})):
             menu.invoke("Add-ons…")
             window = application.addons_window
             wait_for_job(window)
@@ -355,7 +356,7 @@ def test_file_labels_warns_before_download(tmp_path, updating):
         previous = replace(item, version="1.1.0", asset="file_labels-1.1.0.zip")
         store.install(previous, payload)
     before = store.installed()
-    with mock.patch.object(addons, "catalog", return_value=("addons-test", {item.id: item})):
+    with mock.patch.object(addons, "desktop_catalog", return_value=("addons-test", {item.id: item})):
         window = addons_window.AddonsWindow(tk_test_root(), store)
         try:
             wait_for_job(window)
@@ -410,13 +411,13 @@ def test_native_view_uses_shared_jobs_and_detaches_before_closing(tmp_path):
     view_class = mock.Mock()
     view = view_class.return_value
     with (mock.patch.object(addons_window, "_native_view_class", return_value=view_class),
-          mock.patch.object(addons, "catalog", return_value=("addons-v1.0.0", catalog)) as fetch_catalog):
+          mock.patch.object(addons, "desktop_catalog", return_value=("addons-v1.0.0", catalog)) as fetch_catalog):
         changed = mock.Mock()
         window = addons_window.AddonsWindow(root, addons.AddonStore(tmp_path), on_change=changed)
         owner, refresh, install, remove = view_class.call_args.args
         assert owner is window
         try:
-            view.update.assert_called_with({}, {}, True, "Checking GitHub releases…", installing=False)
+            view.update.assert_called_with({}, {}, True, "Checking official catalog…", installing=False)
             wait_for_job(window)
             view.update.assert_called_with(catalog, {}, False, "1 add-on · 0 installed", installing=False)
             changed.assert_not_called()
@@ -523,7 +524,7 @@ def test_subscribed_source_through_viewer_install_update_and_removal(tmp_path):
         viewer = gui.RFMViewer()
     app = viewer._app_root._rfm_application
     try:
-        with mock.patch.object(addons, "catalog", side_effect=OSError("Official catalog offline")):
+        with mock.patch.object(addons, "desktop_catalog", side_effect=OSError("Official catalog offline")):
             app.manage_addons()
             window = app.addons_window
             wait_for_job(window)
@@ -682,7 +683,7 @@ def test_switching_away_from_slow_source_and_adding_invalid_index(tmp_path):
 
     url = "https://lab.example/catalog.json"
     store = addons.AddonStore(tmp_path)
-    with mock.patch.object(addons, "catalog", side_effect=slow_official):
+    with mock.patch.object(addons, "desktop_catalog", side_effect=slow_official):
         window = AddonsWindow(tk_test_root(), store)
         try:
             with mock.patch.object(addons, "fetch", return_value=b'{"schema":3,"addons":[]}'):
@@ -698,4 +699,109 @@ def test_switching_away_from_slow_source_and_adding_invalid_index(tmp_path):
             assert window.source == url and window.catalog == {} and store.sources() == (url,)
         finally:
             release.set()
+            window.destroy()
+
+
+def test_static_official_source_updates_installed_releases_and_preserves_warning(tmp_path):
+    item, data = release_package("file_labels")
+    entry = vars(item).copy()
+    for field in ("source_url", "download_url", "install_message"):
+        del entry[field]
+    with mock.patch.object(addons, "fetch", return_value=json.dumps({"schema": 3, "addons": [entry]})) as fetch:
+        tag, items = addons.desktop_catalog()
+    fetch.assert_called_once_with(addons.OFFICIAL_CATALOG_URL)
+    update = items[item.id]
+    assert tag == "" and update.source_url == ""
+    assert update.download_url == addons.OFFICIAL_CATALOG_URL.replace("addon_list.json", item.asset)
+    assert "Back up the file before saving" in update.install_message
+    store = addons.AddonStore(tmp_path)
+    store.install(replace(item, version="1.0.0", asset="file_labels-1.0.0.zip"), data)
+    assert update.update_available(store.installed()[item.id])
+    store.install(update, data)
+    assert store.installed()[item.id] == update
+    assert addons.Addon.parse(vars(update) | {"source_url": addons.OFFICIAL_CATALOG_URL}) == update
+
+
+def test_official_source_uses_github_for_network_failure_only():
+    with (mock.patch.object(addons, "fetch", side_effect=OSError("offline")),
+          mock.patch.object(addons, "catalog", return_value=("addons-v1.5.0", {})) as github):
+        assert addons.desktop_catalog() == ("addons-v1.5.0", {})
+        github.assert_called_once_with()
+    with (mock.patch.object(addons, "fetch", return_value=b'{"schema":4}'),
+          mock.patch.object(addons, "catalog") as github):
+        with pytest.raises(ValueError, match="schema"):
+            addons.desktop_catalog()
+        github.assert_not_called()
+
+
+def test_build_example_catalog_and_run_it_on_document_and_welcome(tmp_path):
+    from addon_test_support import ROOT
+    from gui_test_support import tk_test_root
+    from rfmapping_viewer.addon_api import AddonDocument
+    from rfmapping_viewer.addon_builder import build_source
+
+    source = ROOT / "python/examples/addon-source/catalog.json"
+    output = tmp_path / "site"
+    index = build_source(source, output)
+    catalog_bytes = index.read_bytes()
+    assert build_source(source, output).read_bytes() == catalog_bytes
+    with mock.patch.object(addons, "fetch", return_value=catalog_bytes):
+        items = addons.catalog_from_url("https://lab.example/tools/addon_list.json")
+    item = items["document_info"]
+    store = addons.AddonStore(tmp_path / "profile")
+    store.install(item, (output / item.asset).read_bytes())
+    host = mock.Mock(root=tk_test_root())
+    for document, expected in ((None, "Open an RF document"), (AddonDocument(tmp_path / "map.rfmap", "ProbeA", (1, 2)), "Shanks: 1, 2")):
+        host.active_document.return_value = document
+        window = store.module(item.id).open_tool(host)
+        try:
+            assert expected in window.winfo_children()[0]["text"]
+        finally:
+            window.destroy()
+
+
+def test_builder_preserves_previous_index_on_invalid_path_or_replaced_version(tmp_path):
+    from addon_test_support import ROOT
+    from rfmapping_viewer.addon_builder import build_source
+
+    source = shutil.copytree(ROOT / "python/examples/addon-source", tmp_path / "authors")
+    manifest = source / "catalog.json"
+    output = tmp_path / "site"
+    index = build_source(manifest, output)
+    original = index.read_bytes()
+    item = json.loads(original)["addons"][0]
+    archive = output / item["asset"]
+    original_archive = archive.read_bytes()
+    (source / "document_info/__init__.py").write_text("# changed")
+    with pytest.raises(ValueError, match="Increase the version"):
+        build_source(manifest, output)
+    specs = json.loads(manifest.read_bytes())
+    specs["document_info"]["files"].append("../catalog.json")
+    manifest.write_text(json.dumps(specs))
+    with pytest.raises(ValueError, match="invalid package path"):
+        build_source(manifest, output)
+    assert index.read_bytes() == original and archive.read_bytes() == original_archive
+
+
+def test_official_url_pasted_in_gui_selects_default_and_exposes_author_guide(tmp_path):
+    from gui_test_support import tk_test_root
+    from rfmapping_viewer import addons_window
+
+    store = addons.AddonStore(tmp_path)
+    store.add_source(addons.OFFICIAL_CATALOG_URL)
+    with mock.patch.object(addons, "desktop_catalog", return_value=("", {})) as fetch:
+        window = addons_window.AddonsWindow(tk_test_root(), store)
+        try:
+            wait_for_job(window)
+            with mock.patch("tkinter.simpledialog.askstring", return_value=addons.OFFICIAL_CATALOG_URL):
+                window.add_source()
+            wait_for_job(window)
+            assert fetch.call_count == 2
+            assert window.source == "" and store.sources() == ()
+            if window.native_view is None:
+                with mock.patch("webbrowser.open") as browser:
+                    window._build_sources_menu()
+                    window.sources_menu.invoke("Add-on Developer Guide")
+                browser.assert_called_once_with(addons_window._DEVELOPER_GUIDE)
+        finally:
             window.destroy()

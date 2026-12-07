@@ -4,6 +4,7 @@ import queue
 import sqlite3
 import sys
 import threading
+import webbrowser
 from urllib.parse import urlsplit
 
 from rfmapping_viewer import addons
@@ -12,6 +13,11 @@ from rfmapping_viewer.tk_support import messagebox, tk, ttk
 
 
 _INSTALLED = "installed"
+# Pin the guide and its relative links to the author kit shipped with this viewer.
+_DEVELOPER_GUIDE = (
+    f"https://github.com/{addons.REPO}/blob/5e69b3423d52f7c8a4a0a081af05d49669640c7f/"
+    "contracts/python-addons.md#build-and-try-your-first-add-on"
+)
 
 
 def _native_view_class(window):
@@ -94,6 +100,11 @@ class AddonsWindow(tk.Toplevel):
         self.sources_menu.add_command(label="Add Source…", command=self.add_source)
         if self.source in self.sources:
             self.sources_menu.add_command(label="Remove This Source", command=self.remove_source)
+        self.sources_menu.add_separator()
+        self.sources_menu.add_command(label="Add-on Developer Guide", command=self.open_developer_guide)
+
+    def open_developer_guide(self):
+        webbrowser.open(_DEVELOPER_GUIDE)
 
     def add_source(self):
         from tkinter.simpledialog import askstring
@@ -221,6 +232,8 @@ class AddonsWindow(tk.Toplevel):
             self.after_cancel(self._poll_id)
             self._poll_id = None
             self.busy = False
+        if source == addons.OFFICIAL_CATALOG_URL:
+            source, subscribe = "", False
         if source == _INSTALLED:
             self.source, self.tag, self.catalog = source, "", {}
             self.status.set(f"{len(self.store.installed())} installed")
@@ -232,7 +245,7 @@ class AddonsWindow(tk.Toplevel):
 
         def load():
             if not source:
-                return addons.catalog()
+                return addons.desktop_catalog()
             return "", addons.catalog_from_url(source)
 
         def received(result):
@@ -243,7 +256,7 @@ class AddonsWindow(tk.Toplevel):
             self.tag, self.catalog = result
             count = len(self.catalog)
             self.status.set(f"{count} add-on{'s' if count != 1 else ''} · {len(self.store.installed())} installed")
-        self._job("Checking add-on source…" if source else "Checking GitHub releases…", load, received)
+        self._job("Checking add-on source…" if source else "Checking official catalog…", load, received)
 
     def _install(self, key):
         if self.busy or key not in self.catalog:

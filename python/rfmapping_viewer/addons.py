@@ -24,6 +24,7 @@ from zipfile import ZipFile
 import certifi
 
 REPO = "KaiCao2003/RF-Map-Viewer"
+OFFICIAL_CATALOG_URL = "https://research.kaicao.me/static/rfmapping/addon_list.json"
 API = f"https://api.github.com/repos/{REPO}"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -49,6 +50,14 @@ def http_url(value: str) -> str:
         if parts.scheme in {"http", "https"} and parts.hostname and parts.username is None:
             return parts._replace(fragment="").geturl()
     raise ValueError("Enter an HTTP or HTTPS URL without embedded credentials.")
+
+
+def package_asset(addon_id: str, version: str) -> str:
+    if not isinstance(addon_id, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", addon_id):
+        raise ValueError("An add-on ID must start with a lowercase letter and use lowercase letters, digits or underscores.")
+    if not isinstance(version, str) or not re.fullmatch(VERSION, version):
+        raise ValueError("Use a three-part add-on version, for example 1.0.0.")
+    return f"{addon_id}-{version}.zip"
 
 
 @dataclass(frozen=True)
@@ -89,11 +98,14 @@ class Addon:
                 and item.name.strip()
                 and (item.shortcut is None or isinstance(item.shortcut, str))
                 and type(item.api_version) is int and item.api_version >= 0
-                and re.fullmatch(r"[a-z][a-z0-9_]*", item.id)
-                and re.fullmatch(VERSION, item.version)
-                and item.asset == f"{item.id}-{item.version}.zip"
+                and item.asset == package_asset(item.id, item.version)
                 and re.fullmatch(r"[0-9a-f]{64}", item.sha256)):
             raise ValueError("Invalid add-on release metadata.")
+        if item.source_url == OFFICIAL_CATALOG_URL:
+            # Both official hosts update the same installed packages, including pre-source receipts.
+            item = replace(item, source_url="")
+        if not item.source_url and item.id == "file_labels" and item.api_version >= 2 and "install_message" not in value:
+            item = replace(item, install_message=_OLD_FILE_LABELS_MESSAGE)
         return item
 
     @property
@@ -201,13 +213,20 @@ def catalog_from_url(url: str) -> dict[str, Addon]:
             raise ValueError("Source packages must declare a positive api_version.")
         # Keep remote names out of profile paths. A URL like latest/prettier.addon can serve many versions.
         item = Addon.parse(dict(
-            entry, asset=f"{entry['id']}-{entry['version']}.zip",
+            entry, asset=package_asset(entry["id"], entry["version"]),
             source_url=url, download_url=http_url(urljoin(base, location)),
         ))
         if item.id in items:
             raise ValueError(f"Duplicate add-on ID in source: {item.id}")
         items[item.id] = item
     return items
+
+
+def desktop_catalog() -> tuple[str, dict[str, Addon]]:
+    try:
+        return "", catalog_from_url(OFFICIAL_CATALOG_URL)
+    except OSError:
+        return catalog()
 
 
 def catalog() -> tuple[str, dict[str, Addon]]:
@@ -239,12 +258,7 @@ def catalog() -> tuple[str, dict[str, Addon]]:
             raise
         if payload["schema"] != schema:
             raise ValueError("This catalog needs a newer RF Map Viewer.")
-        entries = []
-        for entry in payload["addons"]:
-            item = Addon.parse(dict(entry, source_url="", download_url=""))
-            if item.id == "file_labels" and item.api_version >= 2 and "install_message" not in entry:
-                item = replace(item, install_message=_OLD_FILE_LABELS_MESSAGE)
-            entries.append(item)
+        entries = [Addon.parse(dict(entry, source_url="", download_url="")) for entry in payload["addons"]]
         if all(item.asset in assets for item in entries):
             by_id = {item.id: item for item in entries}
             if len(by_id) != len(entries):
@@ -279,7 +293,9 @@ class AddonStore:
         with closing(sqlite3.connect(self._database)) as db:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sources'").fetchone():
                 return ()  # A different process is still creating the profile.
-            return tuple(url for url, in db.execute("SELECT url FROM sources ORDER BY rowid"))
+            return tuple(url for url, in db.execute(
+                "SELECT url FROM sources WHERE url != ? ORDER BY rowid", (OFFICIAL_CATALOG_URL,)
+            ))
 
     def add_source(self, url: str) -> None:
         with self._profile_transaction() as db:
