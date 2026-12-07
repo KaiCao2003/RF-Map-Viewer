@@ -35,7 +35,7 @@ offers cross-correlograms, ROI annotation, and companion generation through **Ad
 GitHub Actions builds the stable packages published on the
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases):
 
-- [Python 1.12.3 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.3/RF_Map_Viewer-python-1.12.3-full-macos-arm64.zip)
+- [Python 1.12.4 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.4/RF_Map_Viewer-python-1.12.4-full-macos-arm64.zip)
 - Python 1.12.3 for Windows x64 · [Installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.3/RF_Map_Viewer-python-1.12.3-full-windows-x64-build11203-setup.exe) · [Portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.3/RF_Map_Viewer-python-1.12.3-full-windows-x64-build11203-portable.zip)
 - [Swift 1.11.2 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.11.2)
 - [Web 1.10.4 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.4)
