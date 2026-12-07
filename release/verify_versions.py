@@ -335,8 +335,11 @@ def verify_sources(root: Path, manifest: dict[str, Any]) -> None:
         python_package = tomllib.load(stream)
     expect(
         python_package["project"].get("scripts"),
-        {"rfmapping-viewer": "rfmapping_gui:main"},
-        "Python stable command entry point",
+        {
+            "rfmapping-viewer": "rfmapping_gui:main",
+            "rfmapping-addon-build": "rfmapping_viewer.addon_builder:main",
+        },
+        "Python stable command entry points",
     )
     expect(
         python_package["tool"]["setuptools"].get("py-modules"),
