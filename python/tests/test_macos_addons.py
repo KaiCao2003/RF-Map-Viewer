@@ -146,6 +146,7 @@ class MacOSAddonsTests(unittest.TestCase):
         self.owner.sources = (url,)
         self.owner.source_choices = lambda: [("", "Official catalog"), (url, url)]
         self.owner.select_source = Mock()
+        self.owner.open_developer_guide = Mock()
         self.owner.add_source = Mock()
         self.owner.remove_source = Mock()
         view = self.view
@@ -155,6 +156,7 @@ class MacOSAddonsTests(unittest.TestCase):
         self.assertEqual(menu.itemWithTitle_(url).state(), A.NSControlStateValueOn)
         for label, callback, args in (("Official catalog", self.owner.select_source, ("",)),
                                       ("Add Source…", self.owner.add_source, ()),
+                                      ("Add-on Developer Guide", self.owner.open_developer_guide, ()),
                                       ("Remove This Source", self.owner.remove_source, ())):
             menu.performActionForItemAtIndex_(menu.indexOfItemWithTitle_(label))
             self.wait_for(lambda: callback.called)

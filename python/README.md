@@ -380,7 +380,8 @@ page-based output directories with a manifest. SVG embeds a lossless PNG.
 ### Install utilities
 
 Open **Utilities → Add-ons…** from Welcome or an open document. The official
-catalog loads from GitHub. Choose **Sources → Add Source…** and paste the URL
+catalog loads from [research.kaicao.me](https://research.kaicao.me/static/rfmapping/addon_list.json),
+with GitHub Releases available when the static host is unreachable. Choose **Sources → Add Source…** and paste the URL
 of a catalog JSON file to browse another publisher's add-ons. The viewer saves
 valid sources in your profile. Use **Sources** to switch catalogs and **Check
 for updates** to refresh the selected one. **Remove This Source** removes the
@@ -389,8 +390,9 @@ On macOS, choose **Get** or **Update** beside a utility.
 Use its **More options → Remove…** menu to uninstall it. On Windows, select
 the utility and choose **Uninstall**. Open RF maps pick up the change immediately.
 If a tool window stays open, you can finish your work and close it. Installed
-tools also work offline. Authors can publish a ZIP or `.addon` package and
-declare a message to show before installation. See the [add-on API and catalog format](../contracts/python-addons.md).
+tools also work offline. Choose **Sources → Add-on Developer Guide** for a
+working starter package and instructions for building, testing and publishing
+your own catalog. See the [add-on API and catalog format](../contracts/python-addons.md).
 
 **Detect RF** analyzes the selected unit and the RF plot's time window.
 Choose **Whole-map baseline**, **Bottom two rows**, or **2D Gaussian**, select

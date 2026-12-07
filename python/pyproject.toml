@@ -29,6 +29,7 @@ test = [
 
 [project.scripts]
 rfmapping-viewer = "rfmapping_gui:main"
+rfmapping-addon-build = "rfmapping_viewer.addon_builder:main"
 
 [tool.setuptools]
 py-modules = ["rfmapping_gui"]

@@ -1,0 +1,10 @@
+{
+  "document_info": {
+    "name": "Document Info",
+    "description": "Show the active RF file name, probe and shanks.",
+    "version": "1.0.0",
+    "api_version": 1,
+    "contributes": ["command"],
+    "files": ["__init__.py"]
+  }
+}

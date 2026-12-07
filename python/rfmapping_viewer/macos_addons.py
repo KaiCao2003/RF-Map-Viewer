@@ -66,6 +66,11 @@ class RFAddonActions(NSObject, protocols=[objc.protocolNamed("NSToolbarDelegate"
         view.events.submit(view.owner.remove_source)
 
     @objc.IBAction
+    def developerGuide_(self, sender):
+        view = self.presenter()
+        view.events.submit(view.owner.open_developer_guide)
+
+    @objc.IBAction
     def refresh_(self, sender):
         view = self.presenter()
         view.events.submit(view.refresh)
@@ -369,6 +374,8 @@ class NativeAddonsView:
         menu.addItemWithTitle_action_keyEquivalent_("Add Source…", "addSource:", "").setTarget_(self.actions)
         if self.owner.source in self.owner.sources:
             menu.addItemWithTitle_action_keyEquivalent_("Remove This Source", "removeSource:", "").setTarget_(self.actions)
+        menu.addItem_(A.NSMenuItem.separatorItem())
+        menu.addItemWithTitle_action_keyEquivalent_("Add-on Developer Guide", "developerGuide:", "").setTarget_(self.actions)
         return menu
 
     def show_sources(self, sender):

@@ -29,6 +29,43 @@ The contribution list specifies which functions the viewer calls. File Labels
 limits its source edits to `rfmapFileLabels` metadata. The RF analysis inputs
 are read-only, and Detect RF writes results to a separate file.
 
+## Build and try your first add-on
+
+The [Document Info example](../python/examples/addon-source) is a complete
+publisher source. Its `catalog.json` maps one stable ID to display metadata,
+a version, the hooks it contributes and the files to include. Each ID has its
+own package directory. Document Info implements `open_tool(host)`, reads
+the current document and returns a Tk window. It also works from Welcome.
+
+From a checkout with Python 3.11 or newer, copy the example and build it:
+
+```sh
+python -m pip install ./python
+cp -R python/examples/addon-source my-addons
+rfmapping-addon-build my-addons/catalog.json dist/my-addons
+python -m http.server 8000 --bind 127.0.0.1 --directory dist/my-addons
+```
+
+In **Utilities → Add-ons… → Sources → Add Source…**, enter
+`http://127.0.0.1:8000/addon_list.json`. Install **Document Info** and open
+it from **Utilities**. To try a change, edit
+`my-addons/document_info/__init__.py`, increase its three-part version in
+`catalog.json`, rerun the build command, then click **Check for updates** and
+**Update**. The build prints the generated catalog path.
+
+For your own tool, rename the ID and matching package directory, give it a
+display name and description, and choose the lowest API version that provides
+its hooks. List each module and resource in `files` using a path relative to
+the package root. The builder packages those files, verifies the manifest and
+computes each archive's SHA-256. It preserves existing versioned archives
+and writes the catalog after all archives are ready. Add another ID to the
+same manifest to publish a second tool.
+
+Share your add-ons by uploading the versioned ZIPs and then `addon_list.json`
+to the same HTTPS directory. Give colleagues the public catalog URL to paste
+into **Add Source…**. Publishing requires write access to your chosen host.
+The viewer needs only read access.
+
 ## Host services
 
 For RF detection, `document.rf_selection()` identifies the source, selected
@@ -220,8 +257,13 @@ description, semantic version, API version, and contribution list. The
 optional `symbol` and `tint` fields control its macOS catalog presentation.
 Increment its package version whenever its code changes.
 
-The `addons-vX.Y.Z` tag workflow builds each ZIP together with its SHA-256
-digest and publishes the release assets. The desktop checks the online
+The official source is
+[`research.kaicao.me/static/rfmapping/addon_list.json`](https://research.kaicao.me/static/rfmapping/addon_list.json).
+It serves the released schema 3 index and its versioned archives. The
+`addons-vX.Y.Z` tag workflow builds each ZIP with its SHA-256 and publishes
+the release assets on GitHub. An unavailable static host sends the viewer
+to the GitHub release catalog. Both locations share the official install
+identity, so existing installs receive updates. The desktop checks the online
 catalog when Add-ons opens and whenever the user chooses Check for Updates.
 Installing, updating, and removing providers refreshes the open documents.
 Installed packages work offline.
