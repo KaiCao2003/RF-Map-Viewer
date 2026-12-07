@@ -802,6 +802,6 @@ def test_official_url_pasted_in_gui_selects_default_and_exposes_author_guide(tmp
                 with mock.patch("webbrowser.open") as browser:
                     window._build_sources_menu()
                     window.sources_menu.invoke("Add-on Developer Guide")
-                browser.assert_called_once_with(f"https://github.com/{addons.REPO}/blob/main/contracts/python-addons.md")
+                browser.assert_called_once_with(addons_window._DEVELOPER_GUIDE)
         finally:
             window.destroy()

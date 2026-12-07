@@ -13,6 +13,11 @@ from rfmapping_viewer.tk_support import messagebox, tk, ttk
 
 
 _INSTALLED = "installed"
+# Pin the guide and its relative links to the author kit shipped with this viewer.
+_DEVELOPER_GUIDE = (
+    f"https://github.com/{addons.REPO}/blob/5e69b3423d52f7c8a4a0a081af05d49669640c7f/"
+    "contracts/python-addons.md#build-and-try-your-first-add-on"
+)
 
 
 def _native_view_class(window):
@@ -99,7 +104,7 @@ class AddonsWindow(tk.Toplevel):
         self.sources_menu.add_command(label="Add-on Developer Guide", command=self.open_developer_guide)
 
     def open_developer_guide(self):
-        webbrowser.open(f"https://github.com/{addons.REPO}/blob/main/contracts/python-addons.md")
+        webbrowser.open(_DEVELOPER_GUIDE)
 
     def add_source(self):
         from tkinter.simpledialog import askstring
