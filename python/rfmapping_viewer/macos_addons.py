@@ -47,6 +47,25 @@ class RFAddonContentView(RFAddonDocumentView):
 
 class RFAddonActions(NSObject, protocols=[objc.protocolNamed("NSToolbarDelegate")]):
     @objc.IBAction
+    def sources_(self, sender):
+        self.presenter().show_sources(sender)
+
+    @objc.IBAction
+    def selectSource_(self, sender):
+        view = self.presenter()
+        view.events.submit(view.owner.select_source, str(sender.representedObject()))
+
+    @objc.IBAction
+    def addSource_(self, sender):
+        view = self.presenter()
+        view.events.submit(view.owner.add_source)
+
+    @objc.IBAction
+    def removeSource_(self, sender):
+        view = self.presenter()
+        view.events.submit(view.owner.remove_source)
+
+    @objc.IBAction
     def refresh_(self, sender):
         view = self.presenter()
         view.events.submit(view.refresh)
@@ -65,16 +84,21 @@ class RFAddonActions(NSObject, protocols=[objc.protocolNamed("NSToolbarDelegate"
         self.presenter().confirm_removal(str(sender.representedObject()))
 
     def toolbarDefaultItemIdentifiers_(self, toolbar):
-        return [A.NSToolbarFlexibleSpaceItemIdentifier, "RFAddonsRefresh"]
+        return [A.NSToolbarFlexibleSpaceItemIdentifier, "RFAddonSources", "RFAddonsRefresh"]
 
     def toolbarAllowedItemIdentifiers_(self, toolbar):
         return self.toolbarDefaultItemIdentifiers_(toolbar)
 
     def toolbar_itemForItemIdentifier_willBeInsertedIntoToolbar_(self, toolbar, identifier, inserted):
+        if identifier == "RFAddonSources":
+            item = A.NSToolbarItem.alloc().initWithItemIdentifier_(identifier)
+            item.setLabel_("Sources")
+            item.setView_(self.presenter().sources_button)
+            return item
         if identifier != "RFAddonsRefresh":
             return None
         item = A.NSToolbarItem.alloc().initWithItemIdentifier_(identifier)
-        item.setLabel_("Check for Updates")
+        item.setLabel_("Refresh Add-ons")
         item.setView_(self.presenter().toolbar_control)
         return item
 
@@ -170,13 +194,17 @@ class NativeAddonsView:
         ])
 
     def _setup_toolbar(self):
+        self.sources_button = A.NSButton.buttonWithTitle_target_action_("Sources", self.actions, "sources:")
+        self.sources_button.setAccessibilityIdentifier_("addons-sources")
+        self.sources_button.setToolTip_("Choose or manage add-on sources")
+        self.sources_button.sizeToFit()
         self.toolbar_control = A.NSView.alloc().initWithFrame_(((0, 0), (34, 28)))
         self.refresh_button = A.NSButton.buttonWithImage_target_action_(
             _symbol("arrow.clockwise", 14), self.actions, "refresh:")
         self.refresh_button.setFrame_(self.toolbar_control.bounds())
         self.refresh_button.setBordered_(False)
-        self.refresh_button.setToolTip_("Check for Updates")
-        self.refresh_button.setAccessibilityLabel_("Check for Updates")
+        self.refresh_button.setToolTip_("Refresh Add-ons")
+        self.refresh_button.setAccessibilityLabel_("Refresh Add-ons")
         self.refresh_button.setAccessibilityIdentifier_("addons-refresh")
         self.toolbar_control.addSubview_(self.refresh_button)
         self.progress = A.NSProgressIndicator.alloc().initWithFrame_(((9, 6), (16, 16)))
@@ -193,11 +221,12 @@ class NativeAddonsView:
         self.window.setToolbar_(self.toolbar)
         self.window.setTitle_("Add-ons")
 
-    def update(self, items, installed, busy, status):
+    def update(self, items, installed, busy, status, *, installing=False):
         if self.items != items or self.installed != installed:
             self._rebuild(items, installed)
         for button in self.buttons.values():
             button.setEnabled_(not busy)
+        self.sources_button.setEnabled_(not installing)
         self.refresh_button.setHidden_(busy)
         if busy:
             self.progress.setAccessibilityLabel_(status or "Checking for Updates")
@@ -206,7 +235,7 @@ class NativeAddonsView:
             self.progress.stopAnimation_(None)
         # Surface errors in the window as well as the toolbar accessibility text.
         self.window.setSubtitle_(status if items or busy else "")
-        self.refresh_button.setToolTip_(status or "Check for Updates")
+        self.refresh_button.setToolTip_(status or "Refresh Add-ons")
         self.empty.setStringValue_(("" if busy else status) or ("Checking for add-ons…" if busy else "No add-ons available."))
         self.empty.setHidden_(bool(items))
         self.group.setHidden_(not items)
@@ -274,7 +303,7 @@ class NativeAddonsView:
             button.setControlSize_(A.NSControlSizeSmall)
             button.widthAnchor().constraintGreaterThanOrEqualToConstant_(60).setActive_(True)
             controls.append(self._register_button(button, item, title.lower(), f"{title} {item.name}"))
-        if current:
+        if current and current.source_url == item.source_url:
             button = A.NSButton.buttonWithImage_target_action_(_symbol("ellipsis.circle", 16), self.actions, "options:")
             button.setBordered_(False)
             button.setContentTintColor_(A.NSColor.secondaryLabelColor())
@@ -328,6 +357,22 @@ class NativeAddonsView:
         remove.setTarget_(self.actions)
         remove.setRepresentedObject_(sender.identifier())
         menu.popUpMenuPositioningItem_atLocation_inView_(None, (0, 0), sender)
+
+    def sources_menu(self):
+        menu = A.NSMenu.alloc().initWithTitle_("Sources")
+        for key, label in self.owner.source_choices():
+            item = menu.addItemWithTitle_action_keyEquivalent_(label, "selectSource:", "")
+            item.setTarget_(self.actions)
+            item.setRepresentedObject_(key)
+            item.setState_(A.NSControlStateValueOn if key == self.owner.source else A.NSControlStateValueOff)
+        menu.addItem_(A.NSMenuItem.separatorItem())
+        menu.addItemWithTitle_action_keyEquivalent_("Add Source…", "addSource:", "").setTarget_(self.actions)
+        if self.owner.source in self.owner.sources:
+            menu.addItemWithTitle_action_keyEquivalent_("Remove This Source", "removeSource:", "").setTarget_(self.actions)
+        return menu
+
+    def show_sources(self, sender):
+        self.sources_menu().popUpMenuPositioningItem_atLocation_inView_(None, (0, 0), sender)
 
     def confirm_removal(self, key):
         item = self.installed.get(key)

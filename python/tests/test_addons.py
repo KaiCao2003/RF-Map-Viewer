@@ -1,8 +1,11 @@
 import hashlib
 import io
 import json
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 from urllib.error import HTTPError
 from zipfile import ZipFile
@@ -413,13 +416,13 @@ def test_native_view_uses_shared_jobs_and_detaches_before_closing(tmp_path):
         owner, refresh, install, remove = view_class.call_args.args
         assert owner is window
         try:
-            view.update.assert_called_with({}, {}, True, "Checking GitHub releases…")
+            view.update.assert_called_with({}, {}, True, "Checking GitHub releases…", installing=False)
             wait_for_job(window)
-            view.update.assert_called_with(catalog, {}, False, "1 add-on · 0 installed")
+            view.update.assert_called_with(catalog, {}, False, "1 add-on · 0 installed", installing=False)
             changed.assert_not_called()
             with mock.patch.object(addons, "fetch", return_value=payload) as fetch:
                 install(item.id)
-                view.update.assert_called_with(catalog, {}, True, f"Downloading {item.name}…")
+                view.update.assert_called_with(catalog, {}, True, f"Downloading {item.name}…", installing=True)
                 with mock.patch.object(addons_window.messagebox, "showinfo"):
                     window.request_close()
                 assert window.winfo_exists()
@@ -427,14 +430,14 @@ def test_native_view_uses_shared_jobs_and_detaches_before_closing(tmp_path):
                 wait_for_job(window)
                 fetch.assert_called_once_with(f"{addons.DOWNLOAD}/addons-v1.0.0/{item.asset}")
                 fetch_catalog.assert_called_once()
-            view.update.assert_called_with(catalog, catalog, False, f"{item.name} {item.version} installed.")
+            view.update.assert_called_with(catalog, catalog, False, f"{item.name} {item.version} installed.", installing=False)
             changed.assert_called_once_with()
             fetch_catalog.side_effect = OSError("Catalog offline")
             refresh()
             wait_for_job(window)
-            view.update.assert_called_with(catalog, catalog, False, "Catalog offline")
+            view.update.assert_called_with(catalog, catalog, False, "Catalog offline", installing=False)
             remove(item.id)
-            view.update.assert_called_with(catalog, {}, False, f"{item.name} removed.")
+            view.update.assert_called_with(catalog, {}, False, f"{item.name} removed.", installing=False)
             assert changed.call_count == 2
             refresh()
             callback = window._poll_id
@@ -473,3 +476,226 @@ def test_earlier_window_sync_receipt_can_be_updated():
     assert not previous.compatible and "Update Window Sync" in previous.version_label(previous)
     assert current.compatible and current.update_available(previous)
     assert replace(previous, id="another_workspace").compatible
+
+
+def test_subscribed_source_through_viewer_install_update_and_removal(tmp_path):
+    import rfmapping_gui as gui
+    from gui_test_support import tk_test_root
+    from rfmapping_viewer import addons_window
+
+    site = tmp_path / "site"
+    packages = site / "packages"
+    packages.mkdir(parents=True)
+    requests = []
+
+    class Handler(SimpleHTTPRequestHandler):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, directory=site, **kwargs)
+
+        def log_message(self, *args):
+            requests.append(self.path)
+
+    def package(version):
+        buffer = io.BytesIO()
+        with ZipFile(buffer, "w") as archive:
+            archive.writestr("__init__.py", "def open_tool(host):\n"
+                             f"    (host.data_dir / 'invoked').write_text('{version}')\n")
+        return buffer.getvalue()
+
+    archive_path = packages / "prettier.addon"
+    archive_path.write_bytes(package("1.0.1"))
+    entry = dict(id="prettier", name="Prettier", description="Format JSON.",
+                 install_message="Formatting rewrites the file. Back it up first.",
+                 download_url="prettier.addon", version="1.0.1", sha256=hashlib.sha256(archive_path.read_bytes()).hexdigest(),
+                 api_version=1, contributes=["command"])
+    index = site / "catalog.json"
+    def publish():
+        index.write_text(json.dumps({"schema": 3, "download_base_url": "packages", "addons": [entry]}))
+    publish()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/catalog.json"
+    profile = tmp_path / "profile"
+    tk_test_root()
+    with mock.patch.object(gui, "viewer_settings_path", return_value=profile / "settings.json"):
+        viewer = gui.RFMViewer()
+    app = viewer._app_root._rfm_application
+    try:
+        with mock.patch.object(addons, "catalog", side_effect=OSError("Official catalog offline")):
+            app.manage_addons()
+            window = app.addons_window
+            wait_for_job(window)
+        with mock.patch("tkinter.simpledialog.askstring", return_value=url):
+            if window.native_view is None:
+                window._build_sources_menu()
+                window.sources_menu.invoke("Add Source…")
+            else:
+                window.add_source()
+            wait_for_job(window)
+        item = window.catalog["prettier"]
+        assert item.download_url == url.replace("catalog.json", "packages/prettier.addon")
+        assert item.source_url == url and window.sources == (url,)
+        assert addons.AddonStore(app.addons.root).sources() == (url,)
+        with mock.patch.object(addons_window.messagebox, "askokcancel", side_effect=[False, True]) as prompt:
+            window._install(item.id)
+            assert prompt.call_args.kwargs["detail"] == entry["install_message"]
+            assert requests == ["/catalog.json"] and not app.addons.installed()
+            window._install(item.id)
+            wait_for_job(window, installed=item.id)
+        assert requests[-1] == "/packages/prettier.addon"
+        app.open_addon(item.id)
+        marker = profile / "addon-data/prettier/invoked"
+        assert marker.read_text() == "1.0.1"
+
+        updated = package("1.0.2")
+        entry.update(version="1.0.2", sha256=hashlib.sha256(updated).hexdigest(), install_message="")
+        publish()
+        window._fetch()
+        wait_for_job(window)
+        with mock.patch.object(addons_window.messagebox, "askokcancel", side_effect=AssertionError("empty warning")):
+            window._install(item.id)
+            wait_for_job(window)
+            assert "SHA-256" in window.status.get()
+            assert app.addons.installed()[item.id] == item
+            archive_path.write_bytes(updated)
+            window._install(item.id)
+            wait_for_job(window)
+        app.open_addon(item.id)
+        assert marker.read_text() == "1.0.2"
+
+        entry.update(version="9.0.0", name="Another publisher's formatter")
+        (site / "second.json").write_text(json.dumps({"schema": 3, "addons": [entry]}))
+        second = url.replace("catalog.json", "second.json")
+        window.select_source(second, subscribe=True)
+        wait_for_job(window)
+        assert addons.AddonStore(app.addons.root).sources() == (url, second)
+        before = requests.copy()
+        window._install(item.id)
+        window._remove(item.id)
+        assert requests == before and app.addons.installed()[item.id].source_url == url
+        window.remove_source()
+        assert app.addons.sources() == (url,)
+        window.select_source(url)
+        wait_for_job(window)
+        window.remove_source()
+        assert not app.addons.sources() and item.id in window.items
+        window._remove(item.id)
+        assert not app.addons.installed() and marker.exists()
+    finally:
+        app.quit()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_source_index_requires_compatible_metadata_and_resolves_publisher_urls():
+    base = vars(release_package("ccg")[0]).copy()
+    for field in ("download_url", "source_url", "install_message"):
+        del base[field]
+    url = "https://lab.example/catalog/addons.json"
+
+    def read(entries, **options):
+        document = dict(schema=3, addons=entries) | options
+        with mock.patch.object(addons, "fetch", return_value=json.dumps(document)):
+            return addons.catalog_from_url(url)
+
+    item = read([base])[base["id"]]
+    assert item.source_url == url and item.download_url == url.replace("addons.json", item.asset)
+    assert item.install_message == ""
+    absolute = "https://cdn.example/releases/latest/tool.addon?download=1"
+    direct = read([base | {"download_url": absolute, "source_url": "https://claimed.example"}],
+                  download_base_url="https://elsewhere.example/packages")[base["id"]]
+    assert direct.download_url == absolute and direct.source_url == url
+    assert read([base], download_base_url="https://cdn.example/releases")[base["id"]].download_url == (
+        f"https://cdn.example/releases/{item.asset}")
+    assert not read([base | {"api_version": addons.ADDON_API_VERSION + 1}])[base["id"]].compatible
+    for entries in ([base, base], [base | {"api_version": 0}], [base | {"sha256": ""}],
+                    [base | {"download_url": "file:///package.addon"}], [{"name": "Incomplete"}]):
+        with pytest.raises(ValueError):
+            read(entries)
+    with pytest.raises(ValueError, match="schema"):
+        read([base], schema=42)
+
+
+def test_same_id_from_two_sources_cannot_replace_installed_package(tmp_path):
+    item, payload = release_package("ccg")
+    first, second = (replace(item, source_url=f"https://{host}.example/addons.json")
+                     for host in ("first", "second"))
+    store = addons.AddonStore(tmp_path)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(addons.AddonStore(tmp_path).install, entry, payload) for entry in (first, second)]
+    errors = [task.exception() for task in tasks if task.exception()]
+    assert len(errors) == 1 and "another source" in str(errors[0])
+    installed = store.installed()[item.id]
+    other = second if installed == first else first
+    update = replace(other, version="9.0.0", asset="ccg-9.0.0.zip")
+    assert not update.update_available(installed)
+    assert installed.source_url in update.version_label(installed)
+    with pytest.raises(ValueError, match="another source"):
+        store.install(update, payload)
+    with pytest.raises(ValueError, match="changed"):
+        store.remove(other)
+    assert store.installed()[item.id] == installed
+
+
+def test_verified_but_incomplete_archive_keeps_previous_install(tmp_path):
+    item, payload = release_package("roi")
+    store = addons.AddonStore(tmp_path)
+    store.install(item, payload)
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr("README.txt", "Missing entrypoint")
+    data = buffer.getvalue()
+    update = replace(item, version="2.0.0", asset="roi-2.0.0.zip", sha256=hashlib.sha256(data).hexdigest())
+    with pytest.raises(ValueError, match="__init__.py"):
+        store.install(update, data)
+    assert store.installed() == {item.id: item}
+
+
+def test_published_file_labels_without_install_message_retains_backup_warning():
+    item, _ = release_package("file_labels")
+    entry = vars(item).copy()
+    del entry["install_message"]
+    tag = "addons-v1.5.0"
+    responses = [
+        [{"ref": "refs/tags/" + tag}],
+        {"tag_name": tag, "draft": False, "prerelease": False, "assets": [
+            {"name": name, "state": "uploaded"} for name in ("addons-v3.json", item.asset)]},
+        {"schema": 3, "addons": [entry]},
+    ]
+    with mock.patch.object(addons, "fetch", side_effect=map(json.dumps, responses)):
+        assert "Back up the file before saving." in addons.catalog()[1][item.id].install_message
+
+
+def test_switching_away_from_slow_source_and_adding_invalid_index(tmp_path):
+    from gui_test_support import tk_test_root
+    from rfmapping_viewer.addons_window import AddonsWindow
+
+    release = threading.Event()
+    finished = threading.Event()
+    def slow_official():
+        release.wait(4)
+        finished.set()
+        return "official", {"roi": release_package("roi")[0]}
+
+    url = "https://lab.example/catalog.json"
+    store = addons.AddonStore(tmp_path)
+    with mock.patch.object(addons, "catalog", side_effect=slow_official):
+        window = AddonsWindow(tk_test_root(), store)
+        try:
+            with mock.patch.object(addons, "fetch", return_value=b'{"schema":3,"addons":[]}'):
+                window.select_source(url, subscribe=True)
+                wait_for_job(window)
+            assert window.source == url and store.sources() == (url,)
+            release.set()
+            assert finished.wait(4)
+            with mock.patch.object(addons, "fetch", return_value=b"<html>Repository page</html>"):
+                window.select_source("https://lab.example/repo", subscribe=True)
+                wait_for_job(window)
+            assert "must return a JSON catalog" in window.status.get()
+            assert window.source == url and window.catalog == {} and store.sources() == (url,)
+        finally:
+            release.set()
+            window.destroy()
