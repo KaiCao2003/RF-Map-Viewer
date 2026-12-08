@@ -293,6 +293,40 @@ def test_shared_statistics_keep_each_polarity_threshold_and_detection_status(sta
     assert "2D inhibitory" in inspector_text(app)
 
 
+def test_initial_grey_zero_sd_and_missing_file_have_distinct_statuses(stats_app):
+    app = stats_app
+    pane = app.results_pane
+    for dimension, multiplier in (("2d", 4.5), ("1d", 1.3)):
+        result = pane.cache.result(dimension, "excitatory")
+        write_result(pane.source, dimension, ids=(7, 8), mask=np.zeros_like(result.mask), manifest_changes={
+            **result.manifest, "detector_algorithm": "initial-grey-firing-rate-z-v1",
+            "parameters": {**result.manifest["parameters"], "reference": "grey", "cluster_forming_z": multiplier},
+            "baseline": {"unit_ids": [8, 7], "mean_hz": [2., 0.], "sd_hz": [1., 0.],
+                         "mean_scope": "initial_grey", "sd_scope": "initial_grey", "sd_ddof": 1},
+        })
+    inspector = show_all_results(app)
+    subtitle = app.rf_map_subtitle_label.cget("text")
+    assert "Not testable (grey SD = 0)" in subtitle
+    assert "Result file missing" in subtitle
+    text = "\n".join(map(card_text, inspector.summary_cards))
+    assert text.count("Not testable") == 2
+    assert text.count("Undefined (grey baseline SD = 0)") == 2
+    assert text.count("Result file missing") == 2
+    assert "initial grey screen" in text
+    assert "SD = 0 Hz" not in text and "No RF detected" not in text
+    assert "Configured threshold: mean + 4.5 × SD" in inspector_text(app)
+    draw(app, "results")
+    assert "Not testable" in pane.status.get() and "No detected bins" not in pane.status.get()
+
+    app._set_selected_unit_id(8)
+    app._update_all()
+    app.update()
+    text = "\n".join(map(card_text, inspector.summary_cards))
+    assert "No RF detected" in text
+    assert "mean + 4.5 × SD = 6.5 Hz" in text and "mean + 1.3 × SD = 3.3 Hz" in text
+    assert "Not testable" not in text
+
+
 def test_smoothed_polarities_share_one_baseline_and_show_two_numeric_thresholds(stats_app):
     app = stats_app
     original = app.results_pane.cache.result("2d", "excitatory")

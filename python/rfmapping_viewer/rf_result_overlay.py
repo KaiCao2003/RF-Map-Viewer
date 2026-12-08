@@ -27,7 +27,7 @@ class RFResultOverlayCache:
     def __init__(self, source: RFResultSource):
         self.source = source
         self._results: dict[tuple[str, str], SavedRFResult | None] = {}
-        self._errors: dict[tuple[str, str], str] = {}
+        self._errors: dict[tuple[str, str], tuple[str, str]] = {}
 
     def clear(self) -> None:
         self._results.clear()
@@ -44,12 +44,17 @@ class RFResultOverlayCache:
                 self._results[key] = load_saved_rf_result(self.source, dimension=dimension, rf_type=rf_type)
             except (OSError, ValueError, TypeError, KeyError) as error:
                 self._results[key] = None
-                self._errors[key] = str(error)
+                label = "Result file missing" if isinstance(error, FileNotFoundError) else "Cannot read result"
+                self._errors[key] = label, str(error)
         return self._results[key]
 
-    def error(self, dimension: str, rf_type: str) -> str | None:
+    def load_failure(self, dimension: str, rf_type: str) -> tuple[str, str] | None:
         self.result(dimension, rf_type)
         return self._errors.get((dimension, rf_type))
+
+    def error(self, dimension: str, rf_type: str) -> str | None:
+        failure = self.load_failure(dimension, rf_type)
+        return failure[1] if failure else None
 
     def get(self, unit_id: int, *, mode: str = "Both", rf_type: str = "excitatory") -> RFResultOverlay:
         if mode not in RF_RESULT_OVERLAY_MODES or rf_type not in RF_RESULT_OVERLAY_POLARITIES:

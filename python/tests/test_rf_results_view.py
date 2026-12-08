@@ -129,16 +129,16 @@ def test_saved_result_selectors_share_cache_and_reload_without_a_second_canvas(s
         assert pane.controls.master is controls_host
         assert not hasattr(pane, "canvas")
         pane.set_unit(42)
-        assert pane.status.get() == "excitatory 2D unavailable"
+        assert pane.status.get() == "excitatory 2D — Result file missing"
         write_result(source)
         pane.refresh()
         changed.assert_called_once_with()
         assert pane.cache.get(42, mode="2D").available
-        assert pane.status.get() == "0–200 ms"
+        assert pane.status.get() == "Saved 0–200 ms"
         assert "Unit 42" in pane.details.get()
         pane.dimension.set("Both")
         pane._selection_changed()
-        assert pane.status.get() == "0–200 ms · excitatory 1D unavailable"
+        assert pane.status.get() == "Saved 0–200 ms · excitatory 1D — Result file missing"
         assert changed.call_count == 2
         pane.set_document(None)
         pane.set_unit(None)
@@ -165,9 +165,12 @@ def test_result_summaries_distinguish_negative_missing_and_qc_filtered_results(s
         pane.set_unit(42)
         summary, = pane.summaries
         assert summary.status_kind == "unavailable"
-        assert summary.status == "Result unavailable"
+        assert summary.status == "Result file missing"
         assert str(source.path.parent) not in summary.status
         assert summary.warning
+        source.path.with_suffix(".npz").write_bytes(b"invalid result")
+        pane.refresh()
+        assert pane.summaries[0].status == "Cannot read result"
         path, manifest = write_result(source)
         pane.refresh()
         summary, = pane.summaries
@@ -187,15 +190,18 @@ def test_result_summaries_distinguish_negative_missing_and_qc_filtered_results(s
         assert summary.status_kind == "empty"
         assert summary.status == "No RF detected"
         assert summary.detected_bins == 0
+        assert pane.status.get().endswith("No detected bins")
         pane.set_unit(99)
         summary, = pane.summaries
         assert summary.status_kind == "missing_unit"
+        assert "Unit not saved" in pane.status.get()
         assert summary.detected_bins is None
         write_summary(source, path, manifest)
         pane.refresh()
         summary, = pane.summaries
         assert summary.status_kind == "excluded"
         assert summary.status == "Excluded by QC"
+        assert "Excluded by QC" in pane.status.get()
         pane.update_details(layers=[])
         assert pane.summaries == []
     finally:

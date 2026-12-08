@@ -155,6 +155,13 @@ class RFInspector(tk.Toplevel):
             status_style = "InspectorDetection.TLabel" if result.status_kind == "detected" else self._caption
             status = ttk.Label(item, text=result.status, style=status_style)
             status.grid(row=0, column=1, sticky="e")
+            if result.detected_bins is None:
+                name = ttk.Label(item, text=result.rf_type.capitalize(), style=self._label)
+                name.grid(row=0, column=0, sticky="w")
+                for widget in (item, status, name):
+                    self._bind_result_scroll(widget)
+                row += 1
+                continue
             stats = result.statistics
             threshold_label = "candidate" if stats is not None and stats.candidate_threshold else "threshold"
             name = ttk.Label(item, text=f"{result.rf_type.capitalize()} {threshold_label}", style=self._label)

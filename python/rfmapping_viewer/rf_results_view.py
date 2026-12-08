@@ -68,6 +68,8 @@ def _result_summary(result: SavedRFResult, unit_id: int, statistics: ResultStati
         status_kind, status = "excluded", "Excluded by QC"
     elif saved is None:
         status_kind, status = "missing_unit", "Unit not saved"
+    elif detected_bins == 0 and unit_id in result.untestable_grey_units:
+        status_kind, status = "untestable", "Not testable"
     elif detected_bins == 0:
         status_kind, status = "empty", "No RF detected"
     else:
@@ -238,15 +240,14 @@ class RFResultsPane(ttk.Frame):
             selections = [(rf_type, dimension) for dimension in dimensions]
         else:
             selections = [layer.split("_") for layer in layers]
-        intervals, unavailable, details = [], [], []
+        intervals, details = [], []
         for rf_type, dimension in selections:
             result = self.cache.result(dimension, rf_type)
             if result is None:
-                unavailable.append(f"{rf_type} {dimension.upper()}")
-                error = self.cache.error(dimension, rf_type) or "No saved result"
+                label, error = self.cache.load_failure(dimension, rf_type)
                 details.append(error)
                 self.summaries.append(ResultSummary(
-                    dimension, rf_type, self.unit_id, "unavailable", "Result unavailable", warning=error,
+                    dimension, rf_type, self.unit_id, "unavailable", label, warning=error,
                 ))
                 continue
             interval = result.manifest["time_range_s"]
@@ -254,14 +255,13 @@ class RFResultsPane(ttk.Frame):
             if text not in intervals:
                 intervals.append(text)
             saved = result.for_unit(self.unit_id)
-            if saved is None:
-                unavailable.append(f"{rf_type} {dimension.upper()}")
             parameters = result.manifest["parameters"]
             qc = result.unit_qc(self.unit_id)
-            details.append(f"{dimension.upper()} {rf_type} · {text}\n{result.path}")
-            details.append(f"Unit {self.unit_id}: " + (f"{int(saved[0].sum())} detected bins" if saved is not None else "not in saved results"))
             statistics = result_statistics(result, self.data, self.unit_id) if include_statistics else None
-            self.summaries.append(_result_summary(result, self.unit_id, statistics))
+            summary = _result_summary(result, self.unit_id, statistics)
+            self.summaries.append(summary)
+            details.append(f"{dimension.upper()} {rf_type} · {text}\n{result.path}")
+            details.append(f"Unit {self.unit_id}: {summary.status}")
             if saved is not None:
                 if include_statistics:
                     details.append(result_statistics_text(result, self.data, self.unit_id, statistics=statistics))
@@ -280,8 +280,16 @@ class RFResultsPane(ttk.Frame):
                 details.append(result.summary_warning)
         if intervals:
             details.append("Coordinates use this RF document; source fingerprint is unavailable.")
-        status = " · ".join(intervals)
-        if unavailable:
-            status += (" · " if status else "") + "/".join(unavailable) + " unavailable"
-        self.status.set(status)
+        notices = {}
+        all_empty = bool(self.summaries) and all(row.status_kind == "empty" for row in self.summaries)
+        for row in self.summaries:
+            if row.status_kind == "detected" or row.status_kind == "empty" and (layers is not None or all_empty):
+                continue
+            reason = "Not testable (grey SD = 0)" if row.status_kind == "untestable" else row.status
+            notices.setdefault(reason, []).append(f"{row.rf_type} {row.dimension.upper()}")
+        parts = ["Saved " + " / ".join(intervals)] if intervals else []
+        parts.extend(f"{'/'.join(names)} — {status}" for status, names in notices.items())
+        if layers is None and all_empty:
+            parts.append("No detected bins")
+        self.status.set(" · ".join(parts))
         self.details.set("\n\n".join(details))

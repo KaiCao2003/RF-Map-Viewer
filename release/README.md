@@ -45,7 +45,7 @@ component tag and artifact name:
 
 | Component | Release | Tag | Channel |
 | --- | --- | --- | --- |
-| Python stable (macOS Apple Silicon) | `1.12.4` | `python-v1.12.4` | stable |
+| Python stable (macOS Apple Silicon) | `1.12.5` | `python-v1.12.5` | stable |
 | Python stable (Windows x64) | `1.12.3` | `python-v1.12.3` | stable |
 | Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
 | Web | `1.10.4` | `web-v1.10.4` | stable |

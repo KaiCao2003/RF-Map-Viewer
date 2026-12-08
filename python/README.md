@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.12.4`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.12.5`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -195,6 +195,10 @@ selected result layer. Excitatory and inhibitory results with the same saved
 baseline share one mean/SD row, followed by their separate thresholds. The
 baseline describes the saved analysis window and processing, such as
 **Smoothing 1**; changing the current display controls does not change it.
+For initial grey-screen detection, a saved SD of zero makes the z-score
+undefined. The RF view and Inspector mark the layer **Not testable** and
+keep the recorded mean and SD visible in Inspector. A missing result file
+and a unit excluded by QC each have their own status.
 For older files without saved detector statistics, computed current-source
 mean/SD do not reconstruct the original detector statistics. Missing or
 unsupported window/reference provenance is shown as unavailable.
@@ -868,7 +872,7 @@ Opening the app without a path shows Welcome with an **Open…** button and rece
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.12.4` / `112004`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.12.5` / `112005`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh

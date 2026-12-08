@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
@@ -91,6 +92,42 @@ class SavedRFResult:
         except ValueError:
             return None
         return {name: qc[name][index] for name in ("zero_bins", "valid_bins", "keep")}
+
+    def saved_baseline_arrays(self) -> tuple[list[int], list[float], list[float]] | None:
+        baseline = self.manifest.get("baseline")
+        if not isinstance(baseline, dict) or not {"mean_hz", "sd_hz"}.intersection(baseline):
+            return None
+        if self.manifest.get("response_units") != "Hz":
+            raise ValueError("saved baseline statistics do not identify Hz units")
+        ids, means, sds = (baseline.get(key) for key in ("unit_ids", "mean_hz", "sd_hz"))
+        if (not isinstance(ids, list) or not ids or any(type(value) is not int for value in ids)
+                or len(set(ids)) != len(ids) or not isinstance(means, list) or not isinstance(sds, list)
+                or len(ids) != len(means) or len(ids) != len(sds)):
+            raise ValueError("saved mean/SD arrays are not aligned with unique baseline unit IDs")
+        if any(type(value) not in (int, float) or not np.isfinite(value) for value in means + sds):
+            raise ValueError("saved mean/SD values must be finite numbers")
+        if any(value < 0 for value in sds):
+            raise ValueError("saved SD values must be nonnegative")
+        return ids, means, sds
+
+    @cached_property
+    def untestable_grey_units(self) -> frozenset[int]:
+        # The initial-grey z detector requires a positive per-unit SD at every position.
+        parameters = self.manifest["parameters"]
+        if (parameters.get("reference") != "grey" or parameters.get("is_shuffle") is not False
+                or self.manifest.get("detector_algorithm") not in (
+                    "initial-grey-firing-rate-z-v1", "gui-smoothing1-initial-grey-firing-rate-z-v1",
+                )):
+            return frozenset()
+        try:
+            arrays = self.saved_baseline_arrays()
+        except ValueError:
+            # The Inspector reports invalid metadata separately from detection outcomes.
+            return frozenset()
+        if arrays is None:
+            return frozenset()
+        ids, _, sds = arrays
+        return frozenset(uid for uid, sd in zip(ids, sds) if sd == 0)
 
 
 def _uses_kind_directory(source: Path, layout_pattern: str) -> bool:

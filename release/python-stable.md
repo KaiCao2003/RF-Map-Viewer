@@ -1,3 +1,10 @@
+## Python 1.12.5
+
+Full edition for macOS Apple Silicon, build **112005**.
+
+- **Sync all windows** and **Window Sync** groups now share the **RF overlap** switch and the selected excitatory and inhibitory 1D/2D layers. Choose which controls to share in **Settings → Sync**. Each document displays its own saved detections.
+- **Inspector → Saved results** identifies the initial grey screen as the baseline. A zero grey-screen SD makes the z-score undefined. The RF view and Inspector mark the affected layer **Not testable**. Missing result files and units excluded by QC have separate labels.
+
 ## Python 1.12.4
 
 Full edition for macOS Apple Silicon, build **112004**.

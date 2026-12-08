@@ -7127,7 +7127,7 @@ class RFMViewer(tk.Frame):
             self.inspector_window.set_results(pane.details.get())
         if not result_only and pane.status.get():
             self.rf_map_subtitle_label.configure(
-                text=f"{self._current_matrix_label()} · Saved {pane.status.get()}"
+                text=f"{self._current_matrix_label()} · {pane.status.get()}"
             )
         for index, (mode, polarity) in enumerate(selections):
             self._draw_saved_rf_polarity(mode, polarity, result_only=result_only, legend_y=12 + index * 20)
@@ -7139,8 +7139,6 @@ class RFMViewer(tk.Frame):
         canvas = self.canvases["rf"]
         if not overlay.available:
             return
-        if result_only and not overlay.flags.any():
-            pane.status.set(pane.status.get() + " · No detected bins")
         layout = self._canvas_layouts["rf"]
         if polarity == "excitatory":
             colors = {1: self.settings.rf_result_overlay_2d_color,
