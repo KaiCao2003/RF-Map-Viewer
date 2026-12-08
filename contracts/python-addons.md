@@ -145,9 +145,12 @@ updated package receives a fresh session.
   `session.toolbar_action(document)` returns the button's
   `(label, enabled, status_text)`, or `None` to omit it.
 
-A handle's `capture()` returns a `ViewerSyncState`. Use `apply(state)` for a
-full view or `apply(state, fields)` for selected changes. `changed_fields()`
-compares two snapshots and `merging()` applies selected changes to a snapshot.
+A handle's `capture()` returns a `ViewerSyncState`. Use `apply(state)` for
+all controls enabled in **Settings → Sync**, or `apply(state, fields)` for a
+subset. `changed_fields()` includes newly enabled controls and reports a
+`sync_fields` change when the selection changes. `merging()` updates the
+shared snapshot. Capture the receiving document's new baseline after applying
+changes so it reflects that document's supported values.
 Unit selection uses cluster IDs and timeline selections use milliseconds.
 `apply_settings(settings)` applies settings to a view for the session.
 `select_unit(unit_id, unavailable=False)`, `restore_selection()`, and

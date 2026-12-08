@@ -3094,10 +3094,11 @@ class RFMViewer(tk.Frame):
     def _set_workspace_unit(self, unit_id: int, *, unavailable: bool = False) -> None:
         if self.spatial_region is not None and unit_id not in self._unit_navigation_ids():
             self.spatial_region = None
+        if unit_id != self._selected_unit_id_value():
+            self.selected_cell = None
         self._set_selected_unit_id(unit_id)
         if unavailable:
             self.unit_idx.set(-1)
-        self.selected_cell = None
         self._update_all()
 
     def _capture_pairing_state(self) -> ViewerSyncState:
@@ -3131,6 +3132,9 @@ class RFMViewer(tk.Frame):
             selected_tab = "rf"
 
         return ViewerSyncState(
+            sync_fields=frozenset(self.settings.sync_fields),
+            rf_overlay_enabled=self.settings.rf_result_overlay_enabled,
+            rf_overlay_layers=self.settings.rf_result_overlay_layers,
             unit_id=self._selected_unit_id_value(),
             value_mode=value_mode,
             timeline_bin_center_ms=self._time_group_center_ms(current_bin),
@@ -3309,6 +3313,13 @@ class RFMViewer(tk.Frame):
                 self.y_bins_var.set(max(1, min(self.data.n_y, int(state.y_bins))))
             if "smoothing" in fields:
                 self.smooth_radius_var.set(max(0, min(3, int(state.smooth_radius))))
+            if "rf_overlay" in fields:
+                self.settings = replace(self.settings, rf_result_overlay_enabled=state.rf_overlay_enabled)
+                self.rf_result_overlay_enabled_var.set(state.rf_overlay_enabled)
+            if "rf_overlay_layers" in fields:
+                self.settings = replace(self.settings, rf_result_overlay_layers=state.rf_overlay_layers)
+                for layer, variable in self.rf_result_overlay_vars.items():
+                    variable.set(layer in state.rf_overlay_layers)
             if "flip_y" in fields:
                 self.flip_y_var.set(bool(state.flip_y))
             if "palette" in fields:
@@ -3506,6 +3517,7 @@ class RFMViewer(tk.Frame):
         *,
         persist: bool,
         broadcast: bool,
+        fields: frozenset[str] = PAIR_SYNC_ALL_FIELDS,
     ) -> bool:
         previous = self.settings
         if persist:
@@ -3514,21 +3526,40 @@ class RFMViewer(tk.Frame):
             except OSError as exc:
                 messagebox.showerror("Could not save settings", str(exc), parent=self)
                 return False
-            opening_mode_changed = self._app_root._rfm_settings.open_files_in_tabs != settings.open_files_in_tabs
+            defaults = self._app_root._rfm_settings
+            opening_mode_changed = defaults.open_files_in_tabs != settings.open_files_in_tabs
             self._app_root._rfm_settings = settings
             if opening_mode_changed:
                 for workspace in {doc.workspace for doc in self._app_root._rfm_viewer_windows}:
                     workspace.refresh()
-            for window in self._ready_viewers():
+            for window in self._app_root._rfm_viewer_windows:
                 if window is not self:
                     window.settings = replace(
                         window.settings, visible_tabs=settings.visible_tabs,
                         open_files_in_tabs=settings.open_files_in_tabs,
                         default_viewer_tab=settings.default_viewer_tab,
                         rf_result_layout_pattern=settings.rf_result_layout_pattern,
+                        sync_fields=settings.sync_fields,
                     )
-                    window.results_pane.set_layout_pattern(settings.rf_result_layout_pattern)
-                    window._sync_tab_visibility()
+                    if window._viewer_ready:
+                        window.results_pane.set_layout_pattern(settings.rf_result_layout_pattern)
+                        window._sync_tab_visibility()
+            if defaults.sync_fields != settings.sync_fields:
+                self.settings = replace(previous, sync_fields=settings.sync_fields)
+                # Publish the active view first. Each other group seeds its own newly shared controls.
+                ready = self._ready_viewers()
+                ready.sort(key=lambda window: window is not self)
+                unit_was_shared = "unit" in defaults.sync_fields
+                share_unit = "unit" in settings.sync_fields
+                for window in ready:
+                    if unit_was_shared and not share_unit:
+                        window._restore_local_unit_selection()
+                    window._publish_pairing_state_if_changed()
+                    if unit_was_shared != share_unit:
+                        window._sync_unit_combo()
+                self._app_root._rfm_application.refresh_workspace_controls()
+                if replace(defaults, sync_fields=settings.sync_fields) == settings:
+                    return True
 
         self.settings = settings
         if not self._viewer_ready:
@@ -3547,32 +3578,38 @@ class RFMViewer(tk.Frame):
         previous_pair_apply = self._pair_apply_in_progress
         self._pair_apply_in_progress = True
         try:
-            self.show_probe_layout_var.set(settings.show_probe_layout)
-            self.show_tuning_curve_var.set(settings.show_tuning_curve)
-            self.show_waveform_var.set(settings.show_waveform)
             value_mode = settings.rf_value_mode
             if not self.data.supports_value_mode(value_mode):
                 value_mode = VALUE_MODE_COUNT
-            self.value_mode_var.set(value_mode)
-            self._reset_rf_window_defaults()
-            self.time_res_ms_var.set(format_ms(settings.rf_time_resolution_ms))
-            self.x_bins_var.set(min(self.data.n_x, settings.rf_x_bins or self.data.n_x))
-            self.y_bins_var.set(min(self.data.n_y, settings.rf_y_bins or self.data.n_y))
-            self.smooth_radius_var.set(settings.rf_smooth_radius)
-            self.flip_y_var.set(settings.rf_flip_y)
-            self.palette_var.set(settings.rf_palette)
-            self.polar_radius_var.set(settings.rf_polar_radius)
-            self.polar_layout_var.set(settings.rf_polar_layout)
-            self.rf_result_overlay_enabled_var.set(settings.rf_result_overlay_enabled)
-            for layer, variable in self.rf_result_overlay_vars.items():
-                variable.set(layer in settings.rf_result_overlay_layers)
-            self.rgb_mode_var.set(settings.rf_rgb_mode)
-            self.tuning_plot_mode_var.set(settings.tuning_plot_mode)
-            self.tuning_layout_var.set(settings.tuning_layout)
-            self.tuning_display_bins_var.set(settings.tuning_display_bins)
-            self.tuning_smoothing_var.set(settings.tuning_smoothing)
-            self.tuning_smooth_sigma_var.set(settings.tuning_smooth_sigma)
-            self.tuning_compare_scale_var.set(settings.tuning_compare_scale)
+            for field, variable, value in (
+                ("value_mode", self.value_mode_var, value_mode),
+                ("time_resolution", self.time_res_ms_var, format_ms(settings.rf_time_resolution_ms)),
+                ("x_bins", self.x_bins_var, min(self.data.n_x, settings.rf_x_bins or self.data.n_x)),
+                ("y_bins", self.y_bins_var, min(self.data.n_y, settings.rf_y_bins or self.data.n_y)),
+                ("smoothing", self.smooth_radius_var, settings.rf_smooth_radius),
+                ("flip_y", self.flip_y_var, settings.rf_flip_y),
+                ("palette", self.palette_var, settings.rf_palette),
+                ("polar_radius", self.polar_radius_var, settings.rf_polar_radius),
+                ("spatial_format", self.polar_layout_var, settings.rf_polar_layout),
+                ("delay_rgb", self.rgb_mode_var, settings.rf_rgb_mode),
+                ("rf_overlay", self.rf_result_overlay_enabled_var, settings.rf_result_overlay_enabled),
+                ("tuning_display", self.tuning_plot_mode_var, settings.tuning_plot_mode),
+                ("tuning_display", self.tuning_layout_var, settings.tuning_layout),
+                ("tuning_display", self.tuning_display_bins_var, settings.tuning_display_bins),
+                ("tuning_display", self.tuning_smoothing_var, settings.tuning_smoothing),
+                ("tuning_display", self.tuning_smooth_sigma_var, settings.tuning_smooth_sigma),
+                ("tuning_display", self.tuning_compare_scale_var, settings.tuning_compare_scale),
+                ("optional_views", self.show_probe_layout_var, settings.show_probe_layout),
+                ("optional_views", self.show_tuning_curve_var, settings.show_tuning_curve),
+                ("optional_views", self.show_waveform_var, settings.show_waveform),
+            ):
+                if field in fields:
+                    variable.set(value)
+            if "rf_range" in fields:
+                self._reset_rf_window_defaults()
+            if "rf_overlay_layers" in fields:
+                for layer, variable in self.rf_result_overlay_vars.items():
+                    variable.set(layer in settings.rf_result_overlay_layers)
             if tuning_session_changed:
                 with self.data._hd_tuning_lock:
                     self.data._hd_tuning = None
@@ -3585,13 +3622,14 @@ class RFMViewer(tk.Frame):
                 self._tuning_curve_error = None
                 self._tuning_curve_candidate = None
                 self._tuning_auto_visibility = True
-            mode_changed = (
+            mode_changed = "optional_views" in fields and (
                 self.waveform_channel_mode_var.get()
                 != settings.waveform_channel_mode
             )
-            self.waveform_channel_mode_var.set(settings.waveform_channel_mode)
+            if mode_changed:
+                self.waveform_channel_mode_var.set(settings.waveform_channel_mode)
             if mode_changed or (
-                old_show_waveform and not settings.show_waveform
+                old_show_waveform and not self.show_waveform_var.get()
             ):
                 self.waveform_payload = None
                 self._waveform_payload_key = None
@@ -3604,13 +3642,13 @@ class RFMViewer(tk.Frame):
 
             self._sync_optional_view_visibility(redraw=False)
             self._sync_tab_visibility()
-            if settings.show_probe_layout and self.probe_geometry is None:
+            if self.show_probe_layout_var.get() and self.probe_geometry is None:
                 should_load_probe = settings.auto_load_probe_layout and (
                     not old_show_probe or not previous.auto_load_probe_layout
                 )
                 if should_load_probe:
                     needs_optional_autoload = True
-            if settings.show_tuning_curve and self.tuning_curve_data is None:
+            if self.show_tuning_curve_var.get() and self.tuning_curve_data is None:
                 should_load_tuning = settings.auto_load_tuning_curve and (
                     tuning_session_changed
                     or not old_show_tuning

@@ -8,7 +8,7 @@ import os
 import re
 import sys
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Mapping
 
@@ -26,6 +26,7 @@ from rfmapping_viewer.constants import (
     HD_BIN_DIVISORS,
     HD_RAW_BIN_COUNT,
     PALETTES,
+    PAIR_SYNC_ALL_FIELDS,
     POLAR_RADIUS_MODES,
     SETTINGS_SCHEMA_VERSION,
     TUNING_LAYOUTS,
@@ -34,6 +35,7 @@ from rfmapping_viewer.constants import (
     VALUE_MODE_RATE,
     VIEWER_TABS,
     WAVEFORM_CHANNEL_MODES,
+    WINDOW_SYNC_OPTIONS,
 )
 
 
@@ -127,6 +129,16 @@ class ViewerSettings:
     tuning_compare_scale: bool = False
     auto_update: bool = True
     open_files_in_tabs: bool = False
+    sync_fields: tuple[str, ...] = tuple(sorted(PAIR_SYNC_ALL_FIELDS))
+
+    def for_synced_window(self, current: ViewerSettings) -> ViewerSettings:
+        """Keep the receiving document's preferences for unchecked sync controls."""
+        return replace(self, **{
+            name: getattr(current, name)
+            for section in WINDOW_SYNC_OPTIONS.values()
+            for field, _, names in section if field not in self.sync_fields
+            for name in names
+        })
 
     @classmethod
     def from_mapping(cls, payload: object) -> ViewerSettings:
@@ -199,6 +211,9 @@ class ViewerSettings:
             tuple(layer for layer in RF_RESULT_OVERLAY_LAYERS if layer in requested_layers)
             if isinstance(requested_layers, (list, tuple)) else ()
         )
+        requested_sync = payload.get("sync_fields", defaults.sync_fields)
+        sync_fields = (tuple(key for key in defaults.sync_fields if key in requested_sync)
+                       if isinstance(requested_sync, (list, tuple)) else defaults.sync_fields)
         viewer_tab = payload.get("default_viewer_tab", defaults.default_viewer_tab)
         if viewer_tab not in VIEWER_TABS:
             viewer_tab = defaults.default_viewer_tab
@@ -234,6 +249,7 @@ class ViewerSettings:
         return cls(
             auto_update=boolean("auto_update"),
             open_files_in_tabs=boolean("open_files_in_tabs"),
+            sync_fields=sync_fields,
             show_tuning_curve=boolean("show_tuning_curve"),
             auto_load_tuning_curve=boolean("auto_load_tuning_curve"),
             tuning_curve_session=positive_integer("tuning_curve_session"),

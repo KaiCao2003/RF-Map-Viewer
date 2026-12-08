@@ -10,11 +10,13 @@ import pytest
 
 import rfmapping_gui as gui
 import rfmapping_viewer.inspector as inspector_module
+from addon_test_support import select_sync_partners
 from gui_test_support import current_rf_payload, tk_test_root
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.rf_results import RFResultSource
 from rfmapping_viewer.settings import ViewerSettings, load_viewer_settings, save_viewer_settings
 from rfmapping_viewer.tk_support import TK_AVAILABLE, tk, ttk
+from test_document_reload_tk import wait_for
 from test_rf_results import write_result
 
 
@@ -433,6 +435,118 @@ def test_overlay_last_selection_is_saved_without_other_window_settings(app):
     expected = replace(expected, rf_result_overlay_enabled=True)
     assert load_viewer_settings(app._app_root._rfm_settings_path) == expected
     assert app._app_root._rfm_settings == expected
+
+
+@pytest.mark.parametrize("grouped", [False, True], ids=["all-windows", "named-group"])
+def test_synced_overlays_draw_each_documents_own_mask(app, tmp_path, grouped):
+    other_path = tmp_path / "other.json"
+    other_path.write_bytes(app.data.path.read_bytes())
+    source = replace(RFResultSource.from_document(app.data), path=other_path)
+    mask = np.zeros((2, 2, 3), dtype=np.uint8)
+    mask[0, 1, 1] = 1
+    write_result(source, ids=(7, 8), mask=mask)
+    other = app._open_json_window(other_path)
+    try:
+        other._toggle_rf_result_overlay(None)
+        app.rf_result_overlay_checks["excitatory_1d"].invoke()
+        if grouped:
+            select_sync_partners(app, [other])
+        else:
+            app._toggle_basic_sync()
+        draw(app, "rf")
+        draw(other, "rf")
+        assert set(native_overlay(app)) == {"rf-source-0-0", "rf-source-1-2"}
+        assert set(native_overlay(other)) == {"rf-source-1-1"}
+        assert other.rf_result_overlay_enabled_var.get()
+        assert not other.rf_result_overlay_vars["excitatory_1d"].get()
+
+        other._toggle_rf_result_overlay(None)
+        assert not app.rf_result_overlay_enabled_var.get()
+        assert not native_overlay(app)
+        other.rf_result_overlay_checks["inhibitory_2d"].invoke()
+        assert app.rf_result_overlay_vars["inhibitory_2d"].get()
+        app._toggle_rf_result_overlay(None)
+        assert set(native_overlay(other)) == {"rf-source-1-1"}
+    finally:
+        other.destroy()
+
+
+@pytest.mark.parametrize("grouped", [False, True], ids=["all-windows", "named-group"])
+def test_settings_select_what_to_sync_in_a_live_session(app, tmp_path, grouped):
+    other_path = tmp_path / "other.json"
+    payload = json.loads(app.data.path.read_text())
+    payload["unitPool"] = [8, 9]
+    other_path.write_text(json.dumps(payload))
+    other = app._open_json_window(other_path)
+    try:
+        if grouped:
+            select_sync_partners(app, [other])
+        else:
+            app._toggle_basic_sync()
+        assert app._unit_navigation_ids() == [7, 8, 9]
+        root = app._app_root
+        root._rfm_active_viewer = app
+        app._show_settings()
+        window = root._rfm_settings_window
+        window.notebook.select(window._tab_widget_by_name["Sync"])
+        for var in window.sync_field_vars.values():
+            var.set(False)
+        window._commit(close=False)
+        assert load_viewer_settings(root._rfm_settings_path).sync_fields == ()
+        assert other._unit_navigation_ids() == [8, 9]
+        assert other._selected_unit_id_value() == 8
+        app._toggle_rf_result_overlay(None)
+        app.rf_result_overlay_checks["excitatory_1d"].invoke()
+        other._step_unit(1)
+        other.palette_var.set("Viridis")
+        other._on_control_changed()
+        assert app._selected_unit_id_value() == 7
+        assert app.palette_var.get() == "Gray"
+        assert other.rf_result_overlay_enabled_var.get()
+        assert other.rf_result_overlay_vars["excitatory_1d"].get()
+
+        # Saving an unrelated RF preference cannot reset a peer's unchecked controls.
+        window.rf_flip_y_var.set(True)
+        window._commit(close=False)
+        assert other.palette_var.get() == "Viridis"
+        assert not other.flip_y_var.get()
+        assert other.rf_result_overlay_enabled_var.get()
+        assert other.rf_result_overlay_vars["excitatory_1d"].get()
+        assert other._selected_unit_id_value() == 9
+
+        window.sync_field_vars["rf_overlay"].set(True)
+        window._commit(close=False)
+        assert not other.rf_result_overlay_enabled_var.get()
+        assert other.rf_result_overlay_vars["excitatory_1d"].get()
+        window.sync_field_vars["rf_overlay_layers"].set(True)
+        window.sync_field_vars["unit"].set(True)
+        window._save()
+        assert other._selected_unit_id_value() == 7
+        assert other._unit_navigation_ids() == [7, 8, 9]
+        assert not other.rf_result_overlay_vars["excitatory_1d"].get()
+        assert load_viewer_settings(root._rfm_settings_path).sync_fields == ("rf_overlay", "rf_overlay_layers", "unit")
+        # Redraw a reloaded document and join a fresh one with a local palette.
+        other._reload_current_document()
+        wait_for(other, lambda: not other._reload_active)
+        assert app._selected_unit_id_value() == other._selected_unit_id_value() == 7
+        assert not other.rf_result_overlay_enabled_var.get()
+        assert other.settings.rf_result_overlay_layers == app.settings.rf_result_overlay_layers
+        app.palette_var.set("Viridis")
+        app._on_control_changed()
+        late = app._open_json_window(app.data.path)
+        try:
+            if grouped:
+                root._rfm_application.set_document_group(
+                    app.workspace_document, [other.workspace_document, late.workspace_document])
+            assert late.palette_var.get() == "Gray"
+            app._toggle_rf_result_overlay(None)
+            late.update()
+            assert late.rf_result_overlay_enabled_var.get()
+            assert set(native_overlay(late)) == {"rf-source-0-0", "rf-source-1-2"}
+        finally:
+            late.destroy()
+    finally:
+        other.destroy()
 
 
 @pytest.mark.parametrize("polar", [False, True])

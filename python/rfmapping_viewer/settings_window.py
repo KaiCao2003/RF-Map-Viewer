@@ -17,6 +17,7 @@ from rfmapping_viewer.constants import (
     VIEWER_TABS,
     WAVEFORM_CHANNEL_MODE_BY_LABEL,
     WAVEFORM_CHANNEL_MODE_LABELS,
+    WINDOW_SYNC_OPTIONS,
 )
 from rfmapping_viewer.display import format_ms
 from rfmapping_viewer.keyboard import bind_action
@@ -52,9 +53,9 @@ class SettingsValidationError(ValueError):
 class SettingsWindow(tk.Toplevel):
     """Single native-style settings window shared by all viewer windows."""
 
-    TAB_NAMES = ("General", "RF Map", "Waveform", "Tuning Curve", "Paths")
+    TAB_NAMES = ("General", "RF Map", "Waveform", "Tuning Curve", "Sync", "Paths")
     TAB_SYMBOLS = {"General": "gearshape", "RF Map": "square.grid.2x2", "Waveform": "waveform",
-                   "Tuning Curve": "scope", "Paths": "folder"}
+                   "Tuning Curve": "scope", "Sync": "arrow.triangle.2.circlepath", "Paths": "folder"}
 
     def __init__(self, owner: RFMViewer, updates: DesktopUpdates | None = None):
         self.owner = owner
@@ -86,6 +87,10 @@ class SettingsWindow(tk.Toplevel):
         return result
 
     def _create_variables(self, settings: ViewerSettings) -> None:
+        self.sync_field_vars = {
+            key: tk.BooleanVar(self, value=key in settings.sync_fields)
+            for section in WINDOW_SYNC_OPTIONS.values() for key, _, _ in section
+        }
         self.open_files_in_tabs_var = tk.BooleanVar(self, value=settings.open_files_in_tabs)
         self.rf_result_layout_pattern_var = tk.StringVar(self, value=settings.rf_result_layout_pattern)
         self.rf_result_path_preview_var = tk.StringVar()
@@ -194,13 +199,15 @@ class SettingsWindow(tk.Toplevel):
         rf_map = self._new_tab("RF Map")
         waveform = self._new_tab("Waveform")
         tuning = self._new_tab("Tuning Curve")
+        sync = self._new_tab("Sync")
         paths = self._new_tab("Paths")
         self._build_general_tab(general)
         self._build_rf_tab(rf_map)
         self._build_waveform_tab(waveform)
         self._build_tuning_tab(tuning)
+        self._build_sync_tab(sync)
         self._build_paths_tab(paths)
-        for tab in (general, rf_map, waveform, tuning, paths):
+        for tab in (general, rf_map, waveform, tuning, sync, paths):
             self._style_form(tab)
         self.notebook.bind("<<NotebookTabChanged>>", self._remember_selected_tab)
         self._install_form_scrolling()
@@ -352,6 +359,17 @@ class SettingsWindow(tk.Toplevel):
                     if isinstance(widget, widget_type):
                         widget.configure(style=role)
                         break
+
+    def _build_sync_tab(self, tab: ttk.Frame) -> None:
+        ttk.Label(tab, text="Choose what to share between synced documents.").grid(
+            row=0, column=0, columnspan=2, sticky="w")
+        row = 1
+        for title, options in WINDOW_SYNC_OPTIONS.items():
+            self._section_label(tab, title, row)
+            for index, (key, label, _) in enumerate(options):
+                ttk.Checkbutton(tab, text=label, variable=self.sync_field_vars[key]).grid(
+                    row=row + 1 + index // 2, column=index % 2, sticky="w", padx=(0, 16), pady=2)
+            row += 1 + (len(options) + 1) // 2
 
     def _build_paths_tab(self, tab: ttk.Frame) -> None:
         self._section_label(tab, "Saved RF result paths", 0)
@@ -959,6 +977,7 @@ class SettingsWindow(tk.Toplevel):
         except ValueError as exc:
             raise SettingsValidationError("Paths", str(exc)) from exc
         return ViewerSettings(
+            sync_fields=tuple(sorted(key for key, var in self.sync_field_vars.items() if var.get())),
             open_files_in_tabs=bool(self.open_files_in_tabs_var.get()),
             auto_update=self._app_root._rfm_settings.auto_update,
             show_tuning_curve=bool(self.show_tuning_curve_var.get()),

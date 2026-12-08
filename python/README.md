@@ -303,6 +303,13 @@ across all open windows and tabs. New RF documents join while sync is on.
 Click **Stop syncing all** to resume independent navigation. Basic sync starts
 off and turns off when fewer than two RF documents remain.
 
+In **Settings → Sync**, choose which controls to share. **RF overlay visibility**
+shares the **RF overlap** switch. **RF overlay layers** shares the checked
+excitatory and inhibitory 1D/2D layers. Each document draws its own saved
+results. All controls are checked by default. Saving a newly checked control
+shares its current value from the active document with its synced peers.
+The same choices apply to named Window Sync groups.
+
 Install **Window Sync** in **Utilities → Add-ons…** to sync each named tab
 group independently. To select members, open **Sync…** and Command-click on macOS
 or Ctrl-click the documents to include. The active document supplies the
