@@ -200,18 +200,23 @@ class WorkspaceDocument:
         return self._viewer._capture_pairing_state()
 
     def apply(self, state: ViewerSyncState, fields: frozenset[str] | None = None):
+        fields = state.sync_fields if fields is None else fields & state.sync_fields
+        if not fields:
+            return
         if fields == frozenset({"timeline_scroll"}):
             self._viewer._apply_pairing_scroll_fraction(state.timeline_scroll_fraction)
-        elif fields is None:
-            self._viewer._apply_pairing_state(state)
         else:
             self._viewer._apply_pairing_state(state, fields)
 
     def apply_settings(self, settings: ViewerSettings):
-        self._viewer._apply_viewer_settings(settings, persist=False, broadcast=False)
+        self._viewer._apply_viewer_settings(settings.for_synced_window(self._viewer.settings),
+                                           persist=False, broadcast=False, fields=frozenset(settings.sync_fields))
 
     def select_unit(self, unit_id: int, unavailable: bool = False):
-        self._viewer._set_workspace_unit(unit_id, unavailable=unavailable)
+        if "unit" in self._viewer.settings.sync_fields:
+            self._viewer._set_workspace_unit(unit_id, unavailable=unavailable)
+        else:
+            self.restore_selection()
 
     def restore_selection(self):
         self._viewer._restore_local_unit_selection()
@@ -321,11 +326,14 @@ class AddonRuntime:
                 logging.getLogger(__name__).exception("Cannot dispatch %s to %s", event, item.id)
 
     def navigation_units(self, document: WorkspaceDocument):
-        if self.basic_sync.enabled:
+        fields = self.application.root._rfm_settings.sync_fields
+        if self.basic_sync.enabled and "unit" in fields:
             units = self.basic_sync.navigation_units(document)
             if units is not None:
                 return units
         for item, session in self._workspace_hooks():
+            if item.id == "window_sync" and "unit" not in fields:
+                continue
             try:
                 units = session.navigation_units(document)
                 if units is not None:

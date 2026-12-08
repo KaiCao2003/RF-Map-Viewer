@@ -7,7 +7,7 @@ from typing import Mapping
 
 from dataclasses import dataclass, replace
 
-from rfmapping_viewer.constants import DEFAULT_HD_DISPLAY_BINS, DEFAULT_HD_SMOOTH_SIGMA
+from rfmapping_viewer.constants import DEFAULT_HD_DISPLAY_BINS, DEFAULT_HD_SMOOTH_SIGMA, PAIR_SYNC_ALL_FIELDS
 
 
 @dataclass(frozen=True)
@@ -64,6 +64,9 @@ class ViewerSyncState:
     rf_subtract: bool = False
     rf_subtract_start_ms: float = 0.0
     rf_subtract_end_ms: float = 80.0
+    rf_overlay_enabled: bool = True
+    rf_overlay_layers: tuple[str, ...] = ()
+    sync_fields: frozenset[str] = PAIR_SYNC_ALL_FIELDS
 
     def changed_fields(self, baseline: ViewerSyncState) -> frozenset[str]:
         fields: set[str] = set()
@@ -71,6 +74,10 @@ class ViewerSyncState:
             fields.add("unit")
         if self.value_mode != baseline.value_mode:
             fields.add("value_mode")
+        if self.rf_overlay_enabled != baseline.rf_overlay_enabled:
+            fields.add("rf_overlay")
+        if self.rf_overlay_layers != baseline.rf_overlay_layers:
+            fields.add("rf_overlay_layers")
         if self.timeline_bin_center_ms != baseline.timeline_bin_center_ms:
             fields.add("active_time")
         if (
@@ -128,7 +135,12 @@ class ViewerSyncState:
             or self.show_probe_layout != baseline.show_probe_layout
         ):
             fields.add("optional_views")
-        return frozenset(fields)
+        shared = self.sync_fields.intersection(fields)
+        if self.sync_fields != baseline.sync_fields:
+            # Resend newly enabled controls even when this window didn't edit them.
+            # A disable-only change must also refresh every member's baseline.
+            return shared | (self.sync_fields - baseline.sync_fields) | {"sync_fields"}
+        return shared
 
     def merging(
         self,
@@ -136,6 +148,12 @@ class ViewerSyncState:
         fields: frozenset[str],
     ) -> ViewerSyncState:
         updates: dict[str, object] = {}
+        if "sync_fields" in fields:
+            updates["sync_fields"] = incoming.sync_fields
+        if "rf_overlay" in fields:
+            updates["rf_overlay_enabled"] = incoming.rf_overlay_enabled
+        if "rf_overlay_layers" in fields:
+            updates["rf_overlay_layers"] = incoming.rf_overlay_layers
         if "unit" in fields:
             updates["unit_id"] = incoming.unit_id
         if "value_mode" in fields:

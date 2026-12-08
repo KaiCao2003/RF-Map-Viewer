@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+from rfmapping_viewer.constants import PAIR_SYNC_ALL_FIELDS
+
 
 class BasicWindowSync:
     def __init__(self, get_documents):
@@ -25,10 +27,12 @@ class BasicWindowSync:
                 first, *others = documents
                 if self.enabled:
                     warnings.append(f"{count} documents synced")
-                first_units = first.unit_ids
-                if any(peer.unit_ids != first_units for peer in others):
-                    warnings.append("Unit lists differ · Missing units: N/A")
-                if self.enabled:
+                fields = self._state.sync_fields if self.enabled else PAIR_SYNC_ALL_FIELDS
+                if "unit" in fields:
+                    first_units = first.unit_ids
+                    if any(peer.unit_ids != first_units for peer in others):
+                        warnings.append("Unit lists differ · Missing units: N/A")
+                if self.enabled and "selected_cell" in fields:
                     first_axes = first.grid_axes
                     if any(peer.grid_axes != first_axes for peer in others):
                         warnings.append("Cell selection uses source indices; spatial coordinates differ")
@@ -94,6 +98,8 @@ class BasicWindowSync:
         fields = incoming.changed_fields(self._baselines[source])
         if not fields:
             return
+        if "sync_fields" in fields:
+            self._toolbar = None
         self._state = self._state.merging(incoming, fields)
         self._baselines[source] = incoming
         for doc, baseline in self._baselines.items():

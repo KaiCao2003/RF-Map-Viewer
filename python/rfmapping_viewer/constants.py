@@ -36,7 +36,7 @@ PROBE_POSITION_FILETYPES = (
     ("CSV document", "*.csv"),
     ("All files", "*.*"),
 )
-APP_VERSION = "1.12.4"
+APP_VERSION = "1.12.5"
 APP_EDITION = "Full"
 APP_DISPLAY_VERSION = APP_VERSION
 INNER_BLANK_ROWS = 4
@@ -84,27 +84,51 @@ AxisGroup = tuple[int, int]
 CellRef = tuple[int, int, int, int]
 PROBE_CLICK_WIDTH_UM = 160.0
 PROBE_CLICK_HEIGHT_UM = 75.0
-PAIR_SYNC_ALL_FIELDS = frozenset(
-    {
-        "unit",
-        "value_mode",
-        "active_time",
-        "timeline_selection",
-        "rf_range",
-        "time_resolution",
-        "x_bins",
-        "y_bins",
-        "smoothing",
-        "flip_y",
-        "palette",
-        "polar_radius",
-        "spatial_format",
-        "delay_rgb",
-        "selected_cell",
-        "timeline_scroll",
-        "selected_tab",
-        "tuning_display",
-        "optional_views",
-    }
-)
+# Each live control owns the preferences transferred with it when Settings is saved.
+WINDOW_SYNC_OPTIONS = {
+    "Navigation": (
+        ("unit", "Selected unit", ("rf_filter_units_with_zero_bins", "rf_zero_bin_threshold")),
+        ("selected_cell", "Selected spatial cell", ()),
+        ("selected_tab", "Active view", ()),
+    ),
+    "RF map": (
+        ("rf_overlay", "RF overlay visibility", ("rf_result_overlay_enabled",)),
+        ("rf_overlay_layers", "RF overlay layers", (
+            "rf_result_overlay_layers", "rf_result_overlay_width", "rf_result_overlay_2d_color",
+            "rf_result_overlay_1d_color", "rf_result_overlay_overlap_color",
+            "rf_result_overlay_inhibitory_2d_color", "rf_result_overlay_inhibitory_1d_color",
+            "rf_result_overlay_inhibitory_overlap_color",
+        )),
+        ("rf_range", "RF time windows", (
+            "rf_sum_start_ms", "rf_sum_end_ms", "rf_subtract", "rf_difference_start_ms",
+            "rf_difference_end_ms", "rf_subtract_start_ms", "rf_subtract_end_ms",
+        )),
+        ("value_mode", "Metric", ("rf_value_mode",)),
+        ("x_bins", "X bins", ("rf_x_bins",)),
+        ("y_bins", "Y bins", ("rf_y_bins",)),
+        ("smoothing", "Spatial smoothing", ("rf_smooth_radius",)),
+        ("palette", "Palette", ("rf_palette",)),
+        ("spatial_format", "Rectangular / polar layout", ("rf_polar_layout",)),
+        ("polar_radius", "Polar radius", ("rf_polar_radius",)),
+        ("flip_y", "Invert Y", ("rf_flip_y",)),
+        ("delay_rgb", "Delay / RGB mode", ("rf_rgb_mode",)),
+    ),
+    "Timeline": (
+        ("active_time", "Active time bin", ()),
+        ("timeline_selection", "Selected time interval", ()),
+        ("time_resolution", "Time bin width", ("rf_time_resolution_ms",)),
+        ("timeline_scroll", "Scroll position", ()),
+    ),
+    "Companion panels": (
+        ("tuning_display", "Tuning curve display", (
+            "tuning_plot_mode", "tuning_display_bins", "tuning_smoothing", "tuning_smooth_sigma",
+            "tuning_compare_scale", "tuning_layout", "tuning_curve_session",
+        )),
+        ("optional_views", "Panel visibility and options", (
+            "show_tuning_curve", "show_waveform", "show_probe_layout", "auto_load_tuning_curve",
+            "auto_load_probe_layout", "show_probe_unit_info", "waveform_channel_mode",
+        )),
+    ),
+}
+PAIR_SYNC_ALL_FIELDS = frozenset(key for section in WINDOW_SYNC_OPTIONS.values() for key, _, _ in section)
 _RECORDING_SESSION_RE = re.compile(r"^\d{6}_\d+$")

@@ -141,9 +141,12 @@ class ResultStatistics:
     processing_label: str = "Native RF"
     basis_key: str = ""
     threshold_hz: float | None = None
+    zero_grey_sd: bool = False
 
     @property
     def threshold_text(self) -> str | None:
+        if self.zero_grey_sd:
+            return "Undefined (grey baseline SD = 0)"
         if self.threshold_hz is None:
             return self.threshold
         if self.origin == "computed":
@@ -190,29 +193,23 @@ def _statistics_basis(result: SavedRFResult, unit_id: int, origin: str) -> str:
 
 
 def _saved_baseline_statistics(result: SavedRFResult, unit_id: int) -> dict | None:
-    baseline = result.manifest.get("baseline")
-    if not isinstance(baseline, dict) or not {"mean_hz", "sd_hz"}.intersection(baseline):
+    arrays = result.saved_baseline_arrays()
+    if arrays is None:
         return None
     if unit_id not in result.unit_ids:
         raise ValueError("unit is absent from this saved result")
-    if result.manifest.get("response_units") != "Hz":
-        raise ValueError("saved baseline statistics do not identify Hz units")
-    ids, means, sds = (baseline.get(key) for key in ("unit_ids", "mean_hz", "sd_hz"))
-    if (not isinstance(ids, list) or not ids or any(type(value) is not int for value in ids)
-            or len(set(ids)) != len(ids) or not isinstance(means, list) or not isinstance(sds, list)
-            or len(ids) != len(means) or len(ids) != len(sds)):
-        raise ValueError("saved mean/SD arrays are not aligned with unique baseline unit IDs")
-    if any(type(value) not in (int, float) or not np.isfinite(value) for value in means + sds):
-        raise ValueError("saved mean/SD values must be finite numbers")
-    if any(value < 0 for value in sds):
-        raise ValueError("saved SD values must be nonnegative")
+    ids, means, sds = arrays
     if unit_id not in ids:
         raise ValueError("unit has no saved baseline mean/SD")
     index = ids.index(unit_id)
-    scope = "last two stored rows (all columns)" if (
-        baseline.get("mean_scope") == baseline.get("sd_scope") == "bottom_two_rows"
-    ) else "saved baseline"
-    processing = "Smoothing 1" if baseline.get("response_stage") == "after_gui_smoothing1" else "Saved baseline"
+    baseline = result.manifest["baseline"]
+    if baseline.get("mean_scope") == baseline.get("sd_scope") == "initial_grey":
+        scope = "initial grey screen"
+    elif baseline.get("mean_scope") == baseline.get("sd_scope") == "bottom_two_rows":
+        scope = "last two stored rows (all columns)"
+    else:
+        scope = "saved baseline"
+    processing = "Smoothing 1" if baseline.get("response_stage") == "after_gui_smoothing1" else ""
     count = baseline.get("bin_count")
     return dict(mean_hz=float(means[index]), sd_hz=float(sds[index]), scope=scope,
                 bin_count=count if type(count) is int and count > 0 else None,
@@ -243,8 +240,10 @@ def result_statistics(result: SavedRFResult, data, unit_id: int) -> ResultStatis
     try:
         recorded = _saved_baseline_statistics(result, unit_id)
         if recorded is not None:
+            zero_grey_sd = unit_id in result.untestable_grey_units
             return ResultStatistics(**saved, **recorded, origin="saved",
-                                    threshold_hz=threshold_hz(recorded["mean_hz"], recorded["sd_hz"]),
+                                    zero_grey_sd=zero_grey_sd,
+                                    threshold_hz=None if zero_grey_sd else threshold_hz(recorded["mean_hz"], recorded["sd_hz"]),
                                     basis_key=_statistics_basis(result, unit_id, "saved"))
         values, scope = _baseline_values(result, data, unit_id)
         mean, sd = float(values.mean()), float(values.std(ddof=0))
@@ -263,12 +262,15 @@ def result_statistics_text(result: SavedRFResult, data, unit_id: int, *,
     label = "Saved candidate threshold" if statistics.candidate_threshold else "Saved threshold"
     formula = statistics.threshold if statistics.origin == "computed" else statistics.threshold_text
     lines = [f"{label}: " + (formula or "unavailable (no valid saved SD multiplier)")]
+    if statistics.zero_grey_sd and statistics.threshold:
+        lines.append(f"Configured threshold: {statistics.threshold}. The grey-baseline z-score requires a positive SD.")
     if statistics.surround_decay is not None:
         lines.append(f"Saved surround decay: {statistics.surround_decay:g} × SD (one-step seed neighbors)")
     if statistics.error is None and statistics.origin == "saved":
+        basis = " · ".join(part for part in (statistics.scope, statistics.processing_label) if part)
         lines.extend((
             f"Saved mean: {statistics.mean_hz:.6g} Hz; SD: {statistics.sd_hz:.6g} Hz",
-            f"Baseline: {statistics.scope}; {statistics.processing_label}.",
+            f"Baseline: {basis}.",
             "Mean/SD read from the saved baseline for this unit; not recomputed from the current RF source.",
         ))
     elif statistics.error is None:

@@ -352,6 +352,20 @@ def test_saved_statistics_require_hz_and_allow_zero_sd(make_data):
     assert "Hz units" in result_statistics(result, data, 42).error
 
 
+@pytest.mark.parametrize("sd,cutoff", [(0., None), (2., 0.)])
+def test_initial_grey_zscore_requires_positive_sd_even_when_mean_is_nonzero(make_data, sd, cutoff):
+    result = recorded_result(make_data())
+    result.manifest["detector_algorithm"] = "gui-smoothing1-initial-grey-firing-rate-z-v1"
+    result.manifest["parameters"].update(reference="grey", alternative="less", cluster_forming_z=3.)
+    result.manifest["baseline"].update(mean_scope="initial_grey", sd_scope="initial_grey",
+                                       mean_hz=[1., 6.], sd_hz=[1., sd])
+    stats = result_statistics(result, None, 42)
+    assert stats.mean_hz == 6. and stats.sd_hz == sd
+    assert stats.zero_grey_sd == (sd == 0)
+    assert stats.threshold_hz == cutoff
+    assert stats.threshold_text == ("Undefined (grey baseline SD = 0)" if sd == 0 else "mean − 3 × SD = 0 Hz")
+
+
 @pytest.mark.parametrize("direction,multiplier,mean,sd,expected", [
     ("greater", 4.5, 7., 2., 16.),
     ("less", 3., 7., 2., 1.),
