@@ -25,6 +25,16 @@ def test_overlay_defaults_and_persisted_custom_style(tmp_path):
     assert load_viewer_settings(path) == custom
 
 
+def test_sync_overlay_defaults_upgrade_independently_of_standalone_selection():
+    legacy = ViewerSettings.from_mapping({"rf_result_overlay_layers": ["inhibitory_1d"]})
+    assert legacy.overlay_layers_for(None) == ("inhibitory_1d",)
+    assert legacy.overlay_layers_for("bar") == ("excitatory_1d", "inhibitory_1d")
+    assert legacy.overlay_layers_for("square") == ("excitatory_2d", "inhibitory_2d")
+    custom = ViewerSettings.from_mapping({"sync_overlay_layers": {"bar": [], "square": "invalid"}})
+    assert custom.sync_overlay_layers.bar == ()
+    assert custom.sync_overlay_layers.square == legacy.sync_overlay_layers.square
+
+
 @pytest.mark.parametrize("field,value", [
     ("rf_result_overlay_layers", ["unsupported"]),
     ("rf_result_overlay_layers", "inhibitory_1d"),

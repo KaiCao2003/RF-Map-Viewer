@@ -60,6 +60,7 @@ class SpatialAxes:
     y_unit: str
     angular_edges: tuple[float, ...]
     square_stimulus: bool
+    overlay_stimulus: str | None = None
 
     @property
     def span(self) -> float | None:
@@ -85,6 +86,15 @@ def spatial_axes(path: Path, metadata: Mapping, x_positions: Sequence[float]) ->
                     "isRotation", "isBackgroundMoving", "isVerticalBar", "isAllocentricPixelBins",
                 )))
     is_bar = metadata.get("isVerticalBar", stem.startswith("bar_") or "vertical_bar" in stem)
+    geometry = metadata.get("stimulusGeometry")
+    if geometry in ("vertical_bar_full_height", "horizontal_bar_full_width", "bar"):
+        stimulus_shape = "bar"
+    elif geometry == "square":
+        stimulus_shape = "square"
+    elif is_bar:
+        stimulus_shape = "bar"
+    else:
+        stimulus_shape = "square" if known_rf else None
     y_unit = "°" if known_rf else ""
     x_unit = y_unit
     if moving and fine is not False:
@@ -119,4 +129,6 @@ def spatial_axes(path: Path, metadata: Mapping, x_positions: Sequence[float]) ->
                 edges = ()
         else:
             edges = centered_edges(len(x_positions), extent)
-    return SpatialAxes(x_unit, y_unit, edges, known_rf and not is_bar)
+    # Export layout follows the established coordinate convention. Synced overlays
+    # also recognize an explicit stimulus geometry in custom-named documents.
+    return SpatialAxes(x_unit, y_unit, edges, known_rf and not is_bar, stimulus_shape)

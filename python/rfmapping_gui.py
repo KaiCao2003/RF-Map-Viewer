@@ -14,6 +14,7 @@ import sys
 import threading
 import traceback
 import webbrowser
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
@@ -352,9 +353,14 @@ class ViewerApplication:
                 viewer._refresh_workspace_controls()
 
     def refresh_workspace_controls(self):
-        for viewer in self.root._rfm_viewer_windows:
-            if viewer._viewer_ready:
-                viewer._refresh_workspace_controls()
+        ready = [viewer for viewer in self.root._rfm_viewer_windows if viewer._viewer_ready]
+        group_sizes = Counter()
+        if not self.addon_runtime.basic_sync_available:
+            group_sizes.update(self.tab_membership[viewer] for viewer in ready if viewer in self.tab_membership)
+        for viewer in ready:
+            synced = self.addon_runtime.basic_sync.enabled or group_sizes[self.tab_membership.get(viewer)] > 1
+            viewer._set_sync_overlay_stimulus(synced)
+            viewer._refresh_workspace_controls()
 
     def refresh_file_labels(self):
         for viewer in self.root._rfm_viewer_windows:
@@ -646,6 +652,7 @@ class RFMViewer(tk.Frame):
             self._app_root._rfm_quitting = False
             self._app_root._rfm_application = ViewerApplication(self._app_root)
         self.settings: ViewerSettings = self._app_root._rfm_settings
+        self._sync_overlay_stimulus: str | None = None
         self.workspace = workspace if workspace is not None else DocumentWindow(self._app_root)
         super().__init__(self.workspace, borderwidth=0, highlightthickness=0)
         self.document_path = data.path if data is not None else startup_path
@@ -2726,16 +2733,34 @@ class RFMViewer(tk.Frame):
         self.polar_layout_var.set(not self.polar_layout_var.get())
         self._on_spatial_format_changed()
 
+    def _set_sync_overlay_stimulus(self, synced: bool) -> None:
+        share_layers = "rf_overlay_layers" in self.settings.sync_fields
+        stimulus = self.data.spatial_axes.overlay_stimulus if synced and share_layers else None
+        if stimulus == self._sync_overlay_stimulus:
+            return
+        if synced and not share_layers:
+            # Unchecking a shared control leaves each document at its current selection.
+            self.settings = replace(self.settings, rf_result_overlay_layers=self._shown_rf_overlay_layers())
+        self._sync_overlay_stimulus = stimulus
+        self._sync_rf_overlay_checks()
+        self._schedule_redraw()
+
+    def _shown_rf_overlay_layers(self) -> tuple[str, ...]:
+        return self.settings.overlay_layers_for(self._sync_overlay_stimulus)
+
+    def _sync_rf_overlay_checks(self) -> None:
+        layers = self._shown_rf_overlay_layers()
+        for layer, variable in self.rf_result_overlay_vars.items():
+            variable.set(layer in layers)
+
     def _on_rf_result_overlays_changed(self) -> None:
         layers = tuple(layer for layer, variable in self.rf_result_overlay_vars.items() if variable.get())
         enabled = self.rf_result_overlay_enabled_var.get()
-        self.settings = replace(
-            self.settings, rf_result_overlay_layers=layers,
-            rf_result_overlay_enabled=enabled,
-        )
+        stimulus = self._sync_overlay_stimulus
+        self.settings = replace(self.settings.with_overlay_layers(stimulus, layers), rf_result_overlay_enabled=enabled)
         self._on_control_changed()
         defaults = replace(
-            self._app_root._rfm_settings, rf_result_overlay_layers=layers,
+            self._app_root._rfm_settings.with_overlay_layers(stimulus, layers),
             rf_result_overlay_enabled=enabled,
         )
         try:
@@ -2744,10 +2769,16 @@ class RFMViewer(tk.Frame):
             messagebox.showerror("Could not save settings", str(exc), parent=self)
             return
         self._app_root._rfm_settings = defaults
+        if stimulus is not None:
+            for viewer in self._ready_viewers():
+                if viewer._sync_overlay_stimulus is None:
+                    viewer.settings = viewer.settings.with_overlay_layers(stimulus, layers)
         settings_window = self._app_root._rfm_settings_window
         if settings_window is not None and settings_window.winfo_exists():
             settings_window.rf_result_overlay_enabled_var.set(enabled)
-            for layer, variable in settings_window.rf_result_overlay_vars.items():
+            checks = (settings_window.rf_result_overlay_vars if stimulus is None
+                      else settings_window.sync_overlay_vars[stimulus])
+            for layer, variable in checks.items():
                 variable.set(layer in layers)
 
     def _toggle_rf_result_overlay(self, layer: str | None) -> None:
@@ -3135,6 +3166,7 @@ class RFMViewer(tk.Frame):
             sync_fields=frozenset(self.settings.sync_fields),
             rf_overlay_enabled=self.settings.rf_result_overlay_enabled,
             rf_overlay_layers=self.settings.rf_result_overlay_layers,
+            sync_overlay_layers=self.settings.sync_overlay_layers,
             unit_id=self._selected_unit_id_value(),
             value_mode=value_mode,
             timeline_bin_center_ms=self._time_group_center_ms(current_bin),
@@ -3317,9 +3349,9 @@ class RFMViewer(tk.Frame):
                 self.settings = replace(self.settings, rf_result_overlay_enabled=state.rf_overlay_enabled)
                 self.rf_result_overlay_enabled_var.set(state.rf_overlay_enabled)
             if "rf_overlay_layers" in fields:
-                self.settings = replace(self.settings, rf_result_overlay_layers=state.rf_overlay_layers)
-                for layer, variable in self.rf_result_overlay_vars.items():
-                    variable.set(layer in state.rf_overlay_layers)
+                self.settings = replace(self.settings, rf_result_overlay_layers=state.rf_overlay_layers,
+                                        sync_overlay_layers=state.sync_overlay_layers)
+                self._sync_rf_overlay_checks()
             if "flip_y" in fields:
                 self.flip_y_var.set(bool(state.flip_y))
             if "palette" in fields:
@@ -3528,6 +3560,7 @@ class RFMViewer(tk.Frame):
                 return False
             defaults = self._app_root._rfm_settings
             opening_mode_changed = defaults.open_files_in_tabs != settings.open_files_in_tabs
+            profiles_changed = defaults.sync_overlay_layers != settings.sync_overlay_layers
             self._app_root._rfm_settings = settings
             if opening_mode_changed:
                 for workspace in {doc.workspace for doc in self._app_root._rfm_viewer_windows}:
@@ -3544,8 +3577,14 @@ class RFMViewer(tk.Frame):
                     if window._viewer_ready:
                         window.results_pane.set_layout_pattern(settings.rf_result_layout_pattern)
                         window._sync_tab_visibility()
-            if defaults.sync_fields != settings.sync_fields:
-                self.settings = replace(previous, sync_fields=settings.sync_fields)
+            if profiles_changed:
+                for window in self._app_root._rfm_viewer_windows:
+                    window.settings = replace(window.settings, sync_overlay_layers=settings.sync_overlay_layers)
+                    if window._viewer_ready and window._sync_overlay_stimulus is not None:
+                        window._sync_rf_overlay_checks()
+                        window._schedule_redraw()
+            if defaults.sync_fields != settings.sync_fields or profiles_changed:
+                self.settings = replace(self.settings, sync_fields=settings.sync_fields)
                 # Publish the active view first. Each other group seeds its own newly shared controls.
                 ready = self._ready_viewers()
                 ready.sort(key=lambda window: window is not self)
@@ -3558,7 +3597,8 @@ class RFMViewer(tk.Frame):
                     if unit_was_shared != share_unit:
                         window._sync_unit_combo()
                 self._app_root._rfm_application.refresh_workspace_controls()
-                if replace(defaults, sync_fields=settings.sync_fields) == settings:
+                if replace(defaults, sync_fields=settings.sync_fields,
+                           sync_overlay_layers=settings.sync_overlay_layers) == settings:
                     return True
 
         self.settings = settings
@@ -3608,8 +3648,7 @@ class RFMViewer(tk.Frame):
             if "rf_range" in fields:
                 self._reset_rf_window_defaults()
             if "rf_overlay_layers" in fields:
-                for layer, variable in self.rf_result_overlay_vars.items():
-                    variable.set(layer in settings.rf_result_overlay_layers)
+                self._sync_rf_overlay_checks()
             if tuning_session_changed:
                 with self.data._hd_tuning_lock:
                     self.data._hd_tuning = None
@@ -5555,8 +5594,9 @@ class RFMViewer(tk.Frame):
     def _sync_inspector_results(self) -> None:
         pane = self.results_pane
         pane.unit_id = self._selected_unit_id_value() if self._selected_local_unit_index() is not None else None
-        if self._active_tab_key() == "rf" and self.settings.rf_result_overlay_enabled and self.settings.rf_result_overlay_layers:
-            pane.update_details(layers=self.settings.rf_result_overlay_layers, include_statistics=True)
+        layers = self._shown_rf_overlay_layers()
+        if self._active_tab_key() == "rf" and self.settings.rf_result_overlay_enabled and layers:
+            pane.update_details(layers=layers, include_statistics=True)
         else:
             pane.update_details(include_statistics=True)
         self.inspector_window.set_results(
@@ -7114,7 +7154,7 @@ class RFMViewer(tk.Frame):
             selections = [(pane.dimension.get(), pane.rf_type.get())]
             pane.update_details()
         else:
-            layers = self.settings.rf_result_overlay_layers
+            layers = self._shown_rf_overlay_layers()
             if not self.settings.rf_result_overlay_enabled or not layers:
                 return
             selections = []
@@ -7129,16 +7169,18 @@ class RFMViewer(tk.Frame):
             self.rf_map_subtitle_label.configure(
                 text=f"{self._current_matrix_label()} · {pane.status.get()}"
             )
-        for index, (mode, polarity) in enumerate(selections):
-            self._draw_saved_rf_polarity(mode, polarity, result_only=result_only, legend_y=12 + index * 20)
+        legend_y = 12
+        for mode, polarity in selections:
+            if self._draw_saved_rf_polarity(mode, polarity, result_only=result_only, legend_y=legend_y):
+                legend_y += 20
 
-    def _draw_saved_rf_polarity(self, mode, polarity, *, result_only, legend_y):
+    def _draw_saved_rf_polarity(self, mode, polarity, *, result_only, legend_y) -> bool:
         pane = self.results_pane
         unit_id = self._selected_unit_id_value()
         overlay = pane.cache.get(unit_id, mode=mode, rf_type=polarity)
         canvas = self.canvases["rf"]
         if not overlay.available:
-            return
+            return False
         layout = self._canvas_layouts["rf"]
         if polarity == "excitatory":
             colors = {1: self.settings.rf_result_overlay_2d_color,
@@ -7150,18 +7192,21 @@ class RFMViewer(tk.Frame):
                       3: self.settings.rf_result_overlay_inhibitory_overlap_color}
         dash = (5, 3) if polarity == "inhibitory" and not result_only else ()
         border = self.settings.rf_result_overlay_width
-        self._draw_native_rf_flags(layout, overlay.flags, colors, fill=result_only, dash=dash,
-                                   width=border, prefix="rf-result", layer=f"rf-polarity-{polarity}")
+        drawn_flags = self._draw_native_rf_flags(
+            layout, overlay.flags, colors, fill=result_only, dash=dash,
+            width=border, prefix="rf-result", layer=f"rf-polarity-{polarity}",
+        )
         if result_only:
             self._draw_saved_rf_centers(layout, mode, polarity, unit_id)
         x = 20
         for flag, label in ((1, "2D"), (2, "1D"), (3, "Overlap")):
-            if (flag == 1 and mode == "1D") or (flag == 2 and mode == "2D") or (flag == 3 and mode != "Both"):
+            if flag not in drawn_flags:
                 continue
             canvas.create_rectangle(x, legend_y - 6, x + 11, legend_y + 5, outline=colors[flag], width=border, dash=dash,
                                     fill=colors[flag] if result_only else "", tags="rf-result-legend")
             canvas.create_text(x + 17, legend_y, anchor="w", text=f"{polarity.title()} {label}", fill="#475467", tags="rf-result-legend")
             x += 148
+        return bool(drawn_flags)
 
     def _draw_detection_overlay(self):
         selection, flags, centers = self._rf_detection_overlay
@@ -7179,9 +7224,10 @@ class RFMViewer(tk.Frame):
             cx, cy = self._saved_bin_center(layout, y, x)
             canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3, outline="#ffffff", fill="#24323d", tags="rf-detection-center")
 
-    def _draw_native_rf_flags(self, layout, flags, colors, *, fill, dash, width, prefix, layer):
+    def _draw_native_rf_flags(self, layout, flags, colors, *, fill, dash, width, prefix, layer) -> set[int]:
         canvas = self.canvases["rf"]
         x_groups, y_groups = layout["x_groups"], layout["y_groups"]
+        drawn_flags = set()
         # Subdivide grouped display cells: a saved native bin keeps its mask
         # and only a true native intersection receives the overlap color.
         for display_y, (ys, ye) in enumerate(y_groups):
@@ -7213,6 +7259,8 @@ class RFMViewer(tk.Frame):
                             theta1 = math.radians(90 - self.data.spatial_axes.angular_edges[source_x + 1])
                             points = self._polar_cell_points(layout["cx"], layout["cy"], layout["scale"], inner, outer, theta0, theta1)
                             canvas.create_polygon(points, **options)
+                        drawn_flags.add(flag)
+        return drawn_flags
 
     def _saved_bin_center(self, layout, source_y, source_x):
         column, (xs, xe) = next((index, group) for index, group in enumerate(layout["x_groups"])
@@ -9281,8 +9329,7 @@ class RFMViewer(tk.Frame):
         self.polar_radius_var.set(self.settings.rf_polar_radius)
         self.polar_layout_var.set(self.settings.rf_polar_layout)
         self.rf_result_overlay_enabled_var.set(self.settings.rf_result_overlay_enabled)
-        for layer, variable in self.rf_result_overlay_vars.items():
-            variable.set(layer in self.settings.rf_result_overlay_layers)
+        self._sync_rf_overlay_checks()
         self.rgb_mode_var.set(self.settings.rf_rgb_mode)
         self.smooth_radius_var.set(self.settings.rf_smooth_radius)
         self.show_probe_layout_var.set(self.settings.show_probe_layout)

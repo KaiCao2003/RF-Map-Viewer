@@ -29,6 +29,7 @@ from rfmapping_viewer.rf_results import (
 )
 from rfmapping_viewer.settings import (
     RF_RESULT_OVERLAY_LAYERS,
+    SyncOverlayLayers,
     ViewerSettings,
     is_hex_color,
     normalize_hd_bin_count,
@@ -136,6 +137,11 @@ class SettingsWindow(tk.Toplevel):
         self.rf_result_overlay_vars = {
             layer: tk.BooleanVar(self, value=layer in settings.rf_result_overlay_layers)
             for layer in RF_RESULT_OVERLAY_LAYERS
+        }
+        self.sync_overlay_vars = {
+            stimulus: {layer: tk.BooleanVar(self, value=layer in settings.overlay_layers_for(stimulus))
+                       for layer in RF_RESULT_OVERLAY_LAYERS}
+            for stimulus in ("bar", "square")
         }
         self.rf_result_overlay_width_var = tk.StringVar(self, value=f"{settings.rf_result_overlay_width:g}")
         self.rf_result_overlay_2d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_2d_color)
@@ -363,7 +369,16 @@ class SettingsWindow(tk.Toplevel):
     def _build_sync_tab(self, tab: ttk.Frame) -> None:
         ttk.Label(tab, text="Choose what to share between synced documents.").grid(
             row=0, column=0, columnspan=2, sticky="w")
-        row = 1
+        self._section_label(tab, "RF overlay layers by stimulus", 1)
+        layers = ttk.Frame(tab)
+        layers.grid(row=2, column=0, columnspan=2, sticky="w")
+        for row, (stimulus, checks) in enumerate(self.sync_overlay_vars.items()):
+            ttk.Label(layers, text=stimulus.title()).grid(row=row, column=0, sticky="w", padx=(0, 12))
+            for column, (layer, variable) in enumerate(checks.items(), start=1):
+                polarity, dimension = layer.split("_")
+                ttk.Checkbutton(layers, text=f"{polarity.title()} {dimension.upper()}", variable=variable).grid(
+                    row=row, column=column, sticky="w", padx=(0, 10), pady=2)
+        row = 3
         for title, options in WINDOW_SYNC_OPTIONS.items():
             self._section_label(tab, title, row)
             for index, (key, label, _) in enumerate(options):
@@ -978,6 +993,10 @@ class SettingsWindow(tk.Toplevel):
             raise SettingsValidationError("Paths", str(exc)) from exc
         return ViewerSettings(
             sync_fields=tuple(sorted(key for key, var in self.sync_field_vars.items() if var.get())),
+            sync_overlay_layers=SyncOverlayLayers(**{
+                stimulus: tuple(layer for layer, var in checks.items() if var.get())
+                for stimulus, checks in self.sync_overlay_vars.items()
+            }),
             open_files_in_tabs=bool(self.open_files_in_tabs_var.get()),
             auto_update=self._app_root._rfm_settings.auto_update,
             show_tuning_curve=bool(self.show_tuning_curve_var.get()),

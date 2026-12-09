@@ -1,3 +1,10 @@
+## Python 1.12.6
+
+Full edition for macOS Apple Silicon, build **112006**.
+
+- The RF and RF Results legends list only the saved detection markers drawn for the selected unit. **Overlap** appears where 1D and 2D detections of the same polarity share an original spatial bin.
+- Synced bar maps default to excitatory and inhibitory 1D overlays. Synced square maps default to excitatory and inhibitory 2D overlays, even when the file also has a 1D result. Customize each row in **Settings → Sync → RF overlay layers by stimulus** for both **Sync all windows** and named **Window Sync** groups.
+
 ## Python 1.12.5
 
 Full edition for macOS Apple Silicon, build **112005**.

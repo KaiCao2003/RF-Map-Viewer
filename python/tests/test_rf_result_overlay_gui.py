@@ -95,6 +95,11 @@ def native_overlay(app):
     }
 
 
+def legend_labels(canvas):
+    return [canvas.itemcget(item, "text") for item in canvas.find_withtag("rf-result-legend")
+            if canvas.type(item) == "text"]
+
+
 pytestmark = pytest.mark.skipif(not TK_AVAILABLE, reason="Tk is unavailable")
 
 
@@ -352,6 +357,10 @@ def test_all_four_checkboxes_preserve_each_polarity_and_native_bins(app, polar):
     assert {canvas.itemcget(item, "dash") for item in excitatory} == {""}
     assert {canvas.itemcget(item, "dash") for item in inhibitory} == {"5 3"}
     assert {canvas.itemcget(item, "outline") for item in inhibitory} == {"#af52de", "#00a1b5", "#5856d6"}
+    assert legend_labels(canvas) == [
+        "Excitatory 2D", "Excitatory 1D", "Excitatory Overlap",
+        "Inhibitory 2D", "Inhibitory 1D", "Inhibitory Overlap",
+    ]
     for polarity in ("excitatory", "inhibitory"):
         for dimension in ("2D", "1D"):
             assert f"{dimension} {polarity}" in app.results_pane.details.get()
@@ -472,6 +481,85 @@ def test_synced_overlays_draw_each_documents_own_mask(app, tmp_path, grouped):
 
 
 @pytest.mark.parametrize("grouped", [False, True], ids=["all-windows", "named-group"])
+def test_synced_bar_and_square_use_their_own_editable_layers(app, tmp_path, grouped):
+    payload = json.loads(app.data.path.read_text())
+    stripe = np.zeros((2, 1, 3), dtype=np.uint8)
+    stripe[:, 0, 2] = 1
+
+    def mapping(name, geometry):
+        path = tmp_path / name
+        path.write_text(json.dumps({**payload, "stimulusGeometry": geometry}))
+        source = replace(app.results_pane.source, path=path)
+        for polarity in ("excitatory", "inhibitory"):
+            write_result(source, "2d", polarity, ids=(7, 8))
+            write_result(source, "1d", polarity, ids=(7, 8), mask=stripe)
+        return path
+
+    def assert_layers(viewer, expected, *, empty=False):
+        checked = [layer for layer, var in viewer.rf_result_overlay_vars.items() if var.get()]
+        assert checked == expected
+        draw(viewer, "rf")
+        labels = [f"{polarity.title()} {dim.upper()}" for polarity, dim in (layer.split("_") for layer in expected)]
+        assert legend_labels(viewer.canvases["rf"]) == ([] if empty else labels)
+
+    app._load_json_path(mapping("square.json", "square"))
+    bar = app._open_json_window(mapping("bar.json", "vertical_bar_full_height"))
+    windows = [bar]
+    try:
+        if grouped:
+            select_sync_partners(app, [bar])
+        else:
+            bar._toggle_basic_sync()
+        square_layers = ["excitatory_2d", "inhibitory_2d"]
+        bar_layers = ["excitatory_1d", "inhibitory_1d"]
+        assert_layers(app, square_layers)
+        assert_layers(bar, bar_layers)
+        bar._step_unit(1)
+        assert app._selected_unit_id_value() == 8
+        assert_layers(app, square_layers, empty=True)  # Unit 8 has a 1D result on both maps.
+        assert_layers(bar, bar_layers)
+        bar._step_unit(-1)
+
+        bar.rf_result_overlay_checks["inhibitory_1d"].invoke()
+        late = app._open_json_window(mapping("late-bar.json", "vertical_bar_full_height"))
+        windows.append(late)
+        if grouped:
+            late.workspace.assign(late, app.workspace.membership[app])
+        assert_layers(late, ["excitatory_1d"])
+        assert_layers(app, square_layers)
+
+        app._app_root._rfm_active_viewer = app
+        app._show_settings()
+        dialog = app._app_root._rfm_settings_window
+        dialog.notebook.select(dialog._tab_widget_by_name["Sync"])
+        for layer, var in dialog.sync_overlay_vars["square"].items():
+            var.set(layer == "inhibitory_1d")
+        dialog._save()
+        saved = load_viewer_settings(app._app_root._rfm_settings_path)
+        assert saved.sync_overlay_layers.square == ("inhibitory_1d",)
+        assert saved.sync_overlay_layers.bar == ("excitatory_1d",)
+        assert_layers(app, ["inhibitory_1d"])
+        assert_layers(bar, ["excitatory_1d"])
+        assert_layers(late, ["excitatory_1d"])
+
+        app._show_settings()
+        dialog = app._app_root._rfm_settings_window
+        dialog.sync_field_vars["rf_overlay_layers"].set(False)
+        dialog._commit(close=False)
+        assert_layers(app, ["inhibitory_1d"])
+        bar.rf_result_overlay_checks["excitatory_1d"].invoke()
+        assert_layers(bar, [])
+        assert_layers(late, ["excitatory_1d"])
+        dialog.sync_field_vars["rf_overlay_layers"].set(True)
+        dialog._save()
+        assert_layers(bar, ["excitatory_1d"])
+        assert_layers(app, ["inhibitory_1d"])
+    finally:
+        for window in reversed(windows):
+            window.destroy()
+
+
+@pytest.mark.parametrize("grouped", [False, True], ids=["all-windows", "named-group"])
 def test_settings_select_what_to_sync_in_a_live_session(app, tmp_path, grouped):
     other_path = tmp_path / "other.json"
     payload = json.loads(app.data.path.read_text())
@@ -566,6 +654,33 @@ def test_overlay_master_switch_preserves_layers_and_results_view(app, polar):
     assert native_overlay(app) == original
 
 
+def test_legend_follows_drawn_bins_when_switching_units(app):
+    source = app.results_pane.source
+    mask = np.zeros((2, 2, 3), dtype=np.uint8)
+    mask[0, :, 0] = 1  # Exactly matches unit 7's saved 1D stripe.
+    write_result(source, ids=(7, 8), mask=mask)
+    write_result(source, "1d", "inhibitory", ids=(8,))
+    app.results_pane.cache.clear()
+    app.rf_result_overlay_checks["inhibitory_2d"].invoke()
+    app.rf_result_overlay_checks["inhibitory_1d"].invoke()
+    canvas = app.canvases["rf"]
+
+    for tab in ("rf", "results"):
+        draw(app, tab)
+        assert legend_labels(canvas) == ["Excitatory Overlap"]
+    first_row = canvas.bbox("rf-result-legend")[1]
+
+    app._set_selected_unit_id(8)
+    draw(app, "rf")
+    assert legend_labels(canvas) == ["Inhibitory 1D"]
+    assert canvas.bbox("rf-result-legend")[1] == first_row
+
+    app.rf_result_overlay_checks["inhibitory_1d"].invoke()
+    for tab in ("rf", "results"):
+        draw(app, tab)
+        assert not canvas.find_withtag("rf-result-legend")
+
+
 def test_pooled_display_bins_preserve_native_boundaries_without_false_overlap(app):
     source = app.results_pane.source
     mask = np.array([[[0, 0, 1], [0, 0, 0]], [[0, 0, 0], [0, 0, 0]]], dtype=np.uint8)
@@ -578,6 +693,7 @@ def test_pooled_display_bins_preserve_native_boundaries_without_false_overlap(ap
     assert set(items) == {"rf-source-0-0", "rf-source-1-0", "rf-source-0-2"}
     assert {item[2] for item in items.values()} == {"#125e20", "#ab8200"}
     assert not app.canvases["rf"].find_withtag("rf-result-3")
+    assert legend_labels(app.canvases["rf"]) == ["Excitatory 2D", "Excitatory 1D"]
     layout = app._canvas_layouts["rf"]
     for source, (_kind, coords, _outline, _fill, _width) in items.items():
         _, _, row, column = source.split("-")
