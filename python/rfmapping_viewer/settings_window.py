@@ -29,6 +29,7 @@ from rfmapping_viewer.rf_results import (
 )
 from rfmapping_viewer.settings import (
     RF_RESULT_OVERLAY_LAYERS,
+    RF_RESULT_OVERLAY_STYLES,
     SyncOverlayLayers,
     ViewerSettings,
     is_hex_color,
@@ -143,6 +144,7 @@ class SettingsWindow(tk.Toplevel):
                        for layer in RF_RESULT_OVERLAY_LAYERS}
             for stimulus in ("bar", "square")
         }
+        self.rf_result_overlay_style_var = tk.StringVar(self, value=settings.rf_result_overlay_style)
         self.rf_result_overlay_width_var = tk.StringVar(self, value=f"{settings.rf_result_overlay_width:g}")
         self.rf_result_overlay_2d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_2d_color)
         self.rf_result_overlay_1d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_1d_color)
@@ -618,17 +620,18 @@ class SettingsWindow(tk.Toplevel):
                 row=index // 2, column=index % 2, sticky="w", padx=(0, 12), pady=2,
             )
         ttk.Label(tab, text="Inhibitory borders are dashed.").grid(row=18, column=1, sticky="w", pady=5)
+        self._labeled_combo(tab, 19, "Border style", self.rf_result_overlay_style_var, RF_RESULT_OVERLAY_STYLES)
         self.rf_result_overlay_width_entry = self._labeled_entry(
-            tab, 19, "Border width (px)", self.rf_result_overlay_width_var,
+            tab, 20, "Border width (px)", self.rf_result_overlay_width_var,
         )
         self._overlay_color_controls = []
         for row, label, variable in (
-            (20, "Excitatory 2D color", self.rf_result_overlay_2d_color_var),
-            (21, "Excitatory 1D color", self.rf_result_overlay_1d_color_var),
-            (22, "Excitatory overlap color", self.rf_result_overlay_overlap_color_var),
-            (23, "Inhibitory 2D color", self.rf_result_overlay_inhibitory_2d_color_var),
-            (24, "Inhibitory 1D color", self.rf_result_overlay_inhibitory_1d_color_var),
-            (25, "Inhibitory overlap color", self.rf_result_overlay_inhibitory_overlap_color_var),
+            (21, "Excitatory 2D color", self.rf_result_overlay_2d_color_var),
+            (22, "Excitatory 1D color", self.rf_result_overlay_1d_color_var),
+            (23, "Excitatory overlap color", self.rf_result_overlay_overlap_color_var),
+            (24, "Inhibitory 2D color", self.rf_result_overlay_inhibitory_2d_color_var),
+            (25, "Inhibitory 1D color", self.rf_result_overlay_inhibitory_1d_color_var),
+            (26, "Inhibitory overlap color", self.rf_result_overlay_inhibitory_overlap_color_var),
         ):
             ttk.Label(tab, text=label).grid(row=row, column=0, sticky="w", pady=5)
             color_row = ttk.Frame(tab)
@@ -1027,6 +1030,7 @@ class SettingsWindow(tk.Toplevel):
             rf_rgb_mode=bool(self.rf_rgb_mode_var.get()),
             rf_result_overlay_enabled=bool(self.rf_result_overlay_enabled_var.get()),
             rf_result_overlay_layers=overlay_layers,
+            rf_result_overlay_style=self.rf_result_overlay_style_var.get(),
             rf_result_overlay_width=overlay_width,
             **overlay_colors,
             default_viewer_tab=initial_tab_key,

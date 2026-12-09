@@ -8,7 +8,7 @@ from typing import Mapping
 from dataclasses import dataclass, replace
 
 from rfmapping_viewer.constants import DEFAULT_HD_DISPLAY_BINS, DEFAULT_HD_SMOOTH_SIGMA, PAIR_SYNC_ALL_FIELDS
-from rfmapping_viewer.settings import SyncOverlayLayers
+from rfmapping_viewer.settings import RF_RESULT_OVERLAY_STYLES, SyncOverlayLayers
 
 
 @dataclass(frozen=True)
@@ -69,6 +69,7 @@ class ViewerSyncState:
     rf_overlay_layers: tuple[str, ...] = ()
     sync_fields: frozenset[str] = PAIR_SYNC_ALL_FIELDS
     sync_overlay_layers: SyncOverlayLayers = SyncOverlayLayers()
+    rf_overlay_style: str = RF_RESULT_OVERLAY_STYLES[0]
 
     def changed_fields(self, baseline: ViewerSyncState) -> frozenset[str]:
         fields: set[str] = set()
@@ -79,7 +80,8 @@ class ViewerSyncState:
         if self.rf_overlay_enabled != baseline.rf_overlay_enabled:
             fields.add("rf_overlay")
         if (self.rf_overlay_layers != baseline.rf_overlay_layers
-                or self.sync_overlay_layers != baseline.sync_overlay_layers):
+                or self.sync_overlay_layers != baseline.sync_overlay_layers
+                or self.rf_overlay_style != baseline.rf_overlay_style):
             fields.add("rf_overlay_layers")
         if self.timeline_bin_center_ms != baseline.timeline_bin_center_ms:
             fields.add("active_time")
@@ -158,6 +160,7 @@ class ViewerSyncState:
         if "rf_overlay_layers" in fields:
             updates["rf_overlay_layers"] = incoming.rf_overlay_layers
             updates["sync_overlay_layers"] = incoming.sync_overlay_layers
+            updates["rf_overlay_style"] = incoming.rf_overlay_style
         if "unit" in fields:
             updates["unit_id"] = incoming.unit_id
         if "value_mode" in fields:

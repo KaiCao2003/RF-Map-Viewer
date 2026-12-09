@@ -94,7 +94,8 @@ WINDOW_SYNC_OPTIONS = {
     "RF map": (
         ("rf_overlay", "RF overlay visibility", ("rf_result_overlay_enabled",)),
         ("rf_overlay_layers", "RF overlay layers", (
-            "rf_result_overlay_layers", "sync_overlay_layers", "rf_result_overlay_width", "rf_result_overlay_2d_color",
+            "rf_result_overlay_layers", "sync_overlay_layers", "rf_result_overlay_style",
+            "rf_result_overlay_width", "rf_result_overlay_2d_color",
             "rf_result_overlay_1d_color", "rf_result_overlay_overlap_color",
             "rf_result_overlay_inhibitory_2d_color", "rf_result_overlay_inhibitory_1d_color",
             "rf_result_overlay_inhibitory_overlap_color",

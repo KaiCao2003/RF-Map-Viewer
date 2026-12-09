@@ -534,8 +534,11 @@ def test_synced_bar_and_square_use_their_own_editable_layers(app, tmp_path, grou
         dialog.notebook.select(dialog._tab_widget_by_name["Sync"])
         for layer, var in dialog.sync_overlay_vars["square"].items():
             var.set(layer == "inhibitory_1d")
+        dialog.rf_result_overlay_style_var.set("Region outlines")
         dialog._save()
         saved = load_viewer_settings(app._app_root._rfm_settings_path)
+        assert saved.rf_result_overlay_style == "Region outlines"
+        assert all(viewer.settings.rf_result_overlay_style == "Region outlines" for viewer in (app, bar, late))
         assert saved.sync_overlay_layers.square == ("inhibitory_1d",)
         assert saved.sync_overlay_layers.bar == ("excitatory_1d",)
         assert_layers(app, ["inhibitory_1d"])
@@ -704,6 +707,69 @@ def test_pooled_display_bins_preserve_native_boundaries_without_false_overlap(ap
             layout["x0"] + (column + 1) * layout["grid_w"] / 3,
             layout["y0"] + (row + 1) * layout["grid_h"] / 2,
         ])
+
+
+def test_border_style_switches_between_native_cells_and_the_region_boundary(app):
+    mask = np.zeros((2, 2, 3), dtype=np.uint8)
+    mask[0, :, :2] = 1
+    center = np.zeros_like(mask)
+    center[0, 1, 0] = 1
+    write_result(app.results_pane.source, ids=(7, 8), mask=mask, center=center)
+    app.results_pane.cache.clear()
+    app.rf_result_overlay_checks["excitatory_1d"].invoke()
+    app.results_pane.dimension.set("2D")
+    app.x_bins_var.set(1)
+    app.y_bins_var.set(1)
+    canvas = app.canvases["rf"]
+    draw(app, "rf")
+    assert [canvas.type(i) for i in canvas.find_withtag("rf-result-overlay")] == ["rectangle"] * 4
+
+    app._show_settings()
+    dialog = app._app_root._rfm_settings_window
+    dialog.rf_result_overlay_style_var.set("Region outlines")
+    dialog._save()
+    for tab in ("rf", "results"):
+        draw(app, tab)
+        layout = app._canvas_layouts["rf"]
+        left, top = layout["x0"], layout["y0"]
+        right, bottom = left + 2 * layout["grid_w"] / 3, top + layout["grid_h"]
+        items = canvas.find_withtag("rf-result-overlay")
+        assert [canvas.type(i) for i in items] == ["line"] * 4
+        np.testing.assert_allclose([canvas.coords(i) for i in items], [
+            [left, top, right, top], [left, bottom, right, bottom],
+            [left, top, left, bottom], [right, top, right, bottom],
+        ])
+        assert legend_labels(canvas) == ["Excitatory 2D"]
+        assert all(canvas.itemcget(i, "fill") == "" for i in canvas.find_withtag("rf-result-legend")
+                   if canvas.type(i) == "rectangle")
+        assert bool(canvas.find_withtag("rf-center-2d")) == (tab == "results")
+    app._set_selected_unit_id(8)
+    draw(app, "rf")
+    assert not canvas.find_withtag("rf-result-overlay")
+    assert not legend_labels(canvas)
+
+
+def test_polar_detection_preview_outlines_follow_the_native_ring_and_keep_the_center(app):
+    app.polar_layout_var.set(True)
+    app.x_bins_var.set(1)
+    app.y_bins_var.set(1)
+    app.settings = replace(app.settings, rf_result_overlay_style="Region outlines")
+    draw(app, "rf")
+    flags = np.array([[1, 1, 1], [0, 0, 0]], dtype=np.uint8)
+    app._rf_detection_overlay = (app.workspace_document.rf_selection(), flags, [(0, 1)])
+    canvas = app.canvases["rf"]
+    outer_radii = []
+    for flip in (False, True):
+        app.flip_y_var.set(flip)
+        draw(app, "rf")
+        items = canvas.find_withtag("rf-detection-overlay")
+        arcs = [i for i in items if canvas.type(i) == "arc"]
+        assert len(arcs) == 2
+        assert sum(canvas.type(i) == "line" for i in items) == 2
+        assert all(float(canvas.itemcget(i, "extent")) == pytest.approx(-270) for i in arcs)
+        outer_radii.append(max(canvas.coords(i)[2] - canvas.coords(i)[0] for i in arcs) / 2)
+        assert len(canvas.find_withtag("rf-detection-center")) == 1
+    assert outer_radii[0] > outer_radii[1]
 
 
 @pytest.mark.parametrize("polar", [False, True])

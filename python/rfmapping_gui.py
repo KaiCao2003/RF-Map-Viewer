@@ -132,6 +132,7 @@ from rfmapping_viewer.paths import (
 )
 from rfmapping_viewer.rf_dataset import is_indexed_rfmap
 from rfmapping_viewer.rf_model import RFMappingData
+from rfmapping_viewer.rf_result_overlay import draw_rf_contours
 from rfmapping_viewer.document_reload import ReloadRequest, reload_document
 from rfmapping_viewer.rf_results_view import RFResultsPane
 from rfmapping_viewer.recent_documents import (
@@ -3166,6 +3167,7 @@ class RFMViewer(tk.Frame):
             sync_fields=frozenset(self.settings.sync_fields),
             rf_overlay_enabled=self.settings.rf_result_overlay_enabled,
             rf_overlay_layers=self.settings.rf_result_overlay_layers,
+            rf_overlay_style=self.settings.rf_result_overlay_style,
             sync_overlay_layers=self.settings.sync_overlay_layers,
             unit_id=self._selected_unit_id_value(),
             value_mode=value_mode,
@@ -3350,7 +3352,8 @@ class RFMViewer(tk.Frame):
                 self.rf_result_overlay_enabled_var.set(state.rf_overlay_enabled)
             if "rf_overlay_layers" in fields:
                 self.settings = replace(self.settings, rf_result_overlay_layers=state.rf_overlay_layers,
-                                        sync_overlay_layers=state.sync_overlay_layers)
+                                        sync_overlay_layers=state.sync_overlay_layers,
+                                        rf_result_overlay_style=state.rf_overlay_style)
                 self._sync_rf_overlay_checks()
             if "flip_y" in fields:
                 self.flip_y_var.set(bool(state.flip_y))
@@ -7190,10 +7193,11 @@ class RFMViewer(tk.Frame):
             colors = {1: self.settings.rf_result_overlay_inhibitory_2d_color,
                       2: self.settings.rf_result_overlay_inhibitory_1d_color,
                       3: self.settings.rf_result_overlay_inhibitory_overlap_color}
-        dash = (5, 3) if polarity == "inhibitory" and not result_only else ()
+        filled = result_only and self.settings.rf_result_overlay_style == "Individual bins"
+        dash = (5, 3) if polarity == "inhibitory" and not filled else ()
         border = self.settings.rf_result_overlay_width
         drawn_flags = self._draw_native_rf_flags(
-            layout, overlay.flags, colors, fill=result_only, dash=dash,
+            layout, overlay.flags, colors, fill=filled, dash=dash,
             width=border, prefix="rf-result", layer=f"rf-polarity-{polarity}",
         )
         if result_only:
@@ -7203,7 +7207,7 @@ class RFMViewer(tk.Frame):
             if flag not in drawn_flags:
                 continue
             canvas.create_rectangle(x, legend_y - 6, x + 11, legend_y + 5, outline=colors[flag], width=border, dash=dash,
-                                    fill=colors[flag] if result_only else "", tags="rf-result-legend")
+                                    fill=colors[flag] if filled else "", tags="rf-result-legend")
             canvas.create_text(x + 17, legend_y, anchor="w", text=f"{polarity.title()} {label}", fill="#475467", tags="rf-result-legend")
             x += 148
         return bool(drawn_flags)
@@ -7226,6 +7230,13 @@ class RFMViewer(tk.Frame):
 
     def _draw_native_rf_flags(self, layout, flags, colors, *, fill, dash, width, prefix, layer) -> set[int]:
         canvas = self.canvases["rf"]
+        if self.settings.rf_result_overlay_style == "Region outlines":
+            flip_y = self.flip_y_var.get()
+            return draw_rf_contours(
+                canvas, layout, flags, colors, flip_y=flip_y,
+                radial_ascending=self.polar_radius_var.get() == POLAR_RADIUS_MODES[0] or flip_y,
+                angular_edges=self.data.spatial_axes.angular_edges, dash=dash, width=width, prefix=prefix, layer=layer,
+            )
         x_groups, y_groups = layout["x_groups"], layout["y_groups"]
         drawn_flags = set()
         # Subdivide grouped display cells: a saved native bin keeps its mask

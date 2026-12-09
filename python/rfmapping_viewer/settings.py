@@ -41,6 +41,7 @@ from rfmapping_viewer.constants import (
 
 RF_RESULT_OVERLAY_MODES = ("None", "2D", "1D", "Both")
 RF_RESULT_OVERLAY_POLARITIES = ("excitatory", "inhibitory")
+RF_RESULT_OVERLAY_STYLES = ("Individual bins", "Region outlines")
 RF_RESULT_OVERLAY_LAYERS = (
     "excitatory_2d", "excitatory_1d", "inhibitory_2d", "inhibitory_1d",
 )
@@ -131,6 +132,7 @@ class ViewerSettings:
     rf_rgb_mode: bool = False
     rf_result_overlay_enabled: bool = True
     rf_result_overlay_layers: tuple[str, ...] = ()
+    rf_result_overlay_style: str = RF_RESULT_OVERLAY_STYLES[0]
     rf_result_overlay_width: float = 2.0
     rf_result_overlay_2d_color: str = "#34c759"
     rf_result_overlay_1d_color: str = "#ffcc00"
@@ -229,6 +231,9 @@ class ViewerSettings:
         polar_radius = payload.get("rf_polar_radius", defaults.rf_polar_radius)
         if polar_radius not in POLAR_RADIUS_MODES:
             polar_radius = defaults.rf_polar_radius
+        overlay_style = payload.get("rf_result_overlay_style", defaults.rf_result_overlay_style)
+        if overlay_style not in RF_RESULT_OVERLAY_STYLES:
+            overlay_style = defaults.rf_result_overlay_style
         requested_layers = payload.get("rf_result_overlay_layers")
         if requested_layers is None:
             # Preserve the former single-polarity preference on upgrade.
@@ -305,6 +310,7 @@ class ViewerSettings:
             rf_rgb_mode=boolean("rf_rgb_mode"),
             rf_result_overlay_enabled=boolean("rf_result_overlay_enabled"),
             rf_result_overlay_layers=_overlay_layers(requested_layers),
+            rf_result_overlay_style=overlay_style,
             sync_overlay_layers=SyncOverlayLayers.from_mapping(payload.get("sync_overlay_layers")),
             rf_result_overlay_width=finite_float("rf_result_overlay_width", positive=True),
             rf_result_overlay_2d_color=color("rf_result_overlay_2d_color"),
