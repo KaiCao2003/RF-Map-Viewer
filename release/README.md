@@ -46,7 +46,7 @@ component tag and artifact name:
 | Component | Release | Tag | Channel |
 | --- | --- | --- | --- |
 | Python stable (macOS Apple Silicon) | `1.12.7` | `python-v1.12.7` | stable |
-| Python stable (Windows x64) | `1.12.6` | `python-v1.12.6` | stable |
+| Python stable (Windows x64) | `1.12.7` | `python-v1.12.7` | stable |
 | Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
 | Web | `1.10.4` | `web-v1.10.4` | stable |
 
@@ -133,10 +133,9 @@ python3 release/verify_versions.py
 ```
 
 Pushing one exact component tag invokes only that component's release jobs.
-The Python stable jobs build and smoke-test the macOS arm64 archive, Windows
-x64 portable ZIP, and Windows installer. Windows 1.11.1 uses build 11101
-because each numeric VERSIONINFO component is limited to 16 bits; macOS uses
-build 111001.
+The Python stable jobs build and test the macOS arm64 archive and the Windows
+x64 installer. Each numeric Windows VERSIONINFO component fits in 16 bits.
+Version 1.12.7 uses Windows build 11207 and macOS build 112007.
 
 Manual workflow dispatch builds candidates without publishing a tag or GitHub
 Release. Selecting `python-stable` runs its macOS job, plus Windows when the
@@ -148,12 +147,10 @@ gh workflow run component-release.yml --ref <packaging-branch> \
   -f component=python-stable-windows
 ```
 
-The Windows 1.11.1 follow-up is a packaging-only commit after the existing
-`python-v1.11.1` tag. Validate the candidate before attaching its portable ZIP,
-installer, and Windows checksum file to that release. Preserve the tag and
-all existing macOS assets; do not replace attachments. Record the Windows
-build commit in the GitHub release body so both platforms' provenance remains
-explicit.
+For a Windows follow-up to an existing release, verify the tested installer
+and attach its setup EXE to that release. Compare the downloaded file's SHA-256
+with the build artifact and GitHub asset digest. Record the Windows build
+commit in the release notes.
 
 ## Detect RF analysis runtime
 

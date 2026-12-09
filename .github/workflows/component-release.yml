@@ -33,9 +33,7 @@ jobs:
       python_stable_tag: ${{ steps.versions.outputs.python_stable_tag }}
       python_stable_artifact: ${{ steps.versions.outputs.python_stable_artifact }}
       python_stable_checksum: ${{ steps.versions.outputs.python_stable_checksum }}
-      python_stable_windows_portable_artifact: ${{ steps.versions.outputs.python_stable_windows_portable_artifact }}
       python_stable_windows_installer_artifact: ${{ steps.versions.outputs.python_stable_windows_installer_artifact }}
-      python_stable_windows_checksum: ${{ steps.versions.outputs.python_stable_windows_checksum }}
       swift_release: ${{ steps.versions.outputs.swift_release }}
       swift_tag: ${{ steps.versions.outputs.swift_tag }}
       swift_artifact: ${{ steps.versions.outputs.swift_artifact }}
@@ -155,17 +153,14 @@ jobs:
         shell: pwsh
         run: |
           python -m pytest -q
-      - name: Build and smoke-test stable Python Windows artifacts
+      - name: Build and smoke-test the stable Python Windows installer
         working-directory: python
         shell: pwsh
         run: script/build_python_stable_windows_app.ps1
       - uses: actions/upload-artifact@v6
         with:
           name: python-stable-windows-${{ needs.validate-versions.outputs.python_stable_release }}
-          path: |
-            python/dist/windows/${{ needs.validate-versions.outputs.python_stable_windows_portable_artifact }}
-            python/dist/windows/${{ needs.validate-versions.outputs.python_stable_windows_installer_artifact }}
-            python/dist/windows/${{ needs.validate-versions.outputs.python_stable_windows_checksum }}
+          path: python/dist/windows/${{ needs.validate-versions.outputs.python_stable_windows_installer_artifact }}
           if-no-files-found: error
           compression-level: 0
 

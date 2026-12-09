@@ -3610,8 +3610,20 @@ class RFMViewer(tk.Frame):
                     return True
 
         self.settings = settings
-        if not self._viewer_ready:
-            return True
+        if self._viewer_ready:
+            self._apply_document_settings(previous, settings, fields)
+            if broadcast:
+                self._app_root._rfm_application.addon_runtime.event("settings", self.workspace_document, settings)
+        if persist and border_style_changed:
+            # Other sync groups keep a snapshot for documents that join later.
+            for window in self._ready_viewers():
+                if window is not self:
+                    window._publish_pairing_state_if_changed()
+        return True
+
+    def _apply_document_settings(
+        self, previous: ViewerSettings, settings: ViewerSettings, fields: frozenset[str],
+    ) -> None:
         self.results_pane.set_layout_pattern(settings.rf_result_layout_pattern)
         if not settings.show_probe_unit_info:
             self.probe_canvas.delete("hover")
@@ -3713,15 +3725,6 @@ class RFMViewer(tk.Frame):
 
         if needs_optional_autoload:
             self._schedule_optional_autoload()
-
-        if broadcast:
-            self._app_root._rfm_application.addon_runtime.event("settings", self.workspace_document, settings)
-        if persist and border_style_changed:
-            # Other sync groups keep a snapshot for documents that join later.
-            for window in self._ready_viewers():
-                if window is not self:
-                    window._publish_pairing_state_if_changed()
-        return True
 
     def _dispatch_macos_open_application(self) -> None:
         self._app_root._rfm_application.reopen()
@@ -7129,6 +7132,7 @@ class RFMViewer(tk.Frame):
             "cell": cell_x, "cell_y": cell_y, "grid_w": grid_w, "grid_h": grid_h,
             "x_groups": x_groups, "y_groups": y_groups,
         }
+        self._draw_axes(canvas, x0, y0, cell_x, cell_y, grid_w, grid_h, x_groups, y_groups)
         if key == "rf":
             self._draw_rf_overlays(result_only=result_only)
         self._draw_selection_outline(
@@ -7137,17 +7141,6 @@ class RFMViewer(tk.Frame):
             y0,
             cell_x,
             cell_y,
-            x_groups,
-            y_groups,
-        )
-        self._draw_axes(
-            canvas,
-            x0,
-            y0,
-            cell_x,
-            cell_y,
-            grid_w,
-            grid_h,
             x_groups,
             y_groups,
         )
@@ -7626,6 +7619,8 @@ class RFMViewer(tk.Frame):
             "angular_edges_deg": angular_edges, "x_groups": x_groups, "y_groups": y_groups,
             "ring_rows": ring_rows, "ring_span": ring_span,
         }
+        outer_r = (INNER_BLANK_ROWS + n_rows * ring_span) * scale
+        canvas.create_oval(cx - outer_r, cy - outer_r, cx + outer_r, cy + outer_r, outline="#475467")
         if key == "rf":
             self._draw_rf_overlays(result_only=result_only)
         self._draw_polar_selection_outline(
@@ -7640,8 +7635,6 @@ class RFMViewer(tk.Frame):
             ring_span,
         )
 
-        outer_r = (INNER_BLANK_ROWS + n_rows * ring_span) * scale
-        canvas.create_oval(cx - outer_r, cy - outer_r, cx + outer_r, cy + outer_r, outline="#475467")
         canvas.create_text(cx, cy - outer_r - 18, text="x columns span visual angle", fill="#475467")
         canvas.create_text(
             cx,

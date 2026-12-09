@@ -750,6 +750,23 @@ def test_border_style_switches_between_native_cells_and_the_region_boundary(app)
 
 
 @pytest.mark.parametrize("polar", [False, True])
+def test_thin_1d_region_borders_remain_visible_on_the_plot_frame(app, polar):
+    stripe = np.array([[[1, 1, 1]], [[0, 0, 0]]], dtype=np.uint8)
+    write_result(app.results_pane.source, "1d", ids=(7, 8), mask=stripe)
+    app.results_pane.cache.clear()
+    app.settings = replace(app.settings, rf_result_overlay_layers=("excitatory_1d",),
+                           rf_result_overlay_style="Region outlines", rf_result_overlay_width=1)
+    app.polar_layout_var.set(polar)
+    draw(app, "rf")
+    canvas = app.canvases["rf"]
+    items = canvas.find_all()
+    shape, color = ("oval", "#475467") if polar else ("rectangle", "#1f2937")
+    frame = next(i for i in items if canvas.type(i) == shape and canvas.itemcget(i, "outline") == color)
+    outlines = canvas.find_withtag("rf-result-overlay")
+    assert outlines and all(items.index(i) > items.index(frame) for i in outlines)
+
+
+@pytest.mark.parametrize("polar", [False, True])
 def test_border_style_redraws_1d_runs_in_another_open_window(app, polar):
     stripe = np.array([[[1, 1, 0]], [[0, 0, 0]]], dtype=np.uint8)
     write_result(app.results_pane.source, "1d", ids=(7, 8), mask=stripe)
@@ -802,14 +819,19 @@ def test_polar_detection_preview_outlines_follow_the_native_ring_and_keep_the_ce
     assert outer_radii[0] > outer_radii[1]
 
 
-def test_changing_border_style_outside_a_group_updates_its_late_joiners(app):
+@pytest.mark.parametrize("from_welcome", [False, True], ids=["document", "welcome"])
+def test_changing_border_style_outside_a_group_updates_its_late_joiners(app, from_welcome):
     member = app._open_json_window(app.data.path)
     partner = app._open_json_window(app.data.path)
     windows = [member, partner]
     try:
         select_sync_partners(member, [partner])
-        app._app_root._rfm_active_viewer = app
-        app._show_settings()
+        owner = app
+        if from_welcome:
+            owner = gui.RFMViewer(master=app._app_root)
+            windows.append(owner)
+        app._app_root._rfm_active_viewer = owner
+        owner._show_settings()
         dialog = app._app_root._rfm_settings_window
         dialog.rf_result_overlay_style_var.set("Region outlines")
         dialog._save()
