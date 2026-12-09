@@ -3564,22 +3564,27 @@ class RFMViewer(tk.Frame):
             defaults = self._app_root._rfm_settings
             opening_mode_changed = defaults.open_files_in_tabs != settings.open_files_in_tabs
             profiles_changed = defaults.sync_overlay_layers != settings.sync_overlay_layers
+            border_style_changed = defaults.rf_result_overlay_style != settings.rf_result_overlay_style
             self._app_root._rfm_settings = settings
             if opening_mode_changed:
                 for workspace in {doc.workspace for doc in self._app_root._rfm_viewer_windows}:
                     workspace.refresh()
             for window in self._app_root._rfm_viewer_windows:
                 if window is not self:
+                    redraw_border = window.settings.rf_result_overlay_style != settings.rf_result_overlay_style
                     window.settings = replace(
                         window.settings, visible_tabs=settings.visible_tabs,
                         open_files_in_tabs=settings.open_files_in_tabs,
                         default_viewer_tab=settings.default_viewer_tab,
                         rf_result_layout_pattern=settings.rf_result_layout_pattern,
+                        rf_result_overlay_style=settings.rf_result_overlay_style,
                         sync_fields=settings.sync_fields,
                     )
                     if window._viewer_ready:
                         window.results_pane.set_layout_pattern(settings.rf_result_layout_pattern)
                         window._sync_tab_visibility()
+                        if redraw_border:
+                            window._schedule_redraw()
             if profiles_changed:
                 for window in self._app_root._rfm_viewer_windows:
                     window.settings = replace(window.settings, sync_overlay_layers=settings.sync_overlay_layers)
@@ -3711,6 +3716,11 @@ class RFMViewer(tk.Frame):
 
         if broadcast:
             self._app_root._rfm_application.addon_runtime.event("settings", self.workspace_document, settings)
+        if persist and border_style_changed:
+            # Other sync groups keep a snapshot for documents that join later.
+            for window in self._ready_viewers():
+                if window is not self:
+                    window._publish_pairing_state_if_changed()
         return True
 
     def _dispatch_macos_open_application(self) -> None:
