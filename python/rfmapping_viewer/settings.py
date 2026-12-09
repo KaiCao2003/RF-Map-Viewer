@@ -41,9 +41,30 @@ from rfmapping_viewer.constants import (
 
 RF_RESULT_OVERLAY_MODES = ("None", "2D", "1D", "Both")
 RF_RESULT_OVERLAY_POLARITIES = ("excitatory", "inhibitory")
+RF_RESULT_OVERLAY_STYLES = ("Individual bins", "Region outlines")
 RF_RESULT_OVERLAY_LAYERS = (
     "excitatory_2d", "excitatory_1d", "inhibitory_2d", "inhibitory_1d",
 )
+
+
+def _overlay_layers(value, default=()) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        return default
+    return tuple(layer for layer in RF_RESULT_OVERLAY_LAYERS if layer in value)
+
+
+@dataclass(frozen=True)
+class SyncOverlayLayers:
+    bar: tuple[str, ...] = ("excitatory_1d", "inhibitory_1d")
+    square: tuple[str, ...] = ("excitatory_2d", "inhibitory_2d")
+
+    @classmethod
+    def from_mapping(cls, value: object) -> SyncOverlayLayers:
+        defaults = cls()
+        if not isinstance(value, Mapping):
+            return defaults
+        return cls(_overlay_layers(value.get("bar"), defaults.bar),
+                   _overlay_layers(value.get("square"), defaults.square))
 
 
 def is_hex_color(value: object) -> bool:
@@ -111,6 +132,7 @@ class ViewerSettings:
     rf_rgb_mode: bool = False
     rf_result_overlay_enabled: bool = True
     rf_result_overlay_layers: tuple[str, ...] = ()
+    rf_result_overlay_style: str = RF_RESULT_OVERLAY_STYLES[0]
     rf_result_overlay_width: float = 2.0
     rf_result_overlay_2d_color: str = "#34c759"
     rf_result_overlay_1d_color: str = "#ffcc00"
@@ -130,6 +152,15 @@ class ViewerSettings:
     auto_update: bool = True
     open_files_in_tabs: bool = False
     sync_fields: tuple[str, ...] = tuple(sorted(PAIR_SYNC_ALL_FIELDS))
+    sync_overlay_layers: SyncOverlayLayers = SyncOverlayLayers()
+
+    def overlay_layers_for(self, stimulus: str | None) -> tuple[str, ...]:
+        return self.rf_result_overlay_layers if stimulus is None else getattr(self.sync_overlay_layers, stimulus)
+
+    def with_overlay_layers(self, stimulus: str | None, layers: tuple[str, ...]) -> ViewerSettings:
+        if stimulus is None:
+            return replace(self, rf_result_overlay_layers=layers)
+        return replace(self, sync_overlay_layers=replace(self.sync_overlay_layers, **{stimulus: layers}))
 
     def for_synced_window(self, current: ViewerSettings) -> ViewerSettings:
         """Keep the receiving document's preferences for unchecked sync controls."""
@@ -200,6 +231,9 @@ class ViewerSettings:
         polar_radius = payload.get("rf_polar_radius", defaults.rf_polar_radius)
         if polar_radius not in POLAR_RADIUS_MODES:
             polar_radius = defaults.rf_polar_radius
+        overlay_style = payload.get("rf_result_overlay_style", defaults.rf_result_overlay_style)
+        if overlay_style not in RF_RESULT_OVERLAY_STYLES:
+            overlay_style = defaults.rf_result_overlay_style
         requested_layers = payload.get("rf_result_overlay_layers")
         if requested_layers is None:
             # Preserve the former single-polarity preference on upgrade.
@@ -207,10 +241,6 @@ class ViewerSettings:
             polarity = payload.get("rf_result_overlay_polarity", "excitatory")
             dimensions = {"2D": ("2d",), "1D": ("1d",), "Both": ("2d", "1d")}.get(mode, ())
             requested_layers = [f"{polarity}_{dimension}" for dimension in dimensions]
-        overlay_layers = (
-            tuple(layer for layer in RF_RESULT_OVERLAY_LAYERS if layer in requested_layers)
-            if isinstance(requested_layers, (list, tuple)) else ()
-        )
         requested_sync = payload.get("sync_fields", defaults.sync_fields)
         sync_fields = (tuple(key for key in defaults.sync_fields if key in requested_sync)
                        if isinstance(requested_sync, (list, tuple)) else defaults.sync_fields)
@@ -279,7 +309,9 @@ class ViewerSettings:
             rf_polar_layout=boolean("rf_polar_layout"),
             rf_rgb_mode=boolean("rf_rgb_mode"),
             rf_result_overlay_enabled=boolean("rf_result_overlay_enabled"),
-            rf_result_overlay_layers=overlay_layers,
+            rf_result_overlay_layers=_overlay_layers(requested_layers),
+            rf_result_overlay_style=overlay_style,
+            sync_overlay_layers=SyncOverlayLayers.from_mapping(payload.get("sync_overlay_layers")),
             rf_result_overlay_width=finite_float("rf_result_overlay_width", positive=True),
             rf_result_overlay_2d_color=color("rf_result_overlay_2d_color"),
             rf_result_overlay_1d_color=color("rf_result_overlay_1d_color"),

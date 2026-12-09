@@ -13,11 +13,12 @@ def test_overlay_defaults_and_persisted_custom_style(tmp_path):
     defaults = ViewerSettings()
     assert defaults.rf_result_overlay_layers == ()
     assert defaults.rf_result_overlay_enabled
+    assert defaults.rf_result_overlay_style == "Individual bins"
     assert (defaults.rf_result_overlay_2d_color, defaults.rf_result_overlay_1d_color,
             defaults.rf_result_overlay_overlap_color) == ("#34c759", "#ffcc00", "#ff9500")
     custom = replace(
         defaults, rf_result_overlay_enabled=False, rf_result_overlay_layers=("excitatory_2d", "inhibitory_1d"),
-        rf_result_overlay_width=3.5, rf_result_overlay_2d_color="#135724",
+        rf_result_overlay_style="Region outlines", rf_result_overlay_width=3.5, rf_result_overlay_2d_color="#135724",
         rf_result_overlay_1d_color="#246813", rf_result_overlay_overlap_color="#abcdef",
     )
     path = tmp_path / "settings.json"
@@ -25,9 +26,20 @@ def test_overlay_defaults_and_persisted_custom_style(tmp_path):
     assert load_viewer_settings(path) == custom
 
 
+def test_sync_overlay_defaults_upgrade_independently_of_standalone_selection():
+    legacy = ViewerSettings.from_mapping({"rf_result_overlay_layers": ["inhibitory_1d"]})
+    assert legacy.overlay_layers_for(None) == ("inhibitory_1d",)
+    assert legacy.overlay_layers_for("bar") == ("excitatory_1d", "inhibitory_1d")
+    assert legacy.overlay_layers_for("square") == ("excitatory_2d", "inhibitory_2d")
+    custom = ViewerSettings.from_mapping({"sync_overlay_layers": {"bar": [], "square": "invalid"}})
+    assert custom.sync_overlay_layers.bar == ()
+    assert custom.sync_overlay_layers.square == legacy.sync_overlay_layers.square
+
+
 @pytest.mark.parametrize("field,value", [
     ("rf_result_overlay_layers", ["unsupported"]),
     ("rf_result_overlay_layers", "inhibitory_1d"),
+    ("rf_result_overlay_style", "unknown"),
     ("rf_result_overlay_width", 0),
     ("rf_result_overlay_width", float("nan")),
     ("rf_result_overlay_width", True),
@@ -70,11 +82,13 @@ def test_settings_overlay_controls_validate_and_enable_together():
         assert window.rf_result_overlay_width_entry.instate(["!disabled"])
         window.rf_result_overlay_vars["inhibitory_1d"].set(True)
         window.rf_result_overlay_enabled_var.set(False)
+        window.rf_result_overlay_style_var.set("Region outlines")
         window.rf_result_overlay_width_var.set("3.5")
         window.rf_result_overlay_overlap_color_var.set("#ABcDef")
         settings = window._validated_settings()
         assert settings.rf_result_overlay_layers == ("excitatory_2d", "inhibitory_1d")
         assert not settings.rf_result_overlay_enabled
+        assert settings.rf_result_overlay_style == "Region outlines"
         assert settings.rf_result_overlay_width == 3.5
         assert settings.rf_result_overlay_overlap_color == "#abcdef"
         window.rf_result_overlay_width_var.set("0")

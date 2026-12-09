@@ -29,6 +29,8 @@ from rfmapping_viewer.rf_results import (
 )
 from rfmapping_viewer.settings import (
     RF_RESULT_OVERLAY_LAYERS,
+    RF_RESULT_OVERLAY_STYLES,
+    SyncOverlayLayers,
     ViewerSettings,
     is_hex_color,
     normalize_hd_bin_count,
@@ -137,6 +139,12 @@ class SettingsWindow(tk.Toplevel):
             layer: tk.BooleanVar(self, value=layer in settings.rf_result_overlay_layers)
             for layer in RF_RESULT_OVERLAY_LAYERS
         }
+        self.sync_overlay_vars = {
+            stimulus: {layer: tk.BooleanVar(self, value=layer in settings.overlay_layers_for(stimulus))
+                       for layer in RF_RESULT_OVERLAY_LAYERS}
+            for stimulus in ("bar", "square")
+        }
+        self.rf_result_overlay_style_var = tk.StringVar(self, value=settings.rf_result_overlay_style)
         self.rf_result_overlay_width_var = tk.StringVar(self, value=f"{settings.rf_result_overlay_width:g}")
         self.rf_result_overlay_2d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_2d_color)
         self.rf_result_overlay_1d_color_var = tk.StringVar(self, value=settings.rf_result_overlay_1d_color)
@@ -363,7 +371,16 @@ class SettingsWindow(tk.Toplevel):
     def _build_sync_tab(self, tab: ttk.Frame) -> None:
         ttk.Label(tab, text="Choose what to share between synced documents.").grid(
             row=0, column=0, columnspan=2, sticky="w")
-        row = 1
+        self._section_label(tab, "RF overlay layers by stimulus", 1)
+        layers = ttk.Frame(tab)
+        layers.grid(row=2, column=0, columnspan=2, sticky="w")
+        for row, (stimulus, checks) in enumerate(self.sync_overlay_vars.items()):
+            ttk.Label(layers, text=stimulus.title()).grid(row=row, column=0, sticky="w", padx=(0, 12))
+            for column, (layer, variable) in enumerate(checks.items(), start=1):
+                polarity, dimension = layer.split("_")
+                ttk.Checkbutton(layers, text=f"{polarity.title()} {dimension.upper()}", variable=variable).grid(
+                    row=row, column=column, sticky="w", padx=(0, 10), pady=2)
+        row = 3
         for title, options in WINDOW_SYNC_OPTIONS.items():
             self._section_label(tab, title, row)
             for index, (key, label, _) in enumerate(options):
@@ -603,17 +620,18 @@ class SettingsWindow(tk.Toplevel):
                 row=index // 2, column=index % 2, sticky="w", padx=(0, 12), pady=2,
             )
         ttk.Label(tab, text="Inhibitory borders are dashed.").grid(row=18, column=1, sticky="w", pady=5)
+        self._labeled_combo(tab, 19, "Border style", self.rf_result_overlay_style_var, RF_RESULT_OVERLAY_STYLES)
         self.rf_result_overlay_width_entry = self._labeled_entry(
-            tab, 19, "Border width (px)", self.rf_result_overlay_width_var,
+            tab, 20, "Border width (px)", self.rf_result_overlay_width_var,
         )
         self._overlay_color_controls = []
         for row, label, variable in (
-            (20, "Excitatory 2D color", self.rf_result_overlay_2d_color_var),
-            (21, "Excitatory 1D color", self.rf_result_overlay_1d_color_var),
-            (22, "Excitatory overlap color", self.rf_result_overlay_overlap_color_var),
-            (23, "Inhibitory 2D color", self.rf_result_overlay_inhibitory_2d_color_var),
-            (24, "Inhibitory 1D color", self.rf_result_overlay_inhibitory_1d_color_var),
-            (25, "Inhibitory overlap color", self.rf_result_overlay_inhibitory_overlap_color_var),
+            (21, "Excitatory 2D color", self.rf_result_overlay_2d_color_var),
+            (22, "Excitatory 1D color", self.rf_result_overlay_1d_color_var),
+            (23, "Excitatory overlap color", self.rf_result_overlay_overlap_color_var),
+            (24, "Inhibitory 2D color", self.rf_result_overlay_inhibitory_2d_color_var),
+            (25, "Inhibitory 1D color", self.rf_result_overlay_inhibitory_1d_color_var),
+            (26, "Inhibitory overlap color", self.rf_result_overlay_inhibitory_overlap_color_var),
         ):
             ttk.Label(tab, text=label).grid(row=row, column=0, sticky="w", pady=5)
             color_row = ttk.Frame(tab)
@@ -978,6 +996,10 @@ class SettingsWindow(tk.Toplevel):
             raise SettingsValidationError("Paths", str(exc)) from exc
         return ViewerSettings(
             sync_fields=tuple(sorted(key for key, var in self.sync_field_vars.items() if var.get())),
+            sync_overlay_layers=SyncOverlayLayers(**{
+                stimulus: tuple(layer for layer, var in checks.items() if var.get())
+                for stimulus, checks in self.sync_overlay_vars.items()
+            }),
             open_files_in_tabs=bool(self.open_files_in_tabs_var.get()),
             auto_update=self._app_root._rfm_settings.auto_update,
             show_tuning_curve=bool(self.show_tuning_curve_var.get()),
@@ -1008,6 +1030,7 @@ class SettingsWindow(tk.Toplevel):
             rf_rgb_mode=bool(self.rf_rgb_mode_var.get()),
             rf_result_overlay_enabled=bool(self.rf_result_overlay_enabled_var.get()),
             rf_result_overlay_layers=overlay_layers,
+            rf_result_overlay_style=self.rf_result_overlay_style_var.get(),
             rf_result_overlay_width=overlay_width,
             **overlay_colors,
             default_viewer_tab=initial_tab_key,

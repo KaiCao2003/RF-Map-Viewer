@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.12.5`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.12.6`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -172,6 +172,10 @@ width and colors in Settings. Borders retain the original detection bins when th
 combines bins; orange marks only an actual original-bin intersection. The saved
 detection interval appears beside the RF response interval.
 
+**Border style** defaults to **Individual bins**. Choose **Region outlines**
+to trace the boundary of each detected region, including any holes. The same
+style applies to rectangular and polar maps, RF Results, and the Detect RF preview.
+
 The **RF overlap** switch and checked overlay layers remember their last use
 automatically, including after closing and reopening the app. Hiding overlays
 keeps the layer selection.
@@ -308,9 +312,14 @@ Click **Stop syncing all** to resume independent navigation. Basic sync starts
 off and turns off when fewer than two RF documents remain.
 
 In **Settings → Sync**, choose which controls to share. **RF overlay visibility**
-shares the **RF overlap** switch. **RF overlay layers** shares the checked
-excitatory and inhibitory 1D/2D layers. Each document draws its own saved
-results. All controls are checked by default. Saving a newly checked control
+shares the **RF overlap** switch. With **RF overlay layers** checked, bar
+stimuli default to excitatory and inhibitory 1D, and square stimuli default
+to excitatory and inhibitory 2D, even when a 1D result is available.
+Adjust the two rows under **RF overlay layers by stimulus** independently.
+Changing a layer in a synced bar or square view updates that stimulus's
+selection. Each document draws its own saved results. Documents with
+unidentified stimuli use the shared selection from the RF Map tab.
+The sync controls are checked by default. Saving a newly checked control
 shares its current value from the active document with its synced peers.
 The same choices apply to named Window Sync groups.
 
@@ -872,7 +881,7 @@ Opening the app without a path shows Welcome with an **Open…** button and rece
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.12.5` / `112005`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.12.6` / `112006`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh

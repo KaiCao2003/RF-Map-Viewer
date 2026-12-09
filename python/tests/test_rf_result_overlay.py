@@ -10,6 +10,51 @@ from rfmapping_viewer.rf_result_overlay import RFResultOverlayCache, load_rf_res
 from test_rf_results import source, write_result, write_summary
 
 
+def test_contour_keeps_outer_edges_and_holes_in_grouped_flipped_cells():
+    mask = np.ones((3, 3), dtype=np.uint8)
+    mask[1, 1] = 0
+    layout = dict(geometry="rectangle", x0=0, y0=0, cell=12, cell_y=6,
+                  x_groups=[(0, 1), (2, 2)], y_groups=[(2, 2), (0, 1)])
+    canvas = mock.Mock()
+    flags = overlay_module.draw_rf_contours(
+        canvas, layout, mask, {1: "green", 3: "orange"}, flip_y=True, radial_ascending=True,
+        angular_edges=(), dash=(), width=2, prefix="rf-result", layer="excitatory",
+    )
+    assert flags == {1}
+    assert {call.args for call in canvas.create_line.call_args_list} == {
+        (0, 12, 24, 12), (6, 9, 12, 9), (6, 6, 12, 6), (0, 0, 24, 0),
+        (0, 12, 0, 0), (6, 9, 6, 6), (12, 9, 12, 6), (24, 12, 24, 0),
+    }
+
+
+@pytest.mark.parametrize("span", [180, 360])
+def test_polar_contour_draws_only_exposed_edges_and_handles_the_seam(span):
+    layout = dict(geometry="polar", cx=50, cy=50, y_groups=[(0, 1)], ring_rows=[0], ring_span=2, scale=8)
+    canvas = mock.Mock()
+    flags = np.ones((2, 4), dtype=np.uint8)
+    angles = np.linspace(-span / 2, span / 2, 5)
+    def draw():
+        return overlay_module.draw_rf_contours(
+            canvas, layout, flags, {1: "purple", 2: "yellow"}, flip_y=False, radial_ascending=False,
+            angular_edges=angles, dash=(5, 3), width=2, prefix="rf-result", layer="inhibitory",
+        )
+    assert draw() == {1}
+    if span == 360:
+        assert canvas.create_oval.call_count == 2
+        canvas.create_arc.assert_not_called()
+        canvas.create_line.assert_not_called()
+        flags[:, 1:3] = 2
+        canvas.reset_mock()
+        assert draw() == {1, 2}
+        # Both colors meet on two spokes. The first and last native sectors share the seam.
+        assert canvas.create_line.call_count == 4
+        assert len({call.args for call in canvas.create_line.call_args_list}) == 2
+    else:
+        assert canvas.create_line.call_count == 2
+        assert [c.kwargs["extent"] for c in canvas.create_arc.call_args_list] == [-180, -180]
+        canvas.create_oval.assert_not_called()
+
+
 def test_overlay_matches_recorded_unit_ids_and_preserves_saved_files(source):
     path, _ = write_result(source, ids=(42, 17))
     original = {item: item.read_bytes() for item in (source.path, path)}
