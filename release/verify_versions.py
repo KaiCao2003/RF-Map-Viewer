@@ -185,21 +185,10 @@ def verify_manifest(manifest: dict[str, Any]) -> None:
         "Python stable checksum",
     )
     expect(
-        python_stable.get("windows_portable_artifact"),
-        "RF_Map_Viewer-"
-        f"python-{windows_release}-{stable_flavor}-windows-x64-build{windows_build}-portable.zip",
-        "Python stable Windows portable artifact",
-    )
-    expect(
         python_stable.get("windows_installer_artifact"),
         "RF_Map_Viewer-"
         f"python-{windows_release}-{stable_flavor}-windows-x64-build{windows_build}-setup.exe",
         "Python stable Windows installer artifact",
-    )
-    expect(
-        python_stable.get("windows_checksum"),
-        f"SHA256SUMS-python-{windows_release}-{stable_flavor}-windows-x64-build{windows_build}.txt",
-        "Python stable Windows checksum",
     )
 
     swift = component(manifest, "swift")
@@ -433,13 +422,9 @@ def main() -> int:
             "python_stable_tag": python_stable["tag"],
             "python_stable_artifact": python_stable["artifact"],
             "python_stable_checksum": python_stable["checksum"],
-            "python_stable_windows_portable_artifact": python_stable[
-                "windows_portable_artifact"
-            ],
             "python_stable_windows_installer_artifact": python_stable[
                 "windows_installer_artifact"
             ],
-            "python_stable_windows_checksum": python_stable["windows_checksum"],
             "swift_release": swift["release_version"],
             "swift_tag": swift["tag"],
             "swift_artifact": swift["artifact"],

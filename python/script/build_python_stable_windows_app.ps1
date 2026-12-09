@@ -11,9 +11,9 @@ $ProgressPreference = "SilentlyContinue"
 
 $AppName = "RF Map Viewer"
 $ExecutableName = "RF Map Viewer.exe"
-$AppVersion = "1.12.6"
+$AppVersion = "1.12.7"
 # Windows VERSIONINFO components are 16-bit.
-$AppBuild = "11206"
+$AppBuild = "11207"
 $ReleaseEdition = "Full"
 $ReleaseFlavor = "full"
 $Architecture = "x64"
@@ -46,14 +46,10 @@ $MetadataAuditor = Join-Path $ScriptDir "verify_python_stable_release_metadata.p
 $VersionVerifier = Join-Path $RepoRoot "release\verify_versions.py"
 $VersionManifest = Join-Path $RepoRoot "release\versions.json"
 
-$PortableName = "RF_Map_Viewer-python-$AppVersion-$ReleaseFlavor-windows-$Architecture-build$AppBuild-portable.zip"
 $SetupBaseName = "RF_Map_Viewer-python-$AppVersion-$ReleaseFlavor-windows-$Architecture-build$AppBuild-setup"
 $SetupName = "$SetupBaseName.exe"
-$ChecksumName = "SHA256SUMS-python-$AppVersion-$ReleaseFlavor-windows-$Architecture-build$AppBuild.txt"
 $DistDir = Join-Path $RootDir "dist\windows"
-$PortablePath = Join-Path $DistDir $PortableName
 $SetupPath = Join-Path $DistDir $SetupName
-$ChecksumPath = Join-Path $DistDir $ChecksumName
 
 function Fail([string]$Message) {
     throw "Windows stable build failed: $Message"
@@ -294,9 +290,7 @@ $Manifest = Get-Content -LiteralPath $VersionManifest -Raw | ConvertFrom-Json
 $StableManifest = $Manifest.components.python_stable
 Assert-Equal $StableManifest.windows_release_version $AppVersion "manifest Python stable Windows release"
 Assert-Equal $StableManifest.windows_build $AppBuild "manifest Python stable Windows build"
-Assert-Equal $StableManifest.windows_portable_artifact $PortableName "portable artifact name"
 Assert-Equal $StableManifest.windows_installer_artifact $SetupName "installer artifact name"
-Assert-Equal $StableManifest.windows_checksum $ChecksumName "checksum name"
 Assert-Equal $StableManifest.edition $ReleaseEdition "manifest Python stable edition"
 Assert-Equal $StableManifest.artifact_flavor $ReleaseFlavor "manifest Python stable flavor"
 
@@ -315,9 +309,7 @@ if (Test-Path -LiteralPath $BuildRoot) {
 }
 New-Item -ItemType Directory -Path $BuildRoot | Out-Null
 New-Item -ItemType Directory -Path $DistDir -Force | Out-Null
-foreach ($Output in @($PortablePath, $SetupPath, $ChecksumPath)) {
-    Remove-Item -LiteralPath $Output -Force -ErrorAction SilentlyContinue
-}
+Remove-Item -LiteralPath $SetupPath -Force -ErrorAction SilentlyContinue
 
 $VenvDir = Join-Path $BuildRoot "venv"
 & $PythonBin -m venv $VenvDir
@@ -459,7 +451,7 @@ Assert-NativeSuccess "PyInstaller onedir build"
 $FrozenSource = Join-Path $PyInstallerDist $AppName
 $FrozenExecutable = Join-Path $FrozenSource $ExecutableName
 Assert-File $FrozenExecutable "PyInstaller executable"
-Assert-WindowsVersionResource $FrozenExecutable "portable executable"
+Assert-WindowsVersionResource $FrozenExecutable "frozen executable"
 
 $TkDndDlls = @(Get-ChildItem -LiteralPath $FrozenSource -Recurse -File -Filter "*.dll" | Where-Object {
     $_.FullName -match '[\\/]tkinterdnd2[\\/]tkdnd[\\/]win-x64(?:-tcl9)?[\\/]'
@@ -468,7 +460,7 @@ if ($TkDndDlls.Count -eq 0) {
     Fail "PyInstaller output is missing the Windows x64 TkDND runtime"
 }
 
-$StageDir = Join-Path $BuildRoot "portable-stage\$AppName"
+$StageDir = Join-Path $BuildRoot "installer-stage\$AppName"
 $StageApp = Join-Path $StageDir "App"
 $StageResources = Join-Path $StageDir "Resources"
 New-Item -ItemType Directory -Path $StageApp, $StageResources -Force | Out-Null
@@ -477,14 +469,13 @@ $Updater = Join-Path $StageApp "RFMapUpdater.exe"
 & go -C (Join-Path $RepoRoot "release\updater") build -trimpath `
     -ldflags "-s -w -H=windowsgui -X main.component=python -X main.currentVersion=$AppVersion -X main.currentBuild=$AppBuild" -o $Updater .
 Assert-NativeSuccess "Windows updater build"
-$UpdaterIdentity = & $Updater identity | Out-String
-Assert-Equal $UpdaterIdentity.Trim() "python $AppVersion $AppBuild" "updater identity"
-$PackageFiles = Get-ChildItem -LiteralPath $StageApp -File -Recurse -Force | ForEach-Object {
-    $_.FullName.Substring($StageApp.Length + 1).Replace('\', '/')
-}
-[System.IO.File]::WriteAllLines((Join-Path $StageApp "rfmap-files.txt"), [string[]]$PackageFiles)
 Copy-Item -LiteralPath $ReadmePath -Destination (Join-Path $StageResources "README.md") -Force
 Copy-Item -LiteralPath $InstallerIcon -Destination $StageResources -Force
+if (Get-ChildItem -LiteralPath $StageDir -File -Recurse -Force | Where-Object {
+    $_.Extension -in ".rfmap", ".tc", ".probe" -or $_.Name -eq "release_smoke_rf.json"
+}) {
+    Fail "installer must not bundle RF, tuning-curve, probe, or smoke sample data"
+}
 
 $StageExecutable = Join-Path $StageApp $ExecutableName
 $AddonSmoke = Join-Path $BuildRoot "addon-smoke"
@@ -495,41 +486,7 @@ Invoke-FrozenSmoke `
     $StageExecutable `
     $SmokeJson `
     (Join-Path $BuildRoot "smoke-staged") `
-    "staged portable"
-
-Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $PortablePath -CompressionLevel Optimal
-Assert-File $PortablePath "portable ZIP"
-
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$Zip = [System.IO.Compression.ZipFile]::OpenRead($PortablePath)
-try {
-    $ZipEntries = @($Zip.Entries | ForEach-Object { $_.FullName.Replace('\', '/') })
-    foreach ($RequiredEntry in @("App/$ExecutableName", "App/RFMapUpdater.exe", "App/rfmap-files.txt", "Resources/README.md", "Resources/RFMappingViewer.ico")) {
-        if ($ZipEntries -cnotcontains $RequiredEntry) {
-            Fail "portable ZIP is missing $RequiredEntry"
-        }
-    }
-    if ($ZipEntries | Where-Object {
-        $_ -match '(?i)(^|/)[^/]+\.(rfmap|tc|probe)$|(^|/)release_smoke_rf\.json$'
-    }) {
-        Fail "portable ZIP must not bundle RF, tuning-curve, probe, or smoke sample data"
-    }
-    if (-not ($ZipEntries | Where-Object { $_ -match '^App/(?:_internal/)?tkinterdnd2/tkdnd/win-x64(?:-tcl9)?/.+\.dll$' })) {
-        Fail "portable ZIP is missing the Windows x64 TkDND runtime"
-    }
-} finally {
-    $Zip.Dispose()
-}
-
-$ExtractedDir = Join-Path $BuildRoot "portable-extracted"
-Expand-Archive -LiteralPath $PortablePath -DestinationPath $ExtractedDir
-$ExtractedExecutable = Join-Path $ExtractedDir "App\$ExecutableName"
-Invoke-FrozenSmoke `
-    $ExtractedExecutable `
-    $SmokeJson `
-    (Join-Path $BuildRoot "smoke-extracted") `
-    "extracted portable"
-Assert-WindowsVersionResource $ExtractedExecutable "extracted portable executable"
+    "staged application"
 
 $ResolvedIscc = Resolve-Iscc $IsccPath
 $IsccArguments = @(
@@ -566,7 +523,12 @@ Invoke-FrozenSmoke `
     "installed application"
 Assert-WindowsVersionResource $InstalledExecutable "installed executable"
 Assert-File (Join-Path $InstallDir "Resources\README.md") "installed README"
+Assert-File (Join-Path $InstallDir "Resources\RFMappingViewer.ico") "installed icon"
 Assert-File (Join-Path $InstallDir "rfmap-setup.ini") "Windows Setup update marker"
+$InstalledUpdater = Join-Path $InstallDir "App\RFMapUpdater.exe"
+$UpdaterIdentity = & $InstalledUpdater identity | Out-String
+Assert-NativeSuccess "installed updater identity check"
+Assert-Equal $UpdaterIdentity.Trim() "python $AppVersion $AppBuild" "installed updater identity"
 $ClassesKey = "HKLM:\SOFTWARE\Classes"
 $OpenCommand = (Get-Item -LiteralPath "$ClassesKey\RFMapViewer.Document\shell\open\command").GetValue("")
 Assert-Equal $OpenCommand ('"{0}" "%1"' -f $InstalledExecutable) "Explorer open command"
@@ -588,25 +550,7 @@ if ($UninstallProcess.ExitCode -ne 0) {
     Fail "installer cleanup exited with code $($UninstallProcess.ExitCode)"
 }
 
-$ChecksumLines = foreach ($Artifact in @($PortablePath, $SetupPath)) {
-    $Hash = Get-FileHash -LiteralPath $Artifact -Algorithm SHA256
-    "{0}  {1}" -f $Hash.Hash.ToLowerInvariant(), (Split-Path -Leaf $Artifact)
-}
-Set-Content -LiteralPath $ChecksumPath -Value $ChecksumLines -Encoding Ascii
-Assert-File $ChecksumPath "Windows SHA-256 checksum"
-
-foreach ($Line in Get-Content -LiteralPath $ChecksumPath) {
-    if ($Line -notmatch '^([0-9a-f]{64})  (.+)$') {
-        Fail "invalid checksum line: $Line"
-    }
-    $ExpectedHash = $Matches[1]
-    $ArtifactPath = Join-Path $DistDir $Matches[2]
-    Assert-File $ArtifactPath "checksummed artifact"
-    $ActualHash = (Get-FileHash -LiteralPath $ArtifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
-    Assert-Equal $ActualHash $ExpectedHash "SHA-256 for $($Matches[2])"
-}
-
 Write-Output "Built Python $AppVersion $ReleaseEdition Windows $Architecture application."
-Write-Output "Created portable archive: $PortablePath"
 Write-Output "Created installer: $SetupPath"
-Write-Output "Created checksum: $ChecksumPath"
+$InstallerHash = (Get-FileHash -LiteralPath $SetupPath -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Output "Installer SHA-256: $InstallerHash"

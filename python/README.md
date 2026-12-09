@@ -892,28 +892,24 @@ The packaged macOS and Windows viewers enable **Auto Update** by default.
 Use **Settings → General** to turn it off or check manually. Background checks
 run at startup at most once a day. A downloaded update installs on quit or
 immediately with **Update Now**. **Skip This Version** suppresses that release.
-Windows Setup uses the normal Windows elevation prompt. Portable updates
-preserve the extraction location and personal files. Both builders require Go 1.25 or later.
+Windows Setup uses the normal Windows elevation prompt. Users of previous
+portable versions can move to 1.12.7 by running the installer. Both builders require Go 1.25 or later.
 
-Version 1.12.6 targets Windows x64 as a portable ZIP and an Inno Setup installer
-(Windows build 11206). On a Windows build host with Python 3.14, PyInstaller,
-and Inno Setup 6 installed, build and smoke-test both artifacts with:
+The Windows x64 release is a single Inno Setup installer (version 1.12.7,
+build 11207). Run the following script on a Windows build host with Python 3.14,
+PyInstaller, and Inno Setup 6 to build and test it.
 
 ```powershell
 script/build_python_stable_windows_app.ps1
 ```
 
-The Windows artifacts are:
-
-- `RF_Map_Viewer-python-1.12.6-full-windows-x64-build11206-portable.zip`
-- `RF_Map_Viewer-python-1.12.6-full-windows-x64-build11206-setup.exe`
-- `SHA256SUMS-python-1.12.6-full-windows-x64-build11206.txt`
+The script writes `RF_Map_Viewer-python-1.12.7-full-windows-x64-build11207-setup.exe`
+under `dist/windows/`. GitHub displays the SHA-256 digest alongside the installer.
 
 Setup registers RF Map Viewer in File Explorer’s **Open with** menu for RF
 `.rfmap` and `.json` files. Use **Ctrl+Shift+W** to close all viewer windows.
 
-The versioned outputs are written under `dist/windows/`; the builder verifies
-the portable executable and a silent temporary installation with the RF
+The builder verifies the staged application and a silent temporary installation with the RF
 fixture, TkDND, and packaged PDF/PNG/CSV export smoke tests. Both macOS and
 Windows builders also run `--self-test-isolated` to exercise the spawned
 document loader inside the packaged executable.

@@ -21,12 +21,10 @@
       "artifact_flavor": "full",
       "artifact": "RF_Map_Viewer-python-1.12.7-full-macos-arm64.zip",
       "checksum": "SHA256SUMS-python-1.12.7-full.txt",
-      "windows_portable_artifact": "RF_Map_Viewer-python-1.12.6-full-windows-x64-build11206-portable.zip",
-      "windows_installer_artifact": "RF_Map_Viewer-python-1.12.6-full-windows-x64-build11206-setup.exe",
-      "windows_checksum": "SHA256SUMS-python-1.12.6-full-windows-x64-build11206.txt",
+      "windows_installer_artifact": "RF_Map_Viewer-python-1.12.7-full-windows-x64-build11207-setup.exe",
       "tag": "python-v1.12.7",
-      "windows_release_version": "1.12.6",
-      "windows_build": "11206"
+      "windows_release_version": "1.12.7",
+      "windows_build": "11207"
     },
     "swift": {
       "release_version": "1.11.2",

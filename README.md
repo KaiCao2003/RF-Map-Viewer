@@ -18,7 +18,7 @@ through versioned file contracts, principally the RF formats described in
 ## Component versions
 
 The Python viewer ships version 1.12.7 for macOS Apple Silicon (build 112007)
-and version 1.12.6 for Windows x64 (build 11206). Swift 1.11.2 runs natively on macOS. Both
+and Windows x64 (build 11207). Swift 1.11.2 runs natively on macOS. Both
 desktop viewers can check GitHub for application updates. Open **Utilities →
 Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
 and generating probe and waveform companions. Use **Sync all windows** to link
@@ -36,7 +36,7 @@ GitHub Actions builds the stable packages published on the
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases):
 
 - [Python 1.12.7 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.7/RF_Map_Viewer-python-1.12.7-full-macos-arm64.zip)
-- Python 1.12.6 for Windows x64 · [Installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.6/RF_Map_Viewer-python-1.12.6-full-windows-x64-build11206-setup.exe) · [Portable ZIP](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.6/RF_Map_Viewer-python-1.12.6-full-windows-x64-build11206-portable.zip)
+- [Python 1.12.7 Windows x64 installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.7/RF_Map_Viewer-python-1.12.7-full-windows-x64-build11207-setup.exe)
 - [Swift 1.11.2 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.11.2)
 - [Web 1.10.4 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.4)
 

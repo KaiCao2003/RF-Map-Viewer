@@ -1,6 +1,10 @@
 ## Python 1.12.7
 
-Full edition for macOS Apple Silicon, build **112007**.
+Full edition for macOS Apple Silicon (build **112007**) and Windows x64 (build **11207**).
+
+Windows ships as a single setup EXE. Run it to install the viewer or move from an earlier portable version. Optional tools are available in **Utilities → Add-ons…**.
+
+The Windows build also applies border style changes made from the Welcome window to documents that join a sync group later. Thin RF borders along the plot perimeter remain visible on rectangular and polar maps.
 
 - Choosing **Region outlines** in **Settings → RF Map → Saved RF overlay** redraws every open RF document. Adjacent 1D bins form one outline per detected region on rectangular and polar maps. Switching back to **Individual bins** restores each bin's border.
 - Synced recordings marked `fullHeightBar` use the bar overlay defaults, including recordings saved under a `regular` filename.
