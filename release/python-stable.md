@@ -1,3 +1,10 @@
+## Python 1.12.7
+
+Full edition for macOS Apple Silicon, build **112007**.
+
+- Choosing **Region outlines** in **Settings → RF Map → Saved RF overlay** redraws every open RF document. Adjacent 1D bins form one outline per detected region on rectangular and polar maps. Switching back to **Individual bins** restores each bin's border.
+- Synced recordings marked `fullHeightBar` use the bar overlay defaults, including recordings saved under a `regular` filename.
+
 ## Python 1.12.6
 
 Full edition for macOS Apple Silicon (build **112006**) and Windows x64 (build **11206**). Windows downloads include an installer and a portable ZIP.
