@@ -174,7 +174,8 @@ detection interval appears beside the RF response interval.
 
 **Border style** defaults to **Individual bins**. Choose **Region outlines**
 to trace the boundary of each detected region, including any holes. The same
-style applies to rectangular and polar maps, RF Results, and the Detect RF preview.
+style applies immediately to all open documents, including rectangular and polar maps,
+RF Results, and the Detect RF preview.
 
 The **RF overlap** switch and checked overlay layers remember their last use
 automatically, including after closing and reopening the app. Hiding overlays

@@ -14,6 +14,8 @@ from rfmapping_viewer.spatial_geometry import angular_column, edges_from_centers
     ("bar_3deg_261008_1.rfmap", {}, "bar"),
     ("regular_unitsSpikeCounts_261008_1_vertical_bar_pooled_bin3deg.rfmap", {}, "bar"),
     ("bar_3deg_261008_1.rfmap", {"isVerticalBar": False}, "square"),
+    ("regular_261008_10.rfmap", {"isVerticalBar": False, "fullHeightBar": True}, "bar"),
+    ("regular_261019_1.rfmap", {"isVerticalBar": False, "fullHeightBar": False}, "square"),
     ("regular_261008_1.rfmap", {"stimulusGeometry": "horizontal_bar_full_width"}, "bar"),
     ("unnamed.rfmap", {"stimulusGeometry": "square"}, "square"),
     ("unnamed.rfmap", {}, None),

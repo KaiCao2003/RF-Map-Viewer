@@ -2,6 +2,8 @@
 
 Full edition for macOS Apple Silicon (build **112006**) and Windows x64 (build **11206**). Windows downloads include an installer and a portable ZIP.
 
+The Windows build applies border style changes to every open RF document. Adjacent 1D detections share a single outline in **Region outlines** mode. Synced recordings marked `fullHeightBar` use the bar overlay defaults.
+
 - The RF and RF Results legends list only the saved detection markers drawn for the selected unit. **Overlap** appears where 1D and 2D detections of the same polarity share an original spatial bin.
 - **Settings → RF Map → Saved RF overlay → Border style** offers **Individual bins** (default) and **Region outlines**. Outlines trace connected detections and holes on rectangular and polar maps.
 - Synced bar maps default to excitatory and inhibitory 1D overlays. Synced square maps default to excitatory and inhibitory 2D overlays, even when the file also has a 1D result. Customize each row in **Settings → Sync → RF overlay layers by stimulus** for both **Sync all windows** and named **Window Sync** groups.

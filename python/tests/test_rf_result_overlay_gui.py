@@ -749,6 +749,36 @@ def test_border_style_switches_between_native_cells_and_the_region_boundary(app)
     assert not legend_labels(canvas)
 
 
+@pytest.mark.parametrize("polar", [False, True])
+def test_border_style_redraws_1d_runs_in_another_open_window(app, polar):
+    stripe = np.array([[[1, 1, 0]], [[0, 0, 0]]], dtype=np.uint8)
+    write_result(app.results_pane.source, "1d", ids=(7, 8), mask=stripe)
+    app.rf_result_overlay_checks["excitatory_2d"].invoke()
+    other = app._open_json_window(app.data.path)
+    try:
+        other.polar_layout_var.set(polar)
+        draw(other, "rf")
+        canvas = other.canvases["rf"]
+
+        def shapes():
+            return sorted(canvas.type(i) for i in canvas.find_withtag("rf-result-overlay"))
+
+        bins = ["polygon" if polar else "rectangle"] * 4
+        assert shapes() == bins
+        for style, expected in (("Region outlines", ["arc", "arc", "line", "line"] if polar else ["line"] * 4),
+                                ("Individual bins", bins)):
+            app._app_root._rfm_active_viewer = app
+            app._show_settings()
+            dialog = app._app_root._rfm_settings_window
+            dialog.rf_result_overlay_style_var.set(style)
+            dialog._save()
+            assert other.settings.rf_result_overlay_style == style
+            wait_for(other, lambda: shapes() == expected)
+            assert legend_labels(canvas) == ["Excitatory 1D"]
+    finally:
+        other.destroy()
+
+
 def test_polar_detection_preview_outlines_follow_the_native_ring_and_keep_the_center(app):
     app.polar_layout_var.set(True)
     app.x_bins_var.set(1)
@@ -770,6 +800,26 @@ def test_polar_detection_preview_outlines_follow_the_native_ring_and_keep_the_ce
         outer_radii.append(max(canvas.coords(i)[2] - canvas.coords(i)[0] for i in arcs) / 2)
         assert len(canvas.find_withtag("rf-detection-center")) == 1
     assert outer_radii[0] > outer_radii[1]
+
+
+def test_changing_border_style_outside_a_group_updates_its_late_joiners(app):
+    member = app._open_json_window(app.data.path)
+    partner = app._open_json_window(app.data.path)
+    windows = [member, partner]
+    try:
+        select_sync_partners(member, [partner])
+        app._app_root._rfm_active_viewer = app
+        app._show_settings()
+        dialog = app._app_root._rfm_settings_window
+        dialog.rf_result_overlay_style_var.set("Region outlines")
+        dialog._save()
+        late = app._open_json_window(app.data.path)
+        windows.append(late)
+        late.workspace.assign(late, member.workspace.membership[member])
+        assert all(viewer.settings.rf_result_overlay_style == "Region outlines" for viewer in windows)
+    finally:
+        for window in reversed(windows):
+            window.destroy()
 
 
 @pytest.mark.parametrize("polar", [False, True])

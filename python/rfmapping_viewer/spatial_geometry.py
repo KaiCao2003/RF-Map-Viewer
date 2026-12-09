@@ -91,7 +91,7 @@ def spatial_axes(path: Path, metadata: Mapping, x_positions: Sequence[float]) ->
         stimulus_shape = "bar"
     elif geometry == "square":
         stimulus_shape = "square"
-    elif is_bar:
+    elif is_bar or metadata.get("fullHeightBar") is True:
         stimulus_shape = "bar"
     else:
         stimulus_shape = "square" if known_rf else None
