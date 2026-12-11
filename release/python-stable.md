@@ -1,3 +1,10 @@
+## Python 1.12.9
+
+Full edition for macOS Apple Silicon (build **112009**) and Windows x64 (build **11209**).
+
+- Choose **Help → Support Documentation** in the Welcome window or a document to open the [online user guide](https://research.kaicao.me/rfmapping/help) in your browser.
+- On macOS, **⌘R** reloads the active RF document after you close one document and open another.
+
 ## Python 1.12.8
 
 Full edition for macOS Apple Silicon (build **112008**) and Windows x64 (build **11208**).

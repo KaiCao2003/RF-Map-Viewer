@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.12.8`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.12.9`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -890,7 +890,7 @@ Opening the app without a path shows Welcome with an **Open…** button and rece
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.12.8` / `112008`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.12.9` / `112009`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh
@@ -901,17 +901,17 @@ Use **Settings → General** to turn it off or check manually. Background checks
 run at startup at most once a day. A downloaded update installs on quit or
 immediately with **Update Now**. **Skip This Version** suppresses that release.
 Windows Setup uses the normal Windows elevation prompt. Users of previous
-portable versions can move to 1.12.8 by running the installer. Both builders require Go 1.25 or later.
+portable versions can move to 1.12.9 by running the installer. Both builders require Go 1.25 or later.
 
-The Windows x64 release is a single Inno Setup installer (version 1.12.8,
-build 11208). Run the following script on a Windows build host with Python 3.14,
+The Windows x64 release is a single Inno Setup installer (version 1.12.9,
+build 11209). Run the following script on a Windows build host with Python 3.14,
 PyInstaller, and Inno Setup 6 to build and test it.
 
 ```powershell
 script/build_python_stable_windows_app.ps1
 ```
 
-The script writes `RF_Map_Viewer-python-1.12.8-full-windows-x64-build11208-setup.exe`
+The script writes `RF_Map_Viewer-python-1.12.9-full-windows-x64-build11209-setup.exe`
 under `dist/windows/`. GitHub displays the SHA-256 digest alongside the installer.
 
 Setup registers RF Map Viewer in File Explorer’s **Open with** menu for RF
