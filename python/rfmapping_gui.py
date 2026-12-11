@@ -66,6 +66,7 @@ from rfmapping_viewer.constants import (
     PALETTES,
     POLAR_RADIUS_MODES,
     PROBE_POSITION_FILETYPES,
+    RF_DIFFERENCE_PALETTE,
     RF_DOCUMENT_FILETYPES,
     STARTUP_EVENT_WAIT_MS,
     TUNING_CURVE_FILETYPES,
@@ -94,6 +95,7 @@ from rfmapping_viewer.display import (
     format_response_value,
     physical_time_groups,
     polar_ring_span,
+    rf_map_palette,
     subtract_response_matrices,
     timeline_bin_index,
     timeline_scroll_offset,
@@ -772,6 +774,7 @@ class RFMViewer(tk.Frame):
         self._reset_rf_window_defaults()
         self.flip_y_var = tk.BooleanVar(self, value=self.settings.rf_flip_y)
         self.palette_var = tk.StringVar(self, value=self.settings.rf_palette)
+        self.difference_palette_var = tk.StringVar(self, value=RF_DIFFERENCE_PALETTE)
         self.polar_radius_var = tk.StringVar(self, value=self.settings.rf_polar_radius)
         self.polar_layout_var = tk.BooleanVar(self, value=self.settings.rf_polar_layout)
         self.rf_result_overlay_enabled_var = tk.BooleanVar(self, value=self.settings.rf_result_overlay_enabled)
@@ -2369,13 +2372,14 @@ class RFMViewer(tk.Frame):
         ttk.Label(display, text="Palette", style=label_style).grid(
             row=1, column=0, sticky="w", pady=(8, 0)
         )
-        ttk.Combobox(
+        self.palette_combo = ttk.Combobox(
             display,
             state="readonly",
             values=PALETTES, style=styles.combo,
             textvariable=self.palette_var,
-            width=12,
-        ).grid(row=1, column=1, sticky="w", padx=(6, 18), pady=(8, 0))
+            width=14,
+        )
+        self.palette_combo.grid(row=1, column=1, sticky="w", padx=(6, 18), pady=(8, 0))
         ttk.Label(display, text="Polar radius", style=label_style).grid(
             row=1, column=2, sticky="w", pady=(8, 0)
         )
@@ -2535,6 +2539,12 @@ class RFMViewer(tk.Frame):
 
     def _sync_display_controls(self) -> None:
         expanded = self.display_expanded_var.get()
+        fixed_palette = self.rf_subtract_var.get() and self._active_tab_key() == "rf"
+        self.palette_combo.configure(
+            textvariable=self.difference_palette_var if fixed_palette else self.palette_var,
+            state="disabled" if fixed_palette else "readonly",
+        )
+        self._view_menu.entryconfigure("Cycle Palette", state="disabled" if fixed_palette else "normal")
         self.display_toggle_button.configure(
             text="Hide" if expanded else "Display"
         )
@@ -2778,6 +2788,8 @@ class RFMViewer(tk.Frame):
         self._on_rf_result_overlays_changed()
 
     def _cycle_palette(self) -> None:
+        if self._active_tab_key() == "rf" and self.rf_subtract_var.get():
+            return
         try:
             index = PALETTES.index(self.palette_var.get())
         except ValueError:
@@ -5880,7 +5892,7 @@ class RFMViewer(tk.Frame):
         value_mode = self.value_mode_var.get()
         start_ms, end_ms = self._selected_time_bounds_ms()
         if self._rf_subtraction_range() is not None:
-            value_text = "NaN" if value is None else format_response_value(value, value_mode)
+            value_text = format_response_value(value, value_mode)
             return (
                 f"RF A − B {self._rf_window_expression()}: "
                 f"{value_text} {value_mode_unit(value_mode)}"
@@ -6022,7 +6034,6 @@ class RFMViewer(tk.Frame):
         return SpatialMapCanvas(
             self.canvases[key], self.data.spatial_axes, self.data.x_positions, self.data.y_positions,
             self.selected_cell, self.value_mode_var.get(), self.polar_radius_var.get(),
-            difference=key == "rf" and self.rf_subtract_var.get(),
         )
 
     def _draw_spatial_map(self, key: str, matrix: PreparedSpatialMatrix, title: str, palette: str,
@@ -6050,7 +6061,8 @@ class RFMViewer(tk.Frame):
         else:
             prepared = self._prepare_rf_plot_matrix()
         self._draw_spatial_map("rf", PreparedSpatialMatrix(*prepared), f"RF map - {self._current_matrix_label()}",
-                               self.palette_var.get(), value_mode_suffix(self.value_mode_var.get()), None)
+                               rf_map_palette(self.palette_var.get(), self.rf_subtract_var.get()),
+                               value_mode_suffix(self.value_mode_var.get()), None)
 
     def _draw_delay(self) -> None:
         delay, _entropy, xs, ys = self._grouped_temporal_metric_matrices()
@@ -7253,7 +7265,7 @@ class RFMViewer(tk.Frame):
             subtract_range_ms=(self.data.time_bin_edges[subtract[0]] * 1000, self.data.time_bin_edges[subtract[1] + 1] * 1000)
                 if subtract is not None else None,
             x_bins=self._x_target_bins(), y_bins=self._y_target_bins(), smooth_radius=self._smooth_radius(),
-            flip_y=self.flip_y_var.get(), palette=self.palette_var.get(),
+            flip_y=self.flip_y_var.get(), palette=rf_map_palette(self.palette_var.get(), subtract is not None),
         )
         path = filedialog.asksaveasfilename(
             parent=self,

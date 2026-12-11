@@ -6,6 +6,8 @@ An output provider registers one stable package ID, a three-part version, `"api_
 
 Implement `open_output(request)` at the ZIP’s package root and return a Tk Toplevel. Calls run on the Tk thread. Build scientific plots from `request.data` and `request.snapshot`. The former holds the RF document’s figure snapshot, and the latter holds the selected display settings, filter membership and companions. `current_unit_id` and `initial_plot_kind` identify the selection that opened the studio. Use `request.parent` as the window parent and `request.application_root` for application-level export tasks. Revalidate disk-backed inputs before publishing a figure. The supplied Advanced Output implementation handles caching, provenance and cancellation in its workspace.
 
+Use Advanced Output 1.0.1 or later to open Figure Studio with the signed RF viewer. Version 1.0.0 records unsigned per-unit color limits in the export manifest. Update a local installation from its original catalog path. Saved `.rfmlayout` files retain the selected Sum palette and both RF windows. Restoring an A − B layout applies the signed palette and recomputes its limits from the active dataset.
+
 ## Native macOS
 
 Include `output.json` at the root of the same ZIP. The native host reads the descriptor from the verified package. Schema 1 opens the native figure composer with a provider-defined initial page. It accepts an ordered list of plots, including repeats, and an optional page style.

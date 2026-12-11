@@ -24,7 +24,6 @@ class SpatialMapCanvas:
     selected_cell: CellRef | None
     value_mode: str
     radius_mode: str
-    difference: bool
 
     def draw_heatmap(
         self,
@@ -91,9 +90,7 @@ class SpatialMapCanvas:
                     outline="#ffffff",
                     width=0,
                 )
-                if (value is None or not math.isfinite(float(value))) and not (
-                    key == "rf" and self.difference
-                ):
+                if value is None or not math.isfinite(float(value)):
                     draw_missing_hatch(canvas, x, y, x + cell_x, y + cell_y)
 
         layout = {
@@ -115,7 +112,7 @@ class SpatialMapCanvas:
         )
         if not result_only:
             draw_colorbar(canvas, x0 + grid_w + 36, y0, min(220, grid_h), low, high, palette, value_suffix,
-                                difference=self.difference, show_missing=any(value is None or not math.isfinite(float(value)) for row in disp for value in row))
+                          show_missing=any(value is None or not math.isfinite(value) for row in disp for value in row))
         return layout
 
     def draw_polar_map(
@@ -201,12 +198,11 @@ class SpatialMapCanvas:
                         delay_color(value, low, high) if palette == "Delay" else palette_color(value, low, high, palette))
                 points = polar_cell_points(cx, cy, scale, r_inner, r_outer, theta_edges[col], theta_edges[col + 1])
                 missing = value is None or not math.isfinite(float(value))
-                hatch_missing = missing and not (key == "rf" and self.difference)
                 canvas.create_polygon(
                     points,
                     fill=fill,
-                    outline="#c4c6ca" if hatch_missing else "",
-                    stipple="gray25" if hatch_missing else "",
+                    outline="#c4c6ca" if missing else "",
+                    stipple="gray25" if missing else "",
                 )
 
         layout = {
@@ -241,7 +237,7 @@ class SpatialMapCanvas:
         if not result_only:
             draw_colorbar(canvas, w - 124, cy - min(220, 2 * outer_r) / 2,
                                 min(220, 2 * outer_r), low, high, palette, value_suffix,
-                                difference=self.difference, show_missing=any(value is None or not math.isfinite(float(value)) for row in disp for value in row))
+                                show_missing=any(value is None or not math.isfinite(value) for row in disp for value in row))
         return layout
 
     def draw_rgb(

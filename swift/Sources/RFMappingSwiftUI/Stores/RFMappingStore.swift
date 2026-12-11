@@ -150,20 +150,13 @@ final class RFMappingStore {
 
     private struct CellAnalysisCacheKey: Equatable {
         let responseKey: GroupResponseCacheKey
+        let xBins: Int
+        let yBins: Int
+        let smoothRadius: Int
+        let flipY: Bool
         let selectedStart: Int
         let selectedEnd: Int
         var subtractionRange: AxisGroup? = nil
-    }
-
-    private struct CellAnalysis {
-        let displayValues: [Double?]
-        let countHist: [Double]
-        let selectedValue: Double?
-        let totalValue: Double?
-        let peakBin: Int?
-        let peakValue: Double?
-        let delayMS: Double?
-        let entropy: Double
     }
 
     private struct TimelineCacheKey: Equatable {
@@ -189,7 +182,7 @@ final class RFMappingStore {
     @ObservationIgnored private var selectedSourceRangeCache: (key: SelectedSourceRangeCacheKey, value: AxisGroup)?
     @ObservationIgnored private var plotSourceRangeCache: (key: SelectedSourceRangeCacheKey, value: AxisGroup)?
     @ObservationIgnored private var groupResponseCaches: [(key: GroupResponseCacheKey, value: [Double?])] = []
-    @ObservationIgnored private var cellAnalysisCaches: [(key: CellAnalysisCacheKey, value: CellAnalysis)] = []
+    @ObservationIgnored private var cellAnalysisCaches: [(key: CellAnalysisCacheKey, value: RFCellReadout)] = []
     @ObservationIgnored private var unitQualityFilterCache:
         (key: UnitQualityFilterCacheKey, unitIDs: [Int])?
     @ObservationIgnored private var unitCacheTask: Task<Void, Never>?
@@ -415,8 +408,11 @@ final class RFMappingStore {
             if let data = self.data {
                 self.xBins = settings.xBins == 0 ? data.nX : settings.xBins
                 self.yBins = settings.yBins == 0 ? data.nY : settings.yBins
-                self.timeResolutionMS = settings.timeResolutionMS
-                self.normalizeControls()
+                if self.timeResolutionMS == settings.timeResolutionMS {
+                    self.normalizeControls()
+                } else {
+                    self.setTimeResolution(settings.timeResolutionMS)
+                }
             }
             if let previousView { self.applyViewerSyncState(previousView) }
             if self.usesStimulusOverlay { self.overlayLayers = previousLayers }
@@ -1270,17 +1266,18 @@ final class RFMappingStore {
 
     private func nearestTimeGroupIndex(to requestedTimeMS: Double) -> Int {
         let time = finiteOr(requestedTimeMS, fallback: timeAxisStartMS())
-        let count = timeGroupCount()
-        for index in 0..<count {
-            let bounds = timeGroupBoundsMS(index)
-            let isLast = index == count - 1
-            if bounds.0 <= time && (time < bounds.1 || (isLast && time <= bounds.1)) {
-                return index
+        let bounds = timeGrouping().bounds
+        var first = 0
+        var last = bounds.count - 1
+        while first < last {
+            let middle = first + (last - first) / 2
+            if time < bounds[middle].1 {
+                last = middle
+            } else {
+                first = middle + 1
             }
         }
-        return (0..<count).min {
-            abs(timeGroupCenterMS($0) - time) < abs(timeGroupCenterMS($1) - time)
-        } ?? 0
+        return first
     }
 
     private func finiteOr(_ value: Double, fallback: Double) -> Double {
@@ -1690,9 +1687,22 @@ final class RFMappingStore {
     }
 
     func stepTimeResolution(_ deltaMS: Double) {
-        timeResolutionMS = max(baseBinMS(), min(totalTimeMS(), timeResolutionMS + deltaMS * baseBinMS()))
+        setTimeResolution(timeResolutionMS + deltaMS * baseBinMS())
+    }
+
+    func setTimeResolution(_ milliseconds: Double) {
+        guard let data else {
+            timeResolutionMS = milliseconds
+            return
+        }
+        let previous = sourceBinsForDisplayBin(binIndex)
+        // Python follows the middle source bin, rounding an even-sized group down.
+        let activeSourceBin = previous.start + (previous.end - previous.start) / 2
+        timeResolutionMS = milliseconds
         timelineRangeAnchor = nil
+        clearHover()
         normalizeControls()
+        binIndex = nearestTimeGroupIndex(to: data.timeBinEdges[activeSourceBin] * 1000)
     }
 
     func clearTimelineSelection() {
@@ -1740,10 +1750,13 @@ final class RFMappingStore {
     }
 
     func normalizeSelectedTimeRange() {
-        guard let data else { return }
-        let source = sourceBinsForSelectedRange()
-        rangeStartMS = data.timeBinEdges[source.start] * 1000.0
-        rangeEndMS = data.timeBinEdges[source.end + 1] * 1000.0
+        let start = min(rangeStartMS, rangeEndMS)
+        let end = max(rangeStartMS, rangeEndMS)
+        // The selected interval covers whole display groups. Its upper edge is exclusive.
+        let first = nearestTimeGroupIndex(to: start)
+        let last = start == end ? first : nearestTimeGroupIndex(to: end.nextDown)
+        rangeStartMS = timeGroupBoundsMS(first).0
+        rangeEndMS = timeGroupBoundsMS(last).1
     }
 
     func normalizePlotTimeRange(notifyUnitVisibility: Bool = true) {
@@ -1821,18 +1834,6 @@ final class RFMappingStore {
     func sourceBinsForSubtractRange() -> AxisGroup {
         guard let data else { return AxisGroup(start: 0, end: 0) }
         return sourceBins(startMS: subtractRangeStartMS, endMS: subtractRangeEndMS, data: data)
-    }
-
-    /// Each independently pooled/smoothed window uses the selected metric.
-    /// Negative A − B is missing (gray); a genuine zero remains visible.
-    private func subtractMatrices(_ a: OptionalMatrix, _ b: OptionalMatrix) -> OptionalMatrix {
-        zip(a, b).map { rows in
-            zip(rows.0, rows.1).map { values -> Double? in
-                guard let left = values.0, let right = values.1 else { return nil }
-                let difference = left - right
-                return difference >= 0 ? difference : nil
-            }
-        }
     }
 
     func ensureSelectedCell() {
@@ -2219,7 +2220,7 @@ final class RFMappingStore {
             let baseline = (try? data.responseMatrix(
                 unitIndex: unitIndex, start: b.start, end: b.end, valueMode: valueMode
             )) ?? []
-            matrix = subtractMatrices(matrix, baseline)
+            matrix = RFResponseProjection.difference(matrix, baseline)
         }
         currentMatrixCache = (key, matrix)
         return matrix
@@ -2261,7 +2262,7 @@ final class RFMappingStore {
     }
 
     func currentHeatmapPlot() -> HeatmapPlot {
-        guard let data, hasSelectedUnit else { return emptyHeatmapPlot() }
+        guard let data, hasSelectedUnit else { return responsePlotForPalette(emptyHeatmapPlot()) }
         let range = sourceBinsForPlotRange()
         let key = SpatialPlotCacheKey(
             kind: .current,
@@ -2288,7 +2289,7 @@ final class RFMappingStore {
         if rfSubtractEnabled {
             let b = sourceBinsForSubtractRange()
             let baseline = prepareResponsePlotMatrix(sourceStart: b.start, sourceEnd: b.end, smooth: true)
-            matrix = subtractMatrices(matrix, baseline.0)
+            matrix = RFResponseProjection.difference(matrix, baseline.0)
         }
         let valueRange = finiteBounds(matrix) ?? (0.0, 0.0)
         let plot = HeatmapPlot(
@@ -2302,13 +2303,24 @@ final class RFMappingStore {
         return responsePlotForPalette(plot)
     }
 
+    var rfMapPalette: RFMapPalette { RFMapPalette(palette, subtract: rfSubtractEnabled) }
+    var canChoosePalette: Bool { selectedTab != .rf || !rfSubtractEnabled }
+
     private func responsePlotForPalette(_ plot: HeatmapPlot) -> HeatmapPlot {
         // Cache the matrix's exact bounds, so changing palette is constant
         // time and never repeats pooling or smoothing.
-        let low = palette == .gray ? plot.low : 0.0
-        let high = palette == .gray
-            ? (abs(plot.high - low) < 1e-12 ? low + 1.0 : plot.high)
-            : (plot.high > 0 ? plot.high : 1.0)
+        let low: Double
+        let high: Double
+        switch rfMapPalette {
+        case .difference:
+            (low, high) = RFMapPalette.differenceRange(low: plot.low, high: plot.high)
+        case .sequential(.gray):
+            low = plot.low
+            high = abs(plot.high - low) < 1e-12 ? low + 1 : plot.high
+        case .sequential:
+            low = 0
+            high = plot.high > 0 ? plot.high : 1
+        }
         return HeatmapPlot(
             matrix: plot.matrix, xGroups: plot.xGroups, yGroups: plot.yGroups,
             low: low, high: high
@@ -2541,21 +2553,6 @@ final class RFMappingStore {
         return (prepared, xGroups, yGroups)
     }
 
-    func groupHist(_ cell: CellRef) -> [Double] {
-        guard let data, hasSelectedUnit else { return [] }
-        var hist = Array(repeating: 0.0, count: data.nBins)
-        let pixelCount = max(1, (cell.yEnd - cell.yStart + 1) * (cell.xEnd - cell.xStart + 1))
-        guard let unit = selectedRFMap?.spikeCounts else { return [] }
-        for yIndex in cell.yStart...cell.yEnd {
-            for xIndex in cell.xStart...cell.xEnd {
-                for bin in 0..<data.nBins {
-                    hist[bin] += unit[yIndex][xIndex][bin] / Double(pixelCount)
-                }
-            }
-        }
-        return hist
-    }
-
     func groupResponseValue(_ cell: CellRef, sourceStart: Int, sourceEnd: Int) -> Double? {
         guard let data, hasSelectedUnit else { return nil }
         let observations = data.spatialObservations(
@@ -2623,7 +2620,7 @@ final class RFMappingStore {
 
     func cellMetricsText(_ cell: CellRef, displayBin: Int? = nil) -> String {
         guard let data, hasSelectedUnit else { return "" }
-        let analysis = cellAnalysis(for: cell)
+        guard let analysis = cellAnalysis(for: cell) else { return "" }
         let displayValues = analysis.displayValues
         guard !displayValues.isEmpty else { return "" }
         let bin = max(0, min(displayValues.count - 1, displayBin ?? binIndex))
@@ -2653,7 +2650,7 @@ final class RFMappingStore {
 
     func tooltipText(_ cell: CellRef, displayBin: Int? = nil) -> String {
         guard data != nil, hasSelectedUnit else { return "" }
-        let analysis = cellAnalysis(for: cell)
+        guard let analysis = cellAnalysis(for: cell) else { return "" }
         let values = analysis.displayValues
         guard !values.isEmpty else { return "" }
         let bin = max(0, min(values.count - 1, displayBin ?? binIndex))
@@ -2667,19 +2664,8 @@ final class RFMappingStore {
         ].joined(separator: "\n")
     }
 
-    private func cellAnalysis(for cell: CellRef) -> CellAnalysis {
-        guard let data, hasSelectedUnit else {
-            return CellAnalysis(
-                displayValues: [],
-                countHist: [],
-                selectedValue: nil,
-                totalValue: nil,
-                peakBin: nil,
-                peakValue: nil,
-                delayMS: nil,
-                entropy: 0
-            )
-        }
+    private func cellAnalysis(for cell: CellRef) -> RFCellReadout? {
+        guard let data, hasSelectedUnit else { return nil }
         let selected = sourceBinsForPlotRange()
         let responseKey = GroupResponseCacheKey(
             dataID: ObjectIdentifier(data),
@@ -2689,7 +2675,7 @@ final class RFMappingStore {
             cell: cell
         )
         let key = CellAnalysisCacheKey(
-            responseKey: responseKey,
+            responseKey: responseKey, xBins: xBins, yBins: yBins, smoothRadius: smoothRadius, flipY: flipY,
             selectedStart: selected.start,
             selectedEnd: selected.end,
             subtractionRange: rfSubtractEnabled ? sourceBinsForSubtractRange() : nil
@@ -2700,38 +2686,11 @@ final class RFMappingStore {
             return cached.value
         }
 
-        let displayValues = groupResponseValues(cell)
-        let groups = timeGrouping().groups
-        let countHist = groupHist(cell)
-        let temporal = RFResponseProjection.temporalMetrics(histogram: countHist, groups: groups, edges: data.timeBinEdges)
-        let peakBin = temporal.peakBin
-        let peakValue = peakBin.flatMap { displayValues[$0] }
-
-        var selectedValue = groupResponseValue(cell, sourceStart: selected.start, sourceEnd: selected.end)
-        if rfSubtractEnabled {
-            let b = sourceBinsForSubtractRange()
-            if let aValue = selectedValue,
-               let bValue = groupResponseValue(cell, sourceStart: b.start, sourceEnd: b.end),
-               aValue >= bValue {
-                selectedValue = aValue - bValue
-            } else {
-                selectedValue = nil
-            }
-        }
-        let analysis = CellAnalysis(
-            displayValues: displayValues,
-            countHist: countHist,
-            selectedValue: selectedValue,
-            totalValue: groupResponseValue(
-                cell,
-                sourceStart: 0,
-                sourceEnd: data.nBins - 1
-            ),
-            peakBin: peakBin,
-            peakValue: peakValue,
-            delayMS: peakBin.map { timeGrouping().centers[$0] },
-            entropy: temporal.entropy
-        )
+        let grouping = timeGrouping()
+        guard let analysis = projection(for: data).cellReadout(
+            for: cell, window: selected, baseline: key.subtractionRange,
+            groups: grouping.groups, centersMS: grouping.centers
+        ) else { return nil }
         cellAnalysisCaches.insert((key, analysis), at: 0)
         if cellAnalysisCaches.count > 12 { cellAnalysisCaches.removeLast() }
         return analysis
@@ -2753,6 +2712,7 @@ final class RFMappingStore {
     }
 
     func cyclePalette() {
+        guard canChoosePalette else { return }
         let choices = RFPalette.allCases
         let index = choices.firstIndex(of: palette) ?? 0
         palette = choices[(index + 1) % choices.count]

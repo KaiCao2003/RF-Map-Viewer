@@ -136,7 +136,7 @@ func drawHeatmap(
     layout: HeatmapLayout,
     title: String,
     subtitle: String,
-    palette: RFPalette?,
+    palette: RFMapPalette?,
     valueSuffix: String = "",
     drawLegend: Bool = true,
     drawInteraction: Bool = true,
@@ -153,7 +153,7 @@ func drawHeatmap(
                 height: layout.cellHeight
             )
             let value = plot.matrix[displayY][groupIndex]
-            let fill = palette.map { paletteColor(value, low: plot.low, high: plot.high, palette: $0) }
+            let fill = palette?.color(value, low: plot.low, high: plot.high)
                 ?? delayColor(value, low: plot.low, high: plot.high)
             context.fill(Path(rect), with: .color(resultOnly ? .white : fill))
         }
@@ -300,7 +300,7 @@ func drawColorbar(
     height: CGFloat,
     low: Double,
     high: Double,
-    palette: RFPalette?,
+    palette: RFMapPalette?,
     suffix: String
 ) {
     let steps = 90
@@ -308,20 +308,28 @@ func drawColorbar(
     for index in 0..<steps {
         let t = Double(index) / Double(steps)
         let value = high - (high - low) * t
-        let fill = palette.map { paletteColor(value, low: low, high: high, palette: $0) }
+        let fill = palette?.color(value, low: low, high: high)
             ?? delayColor(value, low: low, high: high)
         let y1 = y + height * CGFloat(index) / CGFloat(steps)
         let y2 = y + height * CGFloat(index + 1) / CGFloat(steps)
         context.fill(Path(CGRect(x: x, y: y1, width: width, height: y2 - y1)), with: .color(fill))
     }
     context.stroke(Path(CGRect(x: x, y: y, width: width, height: height)), with: .color(.secondary), lineWidth: 1)
+    let labelFormat = palette == .difference ? "%.3g%@" : "%.1f%@"
     context.draw(
-        Text(String(format: "%.1f%@", high, suffix)).font(.system(size: 9)).foregroundStyle(.secondary),
+        Text(String(format: labelFormat, high, suffix)).font(.system(size: 9)).foregroundStyle(.secondary),
         at: CGPoint(x: x + width + 8, y: y),
         anchor: .leading
     )
+    if palette == .difference {
+        context.draw(
+            Text("0" + suffix).font(.system(size: 9)).foregroundStyle(.secondary),
+            at: CGPoint(x: x + width + 8, y: y + height / 2),
+            anchor: .leading
+        )
+    }
     context.draw(
-        Text(String(format: "%.1f%@", low, suffix)).font(.system(size: 9)).foregroundStyle(.secondary),
+        Text(String(format: labelFormat, low, suffix)).font(.system(size: 9)).foregroundStyle(.secondary),
         at: CGPoint(x: x + width + 8, y: y + height),
         anchor: .leading
     )

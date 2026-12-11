@@ -18,6 +18,7 @@ from rfmapping_viewer.rf_dataset import _count_sum_dtype
 from rfmapping_viewer.constants import (
     AxisGroup,
     INNER_BLANK_ROWS,
+    RF_DIFFERENCE_PALETTE,
     SINGLETON_Y_REFERENCE_COLUMNS,
     SINGLETON_Y_REFERENCE_ROWS,
     VALUE_MODE_COUNT,
@@ -445,24 +446,30 @@ def nonnegative_response_range(
 
 
 def subtract_response_matrices(
-    first: list[list[float | None]],
-    second: list[list[float | None]],
+    first: list[list[float | None]] | np.ndarray,
+    second: list[list[float | None]] | np.ndarray,
 ) -> list[list[float | None]]:
-    """Subtract normalized RF windows; negative and missing cells display as NaN."""
+    """Subtract the two window estimates, preserving the sign and missing values."""
     difference = np.asarray(first, dtype=np.float64) - np.asarray(second, dtype=np.float64)
-    return _nullable_array_list(np.where(difference < 0.0, np.nan, difference))
+    return _nullable_array_list(difference)
+
+
+def rf_map_palette(selected: str, subtract: bool) -> str:
+    return RF_DIFFERENCE_PALETTE if subtract else selected
 
 
 def palette_response_range(
     matrix: list[list[float | None]],
     palette: str,
 ) -> tuple[float, float]:
-    """Return the response range used by each display palette.
+    """Center differences on zero and retain the selected Sum palette's scaling."""
 
-    Gray retains the previous Python viewer's contrast-stretched range, while
-    color palettes keep the explicit zero baseline.
-    """
-
+    if palette == RF_DIFFERENCE_PALETTE:
+        limit = max(
+            (abs(value) for row in matrix for value in row if value is not None and math.isfinite(value)),
+            default=0.0,
+        )
+        return (-limit, limit) if limit else (-1.0, 1.0)
     if palette == "Gray":
         return finite_min_max(matrix)
     return nonnegative_response_range(matrix)
@@ -520,6 +527,10 @@ def palette_color(value: float | None, low: float, high: float, palette: str) ->
     if value is None or not math.isfinite(float(value)):
         return "#e6e8eb"
     t = clamp((float(value) - low) / (high - low if high != low else 1.0))
+    if palette == RF_DIFFERENCE_PALETTE:
+        return gradient_color(
+            t, ((0.0, (33, 102, 172)), (0.5, (255, 255, 255)), (1.0, (178, 24, 43))),
+        )
     if palette == "Gray":
         shade = int(round(18 + t * 232))
         return hex_color((shade, shade, shade))

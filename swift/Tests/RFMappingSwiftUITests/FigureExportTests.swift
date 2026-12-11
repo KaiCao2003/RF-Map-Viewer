@@ -521,7 +521,7 @@ final class FigureExportTests: XCTestCase {
                        [FigureScalarRange(vmin: 0, vmax: 16)])
     }
 
-    func testColorExportScaleRemainsNondegenerateForZeroAndMissingResponses() throws {
+    func testSharedSignedExportScaleIncludesNegativeAndZeroOnlyResponses() throws {
         let data = try makeData(unitIDs: [22])
         let store = RFMappingStore(
             initialData: data, loadDefault: false, discoverJSONChoices: false,
@@ -531,21 +531,113 @@ final class FigureExportTests: XCTestCase {
         store.setRFSubtractEnabled(true)
         store.plotRangeStartMS = 0
         store.plotRangeEndMS = 100
-        let page = FigurePageTemplate(name: "Empty response", plots: [FigurePlotPlacement(kind: .rfCartesian)])
+        let page = FigurePageTemplate(name: "Signed response", plots: [
+            FigurePlotPlacement(kind: .rfCartesian), FigurePlotPlacement(kind: .rfPolar),
+            FigurePlotPlacement(kind: .delayCartesian)
+        ])
         for palette in [RFPalette.viridis, .inferno] {
             store.palette = palette
             for start in [0.0, 100.0] {
                 store.subtractRangeStartMS = start
                 store.subtractRangeEndMS = start + 100
                 store.normalizePlotTimeRange()
-                XCTAssertEqual(store.currentHeatmapPlot().matrix, start == 0 ? [[0]] : [[nil]])
+                XCTAssertEqual(store.currentHeatmapPlot().matrix, start == 0 ? [[0]] : [[-1]])
                 var value = configuration(unitIDs: [22], pages: [page])
                 value.viewerSnapshot = store.viewerSyncState
                 let descriptors = FigureExportRenderer().descriptors(
                     configuration: value, data: data, companions: FigureExportCompanions()
                 )
                 XCTAssertEqual(descriptors.flatMap(\.plots).compactMap(\.rfValueRange),
-                               [FigureScalarRange(vmin: 0, vmax: 1)])
+                               [FigureScalarRange(vmin: -1, vmax: 1), FigureScalarRange(vmin: -1, vmax: 1)])
+            }
+        }
+    }
+
+    func testSpatialPNGsRenderSignedRFAndIndependentDelayAndRGBInBothLayouts() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("signed.rfmap")
+        let payload = currentRFSchemaPayload([
+            "unitsSpikeCounts": [[[[4, 0], [0, 4]]], [[[8, 0], [0, 8]]]],
+            "unitsSpikeCountsSize": [2, 1, 2, 2], "unitPool": [17, 19],
+            "xPositions": [-90, 90], "yPositions": [0], "timeBinEdges": [0, 0.08, 0.16]
+        ], occupancyTimeSec: [[1, 1]], occupancyTimeSecSize: [1, 2])
+        let bytes = try JSONSerialization.data(withJSONObject: payload)
+        try bytes.write(to: source)
+        let data = try RFMappingData(data: bytes, url: source)
+        let kinds: [FigureExportPlotKind] = [.rfCartesian, .rfPolar, .delayCartesian, .delayPolar, .rgbCartesian, .rgbPolar]
+        let pages = kinds.map { FigurePageTemplate(name: $0.label, plots: [FigurePlotPlacement(kind: $0)]) }
+        var config = configuration(unitIDs: [17, 19], pages: pages)
+        config.viewerSnapshot = snapshot(unitID: 17, timeResolutionMS: 80, palette: .viridis)
+        config.viewerSnapshot.rfSubtractEnabled = true
+        config.viewerSnapshot.plotRangeStartMS = 80
+        config.viewerSnapshot.plotRangeEndMS = 160
+        config.viewerSnapshot.xBins = 2
+        config.format = .png
+        config.destinationDirectory = root
+        config.outputScale = 1
+        for perUnit in [false, true] {
+            config.normalizePerUnit = perUnit
+            config.baseName = perUnit ? "per-unit" : "shared"
+            let result = try await FigureExportRenderer().export(configuration: config, data: data, companions: .init())
+            let pngs = result.generatedFiles.filter { $0.pathExtension == "png" }
+            XCTAssertEqual(pngs.count, 2 * kinds.count)
+            for (index, url) in pngs.enumerated() {
+                let kind = kinds[index % kinds.count]
+                let peak = index < kinds.count ? 4.0 : 8.0
+                let colors: [Color]
+                switch kind {
+                case .delayCartesian, .delayPolar:
+                    colors = [40, 120].map { delayColor($0, low: 0, high: 160) }
+                case .rgbCartesian, .rgbPolar:
+                    colors = [0.25, 0.75].map { Color(red: 1, green: $0, blue: 0) }
+                default:
+                    let limit = perUnit ? peak : 8.0
+                    colors = [-peak, peak].map { RFMapPalette.difference.color($0, low: -limit, high: limit) }
+                }
+                let expected = try colors.map { try XCTUnwrap(NSColor($0).usingColorSpace(.sRGB)) }
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: url)))
+                var matches = [0, 0]
+                // Sample the plot interior, excluding the right-hand colorbar.
+                for y in stride(from: bitmap.pixelsHigh / 5, to: bitmap.pixelsHigh * 4 / 5, by: 6) {
+                    for x in stride(from: bitmap.pixelsWide / 5, to: bitmap.pixelsWide * 7 / 10, by: 6) {
+                        let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                        for (i, color) in expected.enumerated()
+                            where abs(pixel.redComponent - color.redComponent) < 0.12
+                            && abs(pixel.greenComponent - color.greenComponent) < 0.12
+                            && abs(pixel.blueComponent - color.blueComponent) < 0.12 {
+                            matches[i] += 1
+                        }
+                    }
+                }
+                for count in matches { XCTAssertGreaterThan(count, 20, url.lastPathComponent) }
+            }
+            let json = try Data(contentsOf: result.outputURL.appendingPathComponent("manifest.json"))
+            let manifest = try XCTUnwrap(JSONSerialization.jsonObject(with: json) as? [String: Any])
+            let provenance = try XCTUnwrap(manifest["provenance"] as? [String: Any])
+            let display = try XCTUnwrap(provenance["display"] as? [String: Any])
+            XCTAssertEqual(display["palette"] as? String, "Blue-White-Red")
+            let entries = try XCTUnwrap(manifest["pages"] as? [[String: Any]])
+            XCTAssertEqual(entries.count, 2 * kinds.count)
+            for (index, entry) in entries.enumerated() {
+                let kind = kinds[index % kinds.count]
+                let limit = perUnit && index < kinds.count ? 4.0 : 8.0
+                XCTAssertEqual(entry["unitID"] as? Int, index < kinds.count ? 17 : 19)
+                if kind == .rfCartesian || kind == .rfPolar {
+                    let scale = try XCTUnwrap(entry["rfScale"] as? [String: Any])
+                    XCTAssertEqual(scale["vmin"] as? Double, -limit)
+                    XCTAssertEqual(scale["vmax"] as? Double, limit)
+                } else {
+                    XCTAssertNil(entry["rfScale"])
+                }
+            }
+            if perUnit {
+                XCTAssertNil(provenance["sharedRFScale"])
+            } else {
+                let scale = try XCTUnwrap(provenance["sharedRFScale"] as? [String: Any])
+                XCTAssertEqual(scale["vmin"] as? Double, -8)
+                XCTAssertEqual(scale["vmax"] as? Double, 8)
             }
         }
     }

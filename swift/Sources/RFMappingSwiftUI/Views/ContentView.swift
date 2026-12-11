@@ -331,7 +331,7 @@ private struct PlotControlBar: View {
                     title: "Time resolution",
                     normalizedValue: Binding(
                         get: { store.timeResolutionMS },
-                        set: { store.timeResolutionMS = $0; store.timelineRangeAnchor = nil; store.normalizeControls() }
+                        set: store.setTimeResolution
                     ),
                     range: store.baseBinMS()...store.totalTimeMS(),
                     step: store.baseBinMS()
@@ -466,14 +466,6 @@ private struct PlotControlBar: View {
             TextField(title, value: normalizedValue, format: .number.precision(.fractionLength(0...3)))
                 .multilineTextAlignment(.trailing)
                 .frame(width: 58)
-                .onSubmit {
-                    if title == "Start" || title == "End" {
-                        store.normalizePlotTimeRange()
-                    } else {
-                        store.timelineRangeAnchor = nil
-                        store.normalizeControls()
-                    }
-                }
             if showUnit {
                 Text("ms").foregroundStyle(.secondary)
             }

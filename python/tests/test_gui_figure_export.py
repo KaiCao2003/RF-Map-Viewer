@@ -494,7 +494,7 @@ def test_rgb_export_preserves_gui_zero_and_missing_cells(tmp_path: Path, kind: P
 
 
 @pytest.mark.parametrize("value_mode,positive", [(VALUE_MODE_COUNT, 4.0), (constants_module.VALUE_MODE_RATE, 5.0)])
-def test_rf_window_difference_masks_negatives_and_preserves_zero(
+def test_rf_window_difference_preserves_signed_values_and_zero(
     tmp_path: Path, value_mode: str, positive: float,
 ) -> None:
     data = RFMappingData(_write_fixture(tmp_path))
@@ -504,7 +504,7 @@ def test_rf_window_difference_masks_negatives_and_preserves_zero(
         rf_subtract_source_range=(0, 1),
     )
     provider = GUIFigureDataProvider(data, snapshot)
-    expected = [[positive, positive, 0.0], [None, 0.0, 0.0]]
+    expected = [[positive, positive, 0.0], [-positive, 0.0, 0.0]]
     for kind in (PlotKind.RF_CARTESIAN, PlotKind.RF_POLAR):
         spec = provider(17, PlotSpec(kind))
         np.testing.assert_allclose(
@@ -512,19 +512,24 @@ def test_rf_window_difference_masks_negatives_and_preserves_zero(
             equal_nan=True, atol=1e-12,
         )
         assert spec.options["subtitle"] == "(100–300 ms) − (-100–100 ms)"
+        assert spec.options["palette"] == constants_module.RF_DIFFERENCE_PALETTE
+        assert (spec.options["vmin"], spec.options["vmax"]) == pytest.approx((-positive, positive))
+        assert spec.options["value_unit"] == ("Δ spikes" if value_mode == VALUE_MODE_COUNT else "Δ Hz")
         assert spec.options["missing_color"] == "#e6e8eb"
     ordinary = GUIFigureDataProvider(data, replace(snapshot, rf_subtract_source_range=None))
     for kind in (PlotKind.TIMELINE_CURRENT, PlotKind.DELAY_CARTESIAN, PlotKind.RGB_CARTESIAN):
-        assert provider(17, PlotSpec(kind)).data == ordinary(17, PlotSpec(kind)).data
+        assert provider(17, PlotSpec(kind)) == ordinary(17, PlotSpec(kind))
     metadata = figure_composer_module._figure_snapshot_metadata(data, snapshot)
     assert metadata["rfWindowOperation"] == "A - B"
+    assert metadata["rfNegativeDifference"] == "preserved"
+    assert metadata["rfPalette"] == constants_module.RF_DIFFERENCE_PALETTE
     assert metadata["rfTimeRangeMs"] == [100.0, 300.0]
     assert metadata["rfSubtractTimeRangeMs"] == [-100.0, 100.0]
     np.testing.assert_array_equal(data.counts, original)
 
 
 @pytest.mark.parametrize("value_mode,expected", [(VALUE_MODE_COUNT, 4.0 / 6.0), (constants_module.VALUE_MODE_RATE, 4.0 / (24 * 0.2))])
-def test_rf_window_difference_pools_before_masking_negative_cells(
+def test_rf_window_difference_pools_both_windows_before_subtraction(
     tmp_path: Path, value_mode: str, expected: float,
 ) -> None:
     data = RFMappingData(_write_fixture(tmp_path))
@@ -549,7 +554,7 @@ def test_rf_window_difference_preserves_missing_occupancy(tmp_path: Path) -> Non
         rf_subtract_source_range=(0, 1),
     )
     assert GUIFigureDataProvider(data, snapshot)._rf_matrix(0, polar=False) == [
-        [None, 4.0, 0.0], [None, 0.0, 0.0],
+        [None, 4.0, 0.0], [-4.0, 0.0, 0.0],
     ]
 
 

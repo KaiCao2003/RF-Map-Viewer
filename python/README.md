@@ -237,16 +237,18 @@ for the active RF mode.
 Choose **Sum** for the response within one window. Choose **A − B** (press
 **-**) to compare two windows. The default comparison uses A = 80–160 ms and
 B = 0–80 ms. Each window uses the selected metric and spatial display
-settings before subtraction. Positive values indicate larger responses in A;
-negative results are shown as unavailable gray cells, while zero remains a
-valid value. The timeline and Delay / RGB views still use the full time axis.
+settings before subtraction. Red means the response was larger in A, blue
+means it was larger in B, and white means the two estimates were equal.
+Both ends of the scale use the largest absolute displayed difference.
+The timeline and Delay / RGB views still use the full time axis.
 
 Open **Display Options** with **D** to adjust the visual layout:
 
 - **X bins** and **Y bins** control how many spatial bins are drawn. Smaller
   numbers combine more neighboring source bins.
 - **Smooth** applies spatial smoothing; 0 leaves the map unsmoothed.
-- **Palette** changes the RF heatmap colors.
+- **Palette** selects the Sum map colors (default Gray). A − B uses a fixed
+  blue–white–red scale.
 - **Polar layout** displays the x dimension around a circle and the y
   dimension along its radius. Press **P** to toggle it.
 - **Polar radius** chooses which y direction is placed toward the center.
@@ -255,9 +257,8 @@ Open **Display Options** with **D** to adjust the visual layout:
 
 Rebinning and smoothing affect the displayed map and its displayed-data
 export. They do not rewrite the source counts or occupancy. A zero response
-and a location with unavailable occupancy are different: unavailable cells
-are marked separately. In A − B mode, a negative difference is also shown as
-unavailable gray.
+and a location with unavailable occupancy are different. Gray hatching marks
+cells with missing data in both Sum and A − B.
 
 ### Add head-direction and waveform companions
 
@@ -533,9 +534,8 @@ of **⌘** on Windows. NumLock and ScrollLock do not disable viewer shortcuts.
   filter in that window.
 - **Figure export is not ready:** wait for indexed-unit caching to finish and
   confirm that at least one unit passes the active filters.
-- **A cell is gray in A − B:** the difference is negative or the source
-  occupancy does not support a value there. A zero difference is valid and is
-  displayed as zero.
+- **A cell is gray in A − B:** check whether both windows have valid estimates
+  for that location. In Hz mode the cell needs positive response exposure.
 
 ---
 
@@ -848,10 +848,11 @@ windows. In difference mode the RF controls read
 both A − B windows. Switching modes restores that mode's last used range;
 new windows start with the saved defaults, and **Reset** restores the active
 mode's defaults. All windows snap to source-bin edges and exclude their end
-edge. Each window uses the selected
-metric and spatial pooling/smoothing before subtraction; negative differences
-display as **NaN** in gray, while zero remains zero. The same result and both
-windows are included in displayed-data CSV and Figure Composer exports.
+edge. Each window uses the selected metric and spatial pooling/smoothing
+before subtraction. In Hz mode the viewer divides each window's counts by
+its own response exposure, then subtracts the two rates. Negative differences
+are blue, zero is white, and positive differences are red. The displayed-data
+CSV and Figure Composer include the signed result and both windows.
 Documents in a sync group also synchronize the subtraction mode and both RF windows. The
 zero-spike unit filter continues to use window A. RF windows do not restrict
 the timeline or alter Delay / RGB.

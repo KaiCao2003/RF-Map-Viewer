@@ -25,6 +25,7 @@ from rfmapping_viewer.display import (
     format_ms,
     palette_response_range,
     reduce_matrix_xy,
+    rf_map_palette,
     rgb_response_color,
     smooth_matrix,
     subtract_response_matrices,
@@ -81,6 +82,19 @@ class FigureViewerSnapshot:
     x_unit: str = ""
     y_unit: str = ""
     square_stimulus: bool = False
+
+    @property
+    def rf_palette(self) -> str:
+        return rf_map_palette(self.palette, self.rf_subtract_source_range is not None)
+
+    @property
+    def rf_difference_options(self) -> dict[str, object]:
+        if self.rf_subtract_source_range is None:
+            return {}
+        return {
+            "palette": self.rf_palette, "value_unit": f"Δ {value_mode_unit(self.value_mode)}",
+            "missing_color": "#e6e8eb", "hatch_missing": True,
+        }
 
     @classmethod
     def capture(cls, viewer: RFMViewer) -> FigureViewerSnapshot:
@@ -203,10 +217,13 @@ class GUIFigureDataProvider:
             payload = self._rf_matrix(unit_idx, polar=kind is PlotKind.RF_POLAR)
             bounds = self.shared_rf_scale
             if options.get("normalize_per_unit", False):
-                bounds = palette_response_range(payload, self.snapshot.palette)
+                bounds = palette_response_range(payload, self.snapshot.rf_palette)
                 options["vmin"], options["vmax"] = bounds
             if self.snapshot.rf_subtract_source_range is not None:
-                options.setdefault("missing_color", "#e6e8eb")
+                options.update(self.snapshot.rf_difference_options)
+                if bounds is None:
+                    bounds = palette_response_range(payload, self.snapshot.rf_palette)
+                options["vmin"], options["vmax"] = bounds
                 edges = self.data.time_bin_edges
                 a_start, a_end = self.snapshot.rf_source_start, self.snapshot.rf_source_end
                 b_start, b_end = self.snapshot.rf_subtract_source_range
@@ -216,7 +233,7 @@ class GUIFigureDataProvider:
                 )
                 subtitle = str(options.get("subtitle", "")).strip()
                 options["subtitle"] = f"{expression} · {subtitle}" if subtitle else expression
-            if bounds is not None:
+            elif bounds is not None:
                 options.setdefault("vmin", bounds[0])
                 options.setdefault("vmax", bounds[1])
             options.setdefault("value_unit", value_mode_unit(self.snapshot.value_mode))
@@ -297,6 +314,8 @@ class GUIFigureDataProvider:
             matrices.append(self._rf_matrix(unit_idx, polar=False))
         bounds = shared_scalar_scale(matrices)
         low, high = float(bounds["vmin"]), float(bounds["vmax"])
+        if self.snapshot.rf_subtract_source_range is not None:
+            return palette_response_range([[low, high]], self.snapshot.rf_palette)
         # Colored RF plots use a zero baseline on screen as well as in exports.
         if self.snapshot.palette != "Gray":
             low = 0.0
@@ -739,7 +758,8 @@ def _figure_snapshot_metadata(data: RFMappingData, snapshot: FigureViewerSnapsho
         "valueUnit": value_mode_unit(snapshot.value_mode),
         "rfSourceBins": [snapshot.rf_source_start, snapshot.rf_source_end],
         "rfWindowOperation": "A - B" if snapshot.rf_subtract_source_range is not None else "sum",
-        "rfNegativeDifference": "NaN",
+        "rfNegativeDifference": "preserved" if snapshot.rf_subtract_source_range is not None else None,
+        "rfPalette": snapshot.rf_palette,
         "rfSubtractSourceBins": (
             list(snapshot.rf_subtract_source_range)
             if snapshot.rf_subtract_source_range is not None else None

@@ -79,10 +79,14 @@ integer counts, and occupancy data remain validated.
 All three support independent A − B RF windows with saved timing defaults
 and matching displayed-data and figure exports. In the Python viewer, **Sync all windows** shares these view settings across
 open RF documents. Installing **Window Sync** lets each named tab group sync independently.
-Negative differences display as gray NaN; zero stays zero. RF windows continue
-to affect only the RF map, retaining the full Timeline and Delay / RGB axes.
+Python and Swift display signed A − B values on a blue–white–red scale centered
+at zero. Blue means A is lower than B, red means A is higher, and gray means
+missing data. Sum defaults to Gray. The released Web viewer masks negative
+differences. RF windows affect only the RF map and retain the full Timeline and Delay / RGB axes.
 The Delay / RGB maps find the first equal peak after spatial smoothing and
 distinguish black zero responses from gray cells without occupancy.
+See the [desktop operation and numerical comparison](release/desktop-signed-rf-parity.md)
+for measured examples across viewer versions.
 
 
 Since stable version 1.9.6, the viewers require the current raw-count plus

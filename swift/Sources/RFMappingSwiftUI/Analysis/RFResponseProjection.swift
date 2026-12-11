@@ -16,6 +16,15 @@ struct RFResponseProjection {
     let valueMode: ResponseValueMode
     let smoothRadius: Int
 
+    static func difference(_ a: Double?, _ b: Double?) -> Double? {
+        guard let a, let b else { return nil }
+        return a - b
+    }
+
+    static func difference(_ a: OptionalMatrix, _ b: OptionalMatrix) -> OptionalMatrix {
+        zip(a, b).map { left, right in zip(left, right).map { difference($0, $1) } }
+    }
+
     /// Pool counts and presentation-based response exposure before normalization.
     func responseMatrix(sourceStart: Int, sourceEnd: Int, smoothingRadius: Int) -> OptionalMatrix {
         let observations = yGroups.map { yGroup in

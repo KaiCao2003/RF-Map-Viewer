@@ -29,9 +29,10 @@ class SpatialPlotViewModel:
         frames = self.data.spatial_group_response_frames(
             self.unit_index, windows, value_mode, self.y_groups, self.x_groups, smooth_radius=self.smooth_radius,
         )
-        values = _nullable_array_list(frames[0])
-        if subtract is not None:
-            values = subtract_response_matrices(values, _nullable_array_list(frames[1]))
+        if subtract is None:
+            values = _nullable_array_list(frames[0])
+        else:
+            values = subtract_response_matrices(frames[0], frames[1])
         return values, self.x_groups, self.y_groups
 
     def temporal_maps(self, time_groups: Sequence[AxisGroup], floor: float):
@@ -91,7 +92,8 @@ class SpatialPlotViewModel:
             peak_bin, delay, entropy = metrics.peak_group_index, metrics.delay_ms, metrics.entropy
         response = values[0]
         if subtract is not None:
-            response = subtract_response_matrices([[response]], [[values[2]]])[0][0]
+            baseline = values[2]
+            response = response - baseline if response is not None and baseline is not None else None
         return (*yg, *xg), values[-len(time_groups):], response, values[1], (peak_bin, delay, entropy)
 
 

@@ -15,6 +15,7 @@ struct RFMappingCommandActions {
     let selectTab: (Int) -> Void
     let toggleFlipY: () -> Void
     let toggleSpatialFormat: () -> Void
+    let canChoosePalette: Bool
     let cyclePalette: () -> Void
     let toggleSubtract: () -> Void
     let toggleDisplayOptions: () -> Void
@@ -312,7 +313,7 @@ private struct RFMappingWindow: View {
                     ? .polar
                     : .rectangular
             },
-            cyclePalette: store.cyclePalette,
+            canChoosePalette: store.canChoosePalette, cyclePalette: store.cyclePalette,
             toggleSubtract: { store.setRFSubtractEnabled(!store.rfSubtractEnabled) },
             toggleDisplayOptions: { store.showDisplayOptions.toggle() },
             toggleFilteredUnits: { store.setRFUnitQualityFilterEnabled(!store.rfFilterUnitsWithZeroBins) },
@@ -549,6 +550,7 @@ private struct RFMappingCommands: Commands {
                 Button("Invert Y (F)") { actions?.toggleFlipY() }
                 Button("Toggle Rectangle / Polar (P)") { actions?.toggleSpatialFormat() }
                 Button("Cycle Palette (Shift-P)") { actions?.cyclePalette() }
+                    .disabled(actions?.canChoosePalette != true)
                 Button("Subtract RF Windows (A − B) (-)") { actions?.toggleSubtract() }
                 Button("Show / Hide Display Options (D)") { actions?.toggleDisplayOptions() }
                 Button("Show / Hide Filtered Units") { actions?.toggleFilteredUnits() }

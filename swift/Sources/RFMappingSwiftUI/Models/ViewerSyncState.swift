@@ -85,6 +85,8 @@ struct ViewerSyncState: Equatable, Sendable {
     var overlayLayers: Set<RFOverlayLayer> = []
     var overlayEnabled = true
 
+    var rfMapPalette: RFMapPalette { RFMapPalette(palette, subtract: rfSubtractEnabled) }
+
     var tuningSigmaInReferenceBins: Double {
         tuningSigmaDegrees * Double(HDTuningData.defaultDisplayBins) / 360
     }

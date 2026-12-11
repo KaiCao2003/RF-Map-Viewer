@@ -80,7 +80,9 @@ struct ViewerSettingsView: View {
                             .disabled(mode == .meanFiringRate && store.data?.supportsMeanFiringRate != true)
                     }
                 }
-                TextField("Time bin (ms)", value: $store.timeResolutionMS, format: .number)
+                TextField("Time bin (ms)", value: Binding(
+                    get: { store.timeResolutionMS }, set: store.setTimeResolution
+                ), format: .number)
                 Stepper("X bins: \(store.xBins)", value: $store.xBins, in: 1...max(1, store.data?.nX ?? 1))
                 Stepper("Y bins: \(store.yBins)", value: $store.yBins, in: 1...max(1, store.data?.nY ?? 1))
                 Stepper("Spatial smoothing: \(store.smoothRadius)", value: $store.smoothRadius, in: 0...3)

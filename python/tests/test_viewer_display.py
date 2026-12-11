@@ -520,6 +520,16 @@ class TimelineHitTestingTests(unittest.TestCase):
 
 
 class ScientificScaleTests(unittest.TestCase):
+    def test_difference_palette_centers_zero_even_for_one_sided_data(self) -> None:
+        palette = constants_module.RF_DIFFERENCE_PALETTE
+        for samples, extent in (([0, 0], 1), ([None, float("nan")], 1), ([-4, -2], 4), ([0.1, 0.2], 0.2)):
+            with self.subTest(samples=samples):
+                self.assertEqual(display_module.palette_response_range([samples], palette), (-extent, extent))
+                self.assertEqual(display_module.palette_color(0, -extent, extent, palette), "#ffffff")
+        self.assertEqual(display_module.palette_color(-4, -4, 4, palette), "#2166ac")
+        self.assertEqual(display_module.palette_color(4, -4, 4, palette), "#b2182b")
+        self.assertEqual(display_module.palette_color(None, -4, 4, palette), "#e6e8eb")
+
     def test_nonnegative_response_range_starts_at_zero_and_ignores_missing(self) -> None:
         self.assertEqual(
             display_module.nonnegative_response_range([[None, 2.0], [5.5, float("nan")]]),

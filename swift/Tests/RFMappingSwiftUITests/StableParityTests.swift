@@ -26,13 +26,23 @@ final class StableParityTests: XCTestCase {
                        preferences: preferences ?? UserDefaults(suiteName: UUID().uuidString)!)
     }
 
-    func testDifferencePoolsBothWindowsBeforeClippingAndKeepsTimelineIndependent() throws {
+    func testSignedDifferencePoolsEachWindowAndKeepsTimelineIndependent() throws {
         let source = try data([[6, 2, 0], [2, 10, 0]], edges: [0, 0.08, 0.16, 0.24], occupancy: [1, 3], presentations: [1, 3])
         let viewer = store(source)
         let originalTimeline = viewer.timelineSnapshot().matrices
         let originalDelay = viewer.delayHeatmapPlot(floor: 0).matrix
         viewer.setRFSubtractEnabled(true)
-        XCTAssertNil(viewer.currentHeatmapPlot().matrix[0][0])
+        let cell = CellRef(yStart: 0, yEnd: 0, xStart: 0, xEnd: 0)
+        XCTAssertEqual(viewer.currentHeatmapPlot().matrix[0][0], -50)
+        XCTAssertEqual(viewer.currentMatrix()[0][0], -50)
+        XCTAssertEqual(viewer.currentHeatmapPlot().low, -50)
+        XCTAssertEqual(viewer.currentHeatmapPlot().high, 50)
+        XCTAssertTrue(viewer.tooltipText(cell).contains("-50 Hz"))
+        XCTAssertTrue(viewer.cellMetricsText(cell).contains("-50 Hz"))
+        let csv = viewer.exportCSV()
+        XCTAssertTrue(csv.contains(",-50.0,Mean firing rate (Hz),Hz,"), csv)
+        XCTAssertTrue(csv.contains(",Blue-White-Red,"), csv)
+        XCTAssertEqual(viewer.rfMapPalette, .difference)
         XCTAssertEqual(try XCTUnwrap(viewer.currentHeatmapPlot().matrix[0][1]), 8.0 / 0.24, accuracy: 1e-12)
         viewer.xBins = 1
         XCTAssertEqual(try XCTUnwrap(viewer.currentHeatmapPlot().matrix[0][0]), 12.5, accuracy: 1e-12)
@@ -41,10 +51,46 @@ final class StableParityTests: XCTestCase {
         XCTAssertEqual(viewer.delayHeatmapPlot(floor: 0).matrix, originalDelay)
         XCTAssertTrue(viewer.exportCSV().contains("rf_subtract_enabled,rf_subtract_start_ms,rf_subtract_end_ms"))
         XCTAssertTrue(viewer.exportCSV().contains("True,0.0,80.0"))
+        viewer.smoothRadius = 1
+        XCTAssertEqual(try XCTUnwrap(viewer.currentHeatmapPlot().matrix[0][0]), 0, accuracy: 1e-12)
+        XCTAssertTrue(viewer.tooltipText(cell).contains("\(viewer.currentMatrixLabel()): 0 Hz"))
+        XCTAssertTrue(viewer.cellMetricsText(cell).contains("\(viewer.currentMatrixLabel()): 0 Hz"))
+        viewer.smoothRadius = 0
         viewer.subtractRangeStartMS = 80
         viewer.subtractRangeEndMS = 160
         viewer.normalizePlotTimeRange()
         XCTAssertEqual(viewer.currentHeatmapPlot().matrix, [[0, 0]])
+        XCTAssertEqual(viewer.currentHeatmapPlot().low, -1)
+        XCTAssertEqual(viewer.currentHeatmapPlot().high, 1)
+        viewer.cyclePalette()
+        XCTAssertEqual(viewer.palette, .gray)
+        viewer.selectedTab = .timeline
+        viewer.cyclePalette()
+        XCTAssertEqual(viewer.palette, .viridis)
+        viewer.selectedTab = .rf
+        XCTAssertEqual(viewer.rfMapPalette, .difference)
+        viewer.setRFSubtractEnabled(false)
+        XCTAssertEqual(viewer.rfMapPalette, .sequential(.viridis))
+        XCTAssertFalse(viewer.exportCSV().contains(",Blue-White-Red,"))
+    }
+
+    func testUnequalWindowsUseTheirOwnExposureAndKeepZeroDistinctFromMissing() throws {
+        let source = try data([[6, 8], [4, 8], [0, 0]], edges: [0, 0.08, 0.24],
+                              occupancy: [1, 1, 0], presentations: [1, 2, 0])
+        let viewer = store(source)
+        viewer.setRFSubtractEnabled(true)
+        viewer.plotRangeStartMS = 80
+        viewer.plotRangeEndMS = 240
+        viewer.normalizePlotTimeRange()
+        XCTAssertEqual(try XCTUnwrap(viewer.currentHeatmapPlot().matrix[0][0]), -25, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(viewer.currentHeatmapPlot().matrix[0][1]), 0, accuracy: 1e-12)
+        XCTAssertNil(viewer.currentHeatmapPlot().matrix[0][2])
+        viewer.setValueMode(.spikeCount)
+        XCTAssertEqual(viewer.currentHeatmapPlot().matrix, [[2, 4, nil]])
+        XCTAssertEqual(viewer.currentHeatmapPlot().low, -4)
+        XCTAssertEqual(viewer.currentHeatmapPlot().high, 4)
+        let missing = CellRef(yStart: 0, yEnd: 0, xStart: 2, xEnd: 2)
+        XCTAssertTrue(viewer.tooltipText(missing).contains("\(viewer.currentMatrixLabel()): n/a spikes"))
     }
 
     func testModesRestoreIndependentWindowsAndSavedTimingDefaults() throws {
@@ -152,6 +198,37 @@ final class StableParityTests: XCTestCase {
         XCTAssertEqual(viewer.delayHeatmapPlot(floor: 0).matrix, [[5]])
     }
 
+    func testResolutionChangeExpandsTimelineSelectionToWholeGroups() throws {
+        let viewer = store(try data([[2, 5, 8]], edges: [-0.125, 0, 0.25, 0.375]))
+        viewer.setTimeResolution(125)
+        viewer.plotRangeStartMS = 0
+        viewer.plotRangeEndMS = 250
+        viewer.normalizePlotTimeRange()
+        viewer.selectTimelineBin(1, extending: false)
+        viewer.selectTimelineBin(2, extending: true)
+        XCTAssertEqual(viewer.rangeStartMS, 0)
+        XCTAssertEqual(viewer.rangeEndMS, 375)
+        viewer.setTimelineBinHover(2)
+
+        viewer.setTimeResolution(375)
+        XCTAssertEqual(viewer.sourceBinsForSelectedRange(), AxisGroup(start: 0, end: 2))
+        XCTAssertEqual(viewer.viewerSyncState.rangeStartMS, -125)
+        XCTAssertEqual(viewer.viewerSyncState.rangeEndMS, 375)
+        XCTAssertFalse(viewer.hasTimeSelection)
+        XCTAssertEqual(viewer.binIndex, 1)
+        XCTAssertNil(viewer.timelineRangeAnchor)
+        XCTAssertNil(viewer.hoverDisplayBin)
+        XCTAssertEqual(viewer.sourceBinsForPlotRange(), AxisGroup(start: 1, end: 1))
+
+        viewer.selectTimelineBin(0, extending: false)
+        viewer.stepTimeResolution(-2)
+        XCTAssertEqual(viewer.binIndex, 0)
+        XCTAssertEqual(viewer.sourceBinsForSelectedRange(), AxisGroup(start: 0, end: 1))
+        XCTAssertEqual(viewer.displayRangeIndices(), AxisGroup(start: 0, end: 1))
+        XCTAssertEqual(viewer.plotRangeStartMS, 0)
+        XCTAssertEqual(viewer.plotRangeEndMS, 250)
+    }
+
     func testRepeatedResponseSmoothingDoesNotCrossMissingOccupancy() throws {
         let viewer = store(try data([[4], [0], [16]], edges: [0, 0.01], occupancy: [1, 0, 1], presentations: [100, 0, 100]))
         for mode in ResponseValueMode.allCases {
@@ -186,7 +263,7 @@ final class StableParityTests: XCTestCase {
 
     func testColorScaleRemainsNondegenerateForZeroAndMissingResponses() throws {
         let silent = store(try data([[0]], edges: [0, 0.01]))
-        let missing = store(try data([[9, 0]], edges: [0, 0.08, 0.16]))
+        let missing = store(try data([[0, 0], [0, 0]], edges: [0, 0.08, 0.16], occupancy: [0, 1]))
         missing.setRFSubtractEnabled(true)
         for palette in [RFPalette.viridis, .inferno] {
             silent.palette = palette
@@ -194,8 +271,8 @@ final class StableParityTests: XCTestCase {
             XCTAssertEqual(silent.currentHeatmapPlot().low, 0)
             XCTAssertEqual(silent.currentHeatmapPlot().high, 1)
             missing.palette = palette
-            XCTAssertEqual(missing.currentHeatmapPlot().matrix, [[nil]])
-            XCTAssertEqual(missing.currentHeatmapPlot().low, 0)
+            XCTAssertEqual(missing.currentHeatmapPlot().matrix, [[nil, 0]])
+            XCTAssertEqual(missing.currentHeatmapPlot().low, -1)
             XCTAssertEqual(missing.currentHeatmapPlot().high, 1)
         }
     }

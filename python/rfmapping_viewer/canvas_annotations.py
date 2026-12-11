@@ -1,7 +1,7 @@
 """Axes, legends and selection marks for the spatial map canvas."""
 from __future__ import annotations
 
-from rfmapping_viewer.constants import AxisGroup, CellRef, INNER_BLANK_ROWS
+from rfmapping_viewer.constants import AxisGroup, CellRef, INNER_BLANK_ROWS, RF_DIFFERENCE_PALETTE
 from rfmapping_viewer.display import delay_color, format_pos, palette_color
 from rfmapping_viewer.spatial_geometry import polar_cell_points
 from rfmapping_viewer.tk_support import tk
@@ -87,7 +87,7 @@ def draw_colorbar(
     palette: str,
     suffix: str,
     *,
-    difference: bool, show_missing: bool = True,
+    show_missing: bool = True,
 ) -> None:
     steps = 90
     width = 16
@@ -96,7 +96,7 @@ def draw_colorbar(
         x,
         y - 17,
         anchor="w",
-        text=unit_title,
+        text=f"Δ {unit_title}" if palette == RF_DIFFERENCE_PALETTE else unit_title,
         fill="#6e6e73",
         font=("TkDefaultFont", 10),
     )
@@ -125,6 +125,9 @@ def draw_colorbar(
         font=("TkDefaultFont", 10),
     )
 
+    if palette == RF_DIFFERENCE_PALETTE:
+        canvas.create_text(x + width + 8, y + height / 2, anchor="w", text="0",
+                           fill="#475467", font=("TkDefaultFont", 10))
     if not show_missing:
         return
     legend_y = y + height + 17
@@ -136,10 +139,9 @@ def draw_colorbar(
         fill="#e6e8eb",
         outline="#c4c6ca",
     )
-    if not difference:
-        draw_missing_hatch(canvas, x, legend_y, x + 13, legend_y + 13)
-    if difference:
-        missing_label = "NaN"
+    draw_missing_hatch(canvas, x, legend_y, x + 13, legend_y + 13)
+    if palette == RF_DIFFERENCE_PALETTE:
+        missing_label = "No data"
     elif palette == "Delay":
         missing_label = "No detected peak"
     else:

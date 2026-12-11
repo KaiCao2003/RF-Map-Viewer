@@ -30,7 +30,7 @@ def draw_cartesian_map(
         raise FigureExportValidationError(
             "RGB maps do not have one scalar colorbar"
         )
-    hatch_missing = rgb and drawing.boolean_option(spec.options, "hatch_missing", default=False)
+    hatch_missing = drawing.boolean_option(spec.options, "hatch_missing", default=False)
     missing_color = drawing.color(
         spec.options.get("missing_color", "#edf0f3"), label="missing_color"
     )
@@ -197,7 +197,7 @@ def draw_polar_map(
         raise FigureExportValidationError(
             "RGB maps do not have one scalar colorbar"
         )
-    hatch_missing = rgb and drawing.boolean_option(spec.options, "hatch_missing", default=False)
+    hatch_missing = drawing.boolean_option(spec.options, "hatch_missing", default=False)
     missing_color = drawing.color(
         spec.options.get("missing_color", "#edf0f3"), label="missing_color"
     )

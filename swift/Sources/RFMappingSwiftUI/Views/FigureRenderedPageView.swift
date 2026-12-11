@@ -157,31 +157,15 @@ private struct ExistingRFExportPlotView: View {
     var body: some View {
         switch kind {
         case .rfCartesian:
-            if let rfValueRange {
-                SharedRFExportPlotView(
-                    store: store,
-                    valueRange: rfValueRange,
-                    polar: false
-                )
-            } else {
-                HeatmapView(store: store, kind: .rf)
-            }
+            HeatmapView(store: store, kind: .rf, forExport: true, rfValueRange: rfValueRange)
         case .rfPolar:
-            if let rfValueRange {
-                SharedRFExportPlotView(
-                    store: store,
-                    valueRange: rfValueRange,
-                    polar: true
-                )
-            } else {
-                PolarMapView(store: store, kind: .rf)
-            }
+            PolarMapView(store: store, kind: .rf, forExport: true, rfValueRange: rfValueRange)
         case .delayCartesian:
-            HeatmapView(store: store, kind: .delay)
+            HeatmapView(store: store, kind: .delay, forExport: true)
         case .delayPolar:
-            PolarMapView(store: store, kind: .delay)
+            PolarMapView(store: store, kind: .delay, forExport: true)
         case .rgbCartesian, .rgbPolar:
-            RGBMapView(store: store)
+            RGBMapView(store: store, forExport: true)
         case .timelineCurrent:
             TimelineExportView(store: store)
         case .hdLine, .hdPolar:
@@ -200,144 +184,6 @@ private struct ExistingRFExportPlotView: View {
                 message: "Waveform renderer payload was not resolved."
             )
         }
-    }
-}
-
-private struct SharedRFExportPlotView: View {
-    @Bindable var store: RFMappingStore
-    let valueRange: FigureScalarRange
-    let polar: Bool
-
-    var body: some View {
-        GeometryReader { proxy in
-            let source = store.currentHeatmapPlot()
-            let plot = HeatmapPlot(
-                matrix: source.matrix,
-                xGroups: source.xGroups,
-                yGroups: source.yGroups,
-                low: valueRange.vmin,
-                high: valueRange.vmax
-            )
-            Canvas { context, size in
-                var context = context
-                if polar {
-                    drawPolarRF(
-                        context: &context,
-                        size: size,
-                        plot: plot
-                    )
-                } else {
-                    let layout = makeHeatmapLayout(size: size, plot: plot)
-                    drawHeatmap(
-                        context: &context,
-                        store: store,
-                        plot: plot,
-                        layout: layout,
-                        title: "2D RF map - \(store.currentMatrixLabel())",
-                        subtitle: unitSubtitle,
-                        palette: store.palette,
-                        valueSuffix: store.valueMode.suffix,
-                        drawInteraction: false
-                    )
-                }
-            }
-        }
-        .background(Color.white)
-    }
-
-    private var unitSubtitle: String {
-        guard store.hasSelectedUnit, let selectedUnitID = store.selectedUnitID else {
-            return "Unit N/A"
-        }
-        return "Unit \(String(format: "%03d", store.unitIndex)) / cluster \(selectedUnitID)"
-    }
-
-    private func drawPolarRF(
-        context: inout GraphicsContext,
-        size: CGSize,
-        plot: HeatmapPlot
-    ) {
-        let layout = makePolarLayout(size: size, store: store, plot: plot)
-        drawTitle(
-            context: &context,
-            title: "Polar RF map - \(store.currentMatrixLabel())",
-            subtitle: "total_deg inferred: \(String(format: "%.0f", layout.totalDegrees)); "
-                + "radius: \(store.polarRadiusMode.rawValue)"
-        )
-
-        let innerRadius = CGFloat(innerBlankRows) * layout.scale
-        let innerCircle = Path(ellipseIn: CGRect(
-            x: layout.center.x - innerRadius,
-            y: layout.center.y - innerRadius,
-            width: innerRadius * 2,
-            height: innerRadius * 2
-        ))
-        context.fill(innerCircle, with: .color(Color.white))
-        context.stroke(innerCircle, with: .color(.secondary), lineWidth: 0.5)
-
-        let thetaEdges = layout.thetaEdges
-        guard !thetaEdges.isEmpty else { return }
-        for (ringIndex, displayRow) in layout.ringRows.enumerated() {
-            let rInner = CGFloat(innerBlankRows) + CGFloat(ringIndex) * layout.ringSpan
-            let rOuter = rInner + layout.ringSpan
-            for column in layout.xGroups.indices {
-                let path = polarCellPath(
-                    center: layout.center,
-                    scale: layout.scale,
-                    rInner: Double(rInner),
-                    rOuter: Double(rOuter),
-                    thetaStart: thetaEdges[column],
-                    thetaEnd: thetaEdges[column + 1]
-                )
-                context.fill(
-                    path,
-                    with: .color(paletteColor(
-                        plot.matrix[displayRow][column],
-                        low: plot.low,
-                        high: plot.high,
-                        palette: store.palette
-                    ))
-                )
-            }
-        }
-
-        let outer = (
-            CGFloat(innerBlankRows) + CGFloat(layout.yGroups.count) * layout.ringSpan
-        ) * layout.scale
-        context.stroke(
-            Path(ellipseIn: CGRect(
-                x: layout.center.x - outer,
-                y: layout.center.y - outer,
-                width: outer * 2,
-                height: outer * 2
-            )),
-            with: .color(.secondary),
-            lineWidth: 1
-        )
-        context.draw(
-            Text("x columns span visual angle")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary),
-            at: CGPoint(x: layout.center.x, y: layout.center.y - outer - 18),
-            anchor: .center
-        )
-        context.draw(
-            Text("RF values: \(store.valueMode.rawValue)")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary),
-            at: CGPoint(x: layout.center.x, y: layout.center.y + outer + 22),
-            anchor: .center
-        )
-        drawColorbar(
-            context: &context,
-            x: layout.center.x + outer + 34,
-            y: layout.center.y - min(220, outer * 2) / 2,
-            height: min(220, outer * 2),
-            low: plot.low,
-            high: plot.high,
-            palette: store.palette,
-            suffix: store.valueMode.suffix
-        )
     }
 }
 

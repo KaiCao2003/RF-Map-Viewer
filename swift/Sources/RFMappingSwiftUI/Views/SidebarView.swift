@@ -226,10 +226,14 @@ struct SidebarView: View {
                 range: 0...3
             )
 
-            Picker("Palette", selection: $store.palette) {
-                ForEach(RFPalette.allCases) { palette in
-                    Text(palette.rawValue).tag(palette)
+            if store.canChoosePalette {
+                Picker("Palette", selection: $store.palette) {
+                    ForEach(RFPalette.allCases) { palette in
+                        Text(palette.rawValue).tag(palette)
+                    }
                 }
+            } else {
+                LabeledContent("RF palette", value: store.rfMapPalette.name)
             }
 
             if store.spatialPlotFormat == .polar {

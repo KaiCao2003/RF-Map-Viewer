@@ -70,6 +70,7 @@ VIEWER_TABS = {
     "results": "RF Results",
 }
 PALETTES = ("Gray", "Viridis", "Inferno")
+RF_DIFFERENCE_PALETTE = "Blue-White-Red"
 POLAR_RADIUS_MODES = ("MATLAB row 1 inner", "Display bottom inner")
 WAVEFORM_CHANNEL_MODE_LABELS = {
     "same_x_column": "Same x column",

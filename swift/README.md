@@ -137,7 +137,9 @@ used for indexed input.
 Press `-` or use **View → Subtract RF Windows (A − B)** to subtract two
 independent, half-open response windows. The initial A/B windows are 80–160 ms
 and 0–80 ms. Each window pools counts and response exposure and applies smoothing before
-subtraction; negative differences are gray/missing, while zero stays zero.
+subtraction. A − B uses a symmetric blue–white–red scale in both layouts and exports.
+Blue marks a lower response in A, red a higher response, white zero, and gray missing data.
+Sum uses the selected sequential palette (gray by default).
 Sum and difference modes restore their own last-used windows. **Save timing
 defaults** under Display saves both modes and B for new windows and Reset.
 Pair Windows, displayed CSV, and Figure Composer preserve the mode and both

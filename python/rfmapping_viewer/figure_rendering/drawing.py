@@ -9,6 +9,8 @@ from typing import Any
 
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFont
 
+from rfmapping_viewer.constants import RF_DIFFERENCE_PALETTE
+from rfmapping_viewer.display import palette_color as display_palette_color
 from rfmapping_viewer.figure_models import FigureExportValidationError, PlotSpec
 
 
@@ -197,6 +199,8 @@ def shared_symmetric_scale(
 
 
 def palette_color(value: float, low: float, high: float, name: str) -> tuple[int, int, int]:
+    if name == RF_DIFFERENCE_PALETTE:
+        return ImageColor.getrgb(display_palette_color(value, low, high, name))
     fraction = 0.5 if high <= low else (value - low) / (high - low)
     fraction = max(0.0, min(1.0, fraction))
     name = name.lower()
@@ -356,9 +360,12 @@ def draw_scalar_colorbar(
         y1 = round(top + (bottom - top) * (index + 1) / steps)
         draw.rectangle((left, y0, right, y1), fill=palette_color(value, low, high, palette))
     draw.rectangle(box, outline="#475467", width=1)
-    font = load_font(font_size or max(11, min(17, round((bottom - top) * 0.055))))
+    font_size = font_size or max(11, min(17, round((bottom - top) * 0.055)))
+    font = load_font(font_size)
     suffix = f" {unit}" if unit else ""
     draw.text((right + 4, top), f"{high:.4g}{suffix}", fill="#475467", font=font, anchor="la")
+    if palette == RF_DIFFERENCE_PALETTE and bottom - top >= 3 * font_size:
+        draw.text((right + 4, (top + bottom) / 2), f"0{suffix}", fill="#475467", font=font, anchor="lm")
     draw.text((right + 4, bottom), f"{low:.4g}{suffix}", fill="#475467", font=font, anchor="ld")
 
 

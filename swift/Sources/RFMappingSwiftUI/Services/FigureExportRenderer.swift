@@ -136,10 +136,7 @@ struct FigureExportRenderer {
                 unitIDs: configuration.selectedUnitIDs
             )
             : nil
-        let sharedRFRange = sharedRFRange(
-            configuration: configuration,
-            data: data
-        )
+        let ranges = rfRanges(configuration: configuration, data: data, unitIDs: configuration.selectedUnitIDs)
         var ordinal = 0
         // The loop order is an explicit invariant: unit-major, then page-major.
         for unitID in configuration.selectedUnitIDs {
@@ -157,7 +154,7 @@ struct FigureExportRenderer {
                     data: data,
                     companions: companions,
                     sharedWaveformLimit: sharedWaveformLimit,
-                    sharedRFRange: sharedRFRange
+                    rfValueRange: ranges[unitID]
                 ))
                 ordinal += 1
             }
@@ -186,10 +183,8 @@ struct FigureExportRenderer {
                 unitIDs: configuration.selectedUnitIDs
             )
             : nil
-        let sharedRFRange = sharedRFRange(
-            configuration: configuration,
-            data: data
-        )
+        let unitsForScale = configuration.normalizePerUnit ? [unitID] : configuration.selectedUnitIDs
+        let ranges = rfRanges(configuration: configuration, data: data, unitIDs: unitsForScale)
         return makeDescriptor(
             outputOrdinal: outputOrdinal,
             unitID: unitID,
@@ -202,7 +197,7 @@ struct FigureExportRenderer {
             data: data,
             companions: companions,
             sharedWaveformLimit: sharedWaveformLimit,
-            sharedRFRange: sharedRFRange
+            rfValueRange: ranges[unitID]
         )
     }
 
@@ -300,7 +295,7 @@ struct FigureExportRenderer {
         data: RFMappingData,
         companions: FigureExportCompanions,
         sharedWaveformLimit: Double?,
-        sharedRFRange: FigureScalarRange?
+        rfValueRange: FigureScalarRange?
     ) -> FigurePageRenderDescriptor {
         let plots = page.plots.map { placement in
             makePlotDescriptor(
@@ -310,7 +305,7 @@ struct FigureExportRenderer {
                 originalUnitIndex: originalUnitIndex,
                 companions: companions,
                 sharedWaveformLimit: sharedWaveformLimit,
-                sharedRFRange: sharedRFRange
+                rfValueRange: rfValueRange
             )
         }
         return FigurePageRenderDescriptor(
@@ -336,7 +331,7 @@ struct FigureExportRenderer {
         originalUnitIndex: Int,
         companions: FigureExportCompanions,
         sharedWaveformLimit: Double?,
-        sharedRFRange: FigureScalarRange?
+        rfValueRange: FigureScalarRange?
     ) -> FigurePlotRenderDescriptor {
         if originalUnitIndex < 0 {
             return .init(
@@ -465,7 +460,7 @@ struct FigureExportRenderer {
             id: placement.id,
             kind: placement.kind,
             rfValueRange: placement.kind == .rfCartesian || placement.kind == .rfPolar
-                ? sharedRFRange
+                ? rfValueRange
                 : nil
         )
     }
@@ -485,40 +480,44 @@ struct FigureExportRenderer {
         )
     }
 
-    private func sharedRFRange(
-        configuration: FigureExportConfiguration,
-        data: RFMappingData
-    ) -> FigureScalarRange? {
+    private func rfRanges(
+        configuration: FigureExportConfiguration, data: RFMappingData, unitIDs: [Int]
+    ) -> [Int: FigureScalarRange] {
         let needsRF = configuration.pages.contains { page in
-            page.plots.contains { plot in
-                plot.kind == .rfCartesian || plot.kind == .rfPolar
-            }
+            page.plots.contains { $0.kind == .rfCartesian || $0.kind == .rfPolar }
         }
-        guard needsRF, !configuration.normalizePerUnit else { return nil }
-        var low = Double.infinity
-        var high = -Double.infinity
+        guard needsRF else { return [:] }
         let store = RFMappingStore(
-            initialData: data,
-            loadDefault: false,
-            discoverJSONChoices: false,
-            discoverCompanions: false,
-            unitQualityFilterEnabled: false
+            initialData: data, loadDefault: false, discoverJSONChoices: false,
+            discoverCompanions: false, unitQualityFilterEnabled: false
         )
         store.applyFigureSnapshot(configuration.viewerSnapshot, groups: configuration.layoutGroups)
-        for unitID in configuration.selectedUnitIDs {
-            guard data.unitIndex(forUnitID: unitID) != nil else { continue }
+        var ranges: [Int: FigureScalarRange] = [:]
+        var low = Double.infinity
+        var high = -Double.infinity
+        for unitID in unitIDs where data.unitIndex(forUnitID: unitID) != nil {
             store.selectUnitID(unitID, resetInteraction: false)
-            if let bounds = finiteBounds(store.currentHeatmapPlot().matrix) {
+            let plot = store.currentHeatmapPlot()
+            if configuration.normalizePerUnit {
+                ranges[unitID] = FigureScalarRange(vmin: plot.low, vmax: plot.high)
+            } else if let bounds = finiteBounds(plot.matrix) {
                 low = min(low, bounds.low)
                 high = max(high, bounds.high)
             }
         }
-        if configuration.viewerSnapshot.palette != .gray {
-            return FigureScalarRange(vmin: 0, vmax: high > 0 ? high : 1)
+        if configuration.normalizePerUnit { return ranges }
+        let shared: FigureScalarRange
+        switch store.rfMapPalette {
+        case .difference:
+            let range = RFMapPalette.differenceRange(low: low, high: high)
+            shared = FigureScalarRange(vmin: range.low, vmax: range.high)
+        case .sequential(.gray):
+            shared = low.isFinite ? FigureScalarRange(vmin: low, vmax: high) : FigureScalarRange(vmin: 0, vmax: 1)
+        case .sequential:
+            shared = FigureScalarRange(vmin: 0, vmax: high > 0 ? high : 1)
         }
-        return low.isFinite
-            ? FigureScalarRange(vmin: low, vmax: high)
-            : FigureScalarRange(vmin: 0, vmax: 1)
+        for unitID in unitIDs { ranges[unitID] = shared }
+        return ranges
     }
 
     private func stablePageID(unitID: Int, pageID: UUID) -> UUID {
@@ -666,19 +665,7 @@ struct FigureExportRenderer {
                 }
                 try outputData.write(to: fileURL, options: .atomic)
                 generated.append(outputURL.appendingPathComponent(filename))
-                entries.append(FigureManifestPage(
-                    ordinal: page.outputOrdinal,
-                    unitID: page.unitID,
-                    originalUnitIndex: page.originalUnitIndex,
-                    pageIndex: page.pageIndex,
-                    pageName: page.pageName,
-                    filename: filename,
-                    byteCount: outputData.count,
-                    sha256: sha256Hex(outputData),
-                    plots: page.plots.map(\.kind.rawValue),
-                    placeholders: page.plots.compactMap(\.placeholder),
-                    annotations: manifestAnnotations(for: page)
-                ))
+                entries.append(manifestPage(for: page, filename: filename, outputData: outputData))
                 progress?(FigureExportProgress(
                     completedPages: pageOffset + 1,
                     totalPages: pages.count
@@ -1057,7 +1044,7 @@ struct FigureExportRenderer {
     }
 
     private func manifestPage(
-        for page: FigurePageRenderDescriptor
+        for page: FigurePageRenderDescriptor, filename: String? = nil, outputData: Data? = nil
     ) -> FigureManifestPage {
         FigureManifestPage(
             ordinal: page.outputOrdinal,
@@ -1065,10 +1052,11 @@ struct FigureExportRenderer {
             originalUnitIndex: page.originalUnitIndex,
             pageIndex: page.pageIndex,
             pageName: page.pageName,
-            filename: nil,
-            byteCount: nil,
-            sha256: nil,
+            filename: filename,
+            byteCount: outputData?.count,
+            sha256: outputData.map(sha256Hex),
             plots: page.plots.map(\.kind.rawValue),
+            rfScale: page.plots.compactMap(\.rfValueRange).first,
             placeholders: page.plots.compactMap(\.placeholder),
             annotations: manifestAnnotations(for: page)
         )
@@ -1122,7 +1110,7 @@ struct FigureExportRenderer {
                 )
             }
         }
-        let sharedRFRange = pages.flatMap(\.plots).compactMap(\.rfValueRange).first
+        let sharedRFRange = configuration.normalizePerUnit ? nil : pages.lazy.flatMap(\.plots).compactMap(\.rfValueRange).first
         let qualityFilter = resolvedUnitQualityFilter(
             configuration: configuration,
             data: data
@@ -1188,7 +1176,7 @@ struct FigureExportRenderer {
                 yBins: snapshot.yBins,
                 smoothRadius: snapshot.smoothRadius,
                 flipY: snapshot.flipY,
-                palette: snapshot.palette.rawValue,
+                palette: snapshot.rfMapPalette.name,
                 polarRadiusMode: snapshot.polarRadiusMode.rawValue,
                 spatialPlotFormat: snapshot.spatialPlotFormat.rawValue,
                 delayRGBMode: snapshot.delayRGBMode.rawValue,
@@ -2128,6 +2116,7 @@ private struct FigureManifestPage: Codable {
     let byteCount: Int?
     let sha256: String?
     let plots: [String]
+    let rfScale: FigureScalarRange?
     let placeholders: [String]
     let annotations: [String]?
 }

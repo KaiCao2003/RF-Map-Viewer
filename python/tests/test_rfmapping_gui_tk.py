@@ -18,6 +18,7 @@ from rfmapping_viewer.tuning_canvas import draw_tuning_line, draw_tuning_polar
 import rfmapping_gui as gui
 import rfmapping_viewer.companions as companions_module
 import rfmapping_viewer.constants as constants_module
+from rfmapping_viewer.display import palette_color
 import rfmapping_viewer.export_inputs as export_inputs_module
 import rfmapping_viewer.figure_composer as figure_composer_module
 from addon_test_support import install_output_workspace
@@ -735,19 +736,35 @@ class TkViewerTests(unittest.TestCase):
         self.assertIn(event.keysym, {"minus", "-"})
         self.assertFalse(self.app.rf_subtract_var.get())
 
-    def test_rf_subtraction_plot_csv_snapshot_and_nan_color_agree(self) -> None:
+    def test_rf_subtraction_plot_csv_snapshot_and_cell_readouts_agree(self) -> None:
+        payload = current_rf_payload({
+            "unitsSpikeCounts": [[[[1, 4], [2, 4], [0, 0]], [[3, 0], [2, 3], [2, 2]]]],
+            "unitsSpikeCountsSize": [1, 2, 3, 2],
+            "unitPool": [7], "xPositions": [-1, 0, 1], "yPositions": [-1, 1],
+            "timeBinEdges": [0, 0.001, 0.003],
+        }, [[1, 1, 0], [1, 1, 1]], [[10, 10, 0], [10, 10, 20]])
+        path = self.app.data.path.with_name("unequal-windows.json")
+        path.write_text(json.dumps(payload))
+        self.app._load_json_path(path)
         self.app.settings = replace(self.app.settings, rf_filter_units_with_zero_bins=False)
         self.app._select_tab(0)
+        self.app.palette_var.set("Inferno")
         self.app._toggle_rf_subtraction()
         self.app.range_start_ms_var.set("0")
         self.app.range_end_ms_var.set("1")
         self.app.subtract_start_ms_var.set("1")
-        self.app.subtract_end_ms_var.set("2")
+        self.app.subtract_end_ms_var.set("3")
         self.app._on_range_changed()
-        expected = [[None, None, None], [None, None, 300.0]]
+        expected = [[-100.0, 0.0, None], [300.0, 50.0, 50.0]]
         self.assertEqual(self.app._current_matrix(), expected)
         self.assertEqual(self.app._prepare_rf_plot_matrix()[0], expected)
-        self.assertIn("NaN", self.app._cell_tooltip_text((0, 0, 0, 0)))
+        self.assertIn("-100 Hz", self.app._cell_tooltip_text((0, 0, 0, 0)))
+        self.assertIn("-100 Hz", self.app._cell_inspector_texts(0, 0, 0, 0)[1])
+        self.assertIn("n/a Hz", self.app._cell_tooltip_text((0, 0, 2, 2)))
+        palette = constants_module.RF_DIFFERENCE_PALETTE
+        self.assertEqual(self.app.palette_combo.get(), palette)
+        self.app._cycle_palette()
+        self.assertEqual(self.app.palette_var.get(), "Inferno")
         snapshot = figure_composer_module.FigureViewerSnapshot.capture(self.app)
         self.assertEqual(snapshot.rf_subtract_source_range, (1, 1))
         self.assertEqual(figure_composer_module.GUIFigureDataProvider(self.app.data, snapshot)._rf_matrix(0, polar=False), expected)
@@ -755,20 +772,29 @@ class TkViewerTests(unittest.TestCase):
             self.app.polar_layout_var.set(polar)
             self.app._draw_rf()
             canvas = self.app.canvases["rf"]
-            for item in canvas.find_all():
-                if canvas.type(item) == "line":
-                    self.assertNotEqual(canvas.itemcget(item, "fill"), "#a9abb1")
-                elif canvas.type(item) == "polygon":
-                    self.assertNotEqual(canvas.itemcget(item, "stipple"), "gray25")
-            self.assertIn("NaN", [canvas.itemcget(item, "text") for item in canvas.find_all() if canvas.type(item) == "text"])
+            items = canvas.find_all()
+            cell_type = "polygon" if polar else "rectangle"
+            cells = [item for item in items if canvas.type(item) == cell_type][:6]
+            self.assertCountEqual(
+                [canvas.itemcget(item, "fill") for item in cells],
+                [palette_color(v, -300, 300, palette) for row in expected for v in row],
+            )
+            labels = {canvas.itemcget(i, "text") for i in items if canvas.type(i) == "text"}
+            self.assertTrue({"-300", "0", "300", "Δ Hz", "No data"} <= labels)
         destination = Path(self.directory.name) / "difference.csv"
         with mock.patch.object(tk_support_module.filedialog, "asksaveasfilename", return_value=str(destination)), mock.patch.object(tk_support_module.messagebox, "showinfo"):
             self.app._export_current_matrix()
         with destination.open(newline="") as handle:
             rows = list(csv.DictReader(handle))
-        self.assertEqual([row["value"] for row in rows], ["", "", "", "", "", "300.0"])
+        self.assertEqual([row["value"] for row in rows], ["-100.0", "0.0", "", "300.0", "50.0", "50.0"])
         self.assertTrue(all(row["rf_window_operation"] == "A - B" for row in rows))
-        self.assertEqual((rows[0]["rf_subtract_start_ms"], rows[0]["rf_subtract_end_ms"]), ("1.0", "2.0"))
+        self.assertTrue(all(row["palette"] == palette for row in rows))
+        self.assertEqual((rows[0]["rf_subtract_start_ms"], rows[0]["rf_subtract_end_ms"]), ("1.0", "3.0"))
+        self.app.value_mode_var.set(constants_module.VALUE_MODE_COUNT)
+        self.assertEqual(self.app._prepare_rf_plot_matrix()[0], [[-3.0, -2.0, None], [3.0, -1.0, 0.0]])
+        self.assertIn("-3 spikes", self.app._cell_tooltip_text((0, 0, 0, 0)))
+        self.app._toggle_rf_subtraction()
+        self.assertEqual(self.app.palette_combo.get(), "Inferno")
 
     def test_rf_subtraction_normalizes_both_ranges_and_fits_minimum_window(self) -> None:
         self.app._select_tab(0)

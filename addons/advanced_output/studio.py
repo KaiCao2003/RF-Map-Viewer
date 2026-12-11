@@ -879,7 +879,11 @@ class FigureExportWindow(tk.Toplevel):
                 "perUnit": normalize_per_unit,
                 "scope": "each unit" if normalize_per_unit else "selected units",
                 "values": "original physical units; color limits only",
-                "rf": "palette range up to maximum response",
+                "rf": (
+                    "symmetric about zero at the maximum absolute difference"
+                    if metadata["snapshot"].get("rfNegativeDifference") == "preserved"
+                    else "palette range up to maximum response"
+                ),
                 "waveform": "symmetric amplitude limits",
             }
             if normalize_per_unit:
@@ -892,7 +896,7 @@ class FigureExportWindow(tk.Toplevel):
                         unit_idx = self.data.rf_map_by_unit_id(unit_id).unit_index
                         low, high = palette_response_range(
                             self._base_data_provider._rf_matrix(unit_idx, polar=False),
-                            self.snapshot.palette,
+                            metadata["snapshot"].get("rfPalette", self.snapshot.palette),
                         )
                         scales["rf"] = {
                             "vmin": low,

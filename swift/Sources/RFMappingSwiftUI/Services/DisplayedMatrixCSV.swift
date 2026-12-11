@@ -22,7 +22,7 @@ struct DisplayedMatrixCSV {
             "export_space", "time_resolution_ms", "rf_range_start_group_0based",
             "rf_range_end_group_0based", "rf_range_start_ms", "rf_range_end_ms",
             "display_x_bins", "display_y_bins", "smooth_radius", "flip_y", "palette", "source_json",
-            "rf_subtract_enabled", "rf_subtract_start_ms", "rf_subtract_end_ms"
+            "rf_subtract_enabled", "rf_subtract_start_ms", "rf_subtract_end_ms", "rf_window_operation"
         ]
         var rows = [csvRow(header)]
         for (displayY, yGroup) in plot.yGroups.enumerated() {
@@ -61,8 +61,9 @@ struct DisplayedMatrixCSV {
                     "displayed", formatMS(timeResolutionMS),
                     String(displayRange.start), String(displayRange.end),
                     String(timeBounds.0), String(timeBounds.1), String(display.xBins), String(display.yBins),
-                    String(display.smoothRadius), display.flipY ? "True" : "False", display.palette.rawValue, data.url.path,
-                    display.rfSubtractEnabled ? "True" : "False", String(display.subtractRangeStartMS), String(display.subtractRangeEndMS)
+                    String(display.smoothRadius), display.flipY ? "True" : "False", display.rfMapPalette.name, data.url.path,
+                    display.rfSubtractEnabled ? "True" : "False", String(display.subtractRangeStartMS), String(display.subtractRangeEndMS),
+                    display.rfSubtractEnabled ? "A - B" : "sum"
                 ]
                 rows.append(csvRow(fields))
             }

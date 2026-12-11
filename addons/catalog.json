@@ -1,5 +1,5 @@
 {
-  "advanced_output": {"name":"Advanced Output","description":"Arrange frozen RF, waveform and head-direction figures in Figure Studio and export publication pages.","version":"1.0.0","symbol":"rectangle.3.group","tint":"blue","api_version":6,"contributes":["output_workspace"]},
+  "advanced_output": {"name":"Advanced Output","description":"Arrange frozen RF, waveform and head-direction figures in Figure Studio and export publication pages.","version":"1.0.1","symbol":"rectangle.3.group","tint":"blue","api_version":6,"contributes":["output_workspace"]},
   "detect_rf": {"name":"Detect RF","description":"Detect receptive fields, overlay their boundaries, and save the results.","version":"1.0.1","symbol":"scope","tint":"teal","api_version":5,"contributes":["command","workspace"]},
   "acg": {"name":"Autocorrelogram (ACG)","description":"View a unit’s autocorrelogram from an Open Ephys session and its Kilosort output.","version":"1.0.3","symbol":"chart.bar.fill","tint":"teal","api_version":4,"contributes":["command","workspace"]},
   "ccg": {"name":"Cross-correlogram","description":"Compare spike timing for two or three sorted units.","version":"1.0.2","symbol":"chart.bar.fill","tint":"blue","api_version":1,"contributes":["command"],"legacy_compatible":true},

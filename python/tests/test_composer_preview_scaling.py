@@ -1,18 +1,25 @@
 from __future__ import annotations
 
+import json
 import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
 import rfmapping_viewer.figure_composer as composer_module
 from addons.advanced_output.studio import FigureExportWindow
+from rfmapping_viewer.constants import RF_DIFFERENCE_PALETTE, VALUE_MODE_RATE
 from rfmapping_viewer.figure_composer import GUIFigureDataProvider
-from rfmapping_viewer.figure_export import ExportPage, PlotKind, PlotSpec, render_live_preview
+from rfmapping_viewer.figure_export import (
+    ExportPage, ExportPlan, FigureFormat, PillowFigureRenderer, PlotKind, PlotSpec,
+    export_figures, render_live_preview,
+)
 from rfmapping_viewer.rf_model import RFMappingData
 from test_gui_figure_export import _snapshot, _write_fixture, _write_waveform_fixture
+from test_rf_dataset import _write_dataset
 
 
 def _composer(data: RFMappingData) -> SimpleNamespace:
@@ -62,6 +69,14 @@ def test_normalized_waveform_uses_local_amplitude(tmp_path: Path) -> None:
     assert provider(17, shared).options["vmax"] == 100.0
 
 
+def test_sum_retains_explicit_rf_template_style_and_scale(tmp_path: Path) -> None:
+    provider = GUIFigureDataProvider(RFMappingData(_write_fixture(tmp_path)), _snapshot(), shared_rf_scale=(0, 7))
+    options = {"palette": "Inferno", "value_unit": "spikes/bin", "vmin": 1, "vmax": 10}
+    for kind in (PlotKind.RF_CARTESIAN, PlotKind.RF_POLAR):
+        actual = provider(17, PlotSpec(kind, options=options)).options
+        assert {key: actual[key] for key in options} == options
+
+
 def test_export_normalization_records_actual_limits_and_keeps_source_verification(tmp_path: Path) -> None:
     composer = _composer(RFMappingData(_write_fixture(tmp_path)))
     normalized = (ExportPage("RF", (PlotSpec(PlotKind.RF_CARTESIAN, options={"normalize_per_unit": True}),)),)
@@ -80,6 +95,55 @@ def test_export_normalization_records_actual_limits_and_keeps_source_verificatio
     composer.data.path.write_text(composer.data.path.read_text() + " ")
     with pytest.raises(RuntimeError, match="changed after it was loaded"):
         FigureExportWindow._freeze_context(composer, (17, 42), normalized)
+
+
+@pytest.mark.parametrize("per_unit", [False, True])
+def test_signed_rf_export_limits_colors_and_provenance(tmp_path: Path, per_unit: bool) -> None:
+    data = RFMappingData(_write_dataset(
+        tmp_path, unitsSpikeCounts=[[[[4, 1], [2, 2], [2, 1], [0, 0]]],
+                                    [[[0, 3], [0, 0], [0, 0], [0, 0]]]],
+        unitsSpikeCountsSize=[2, 1, 4, 2], xPositions=[-135, -45, 45, 135], xUnits="deg",
+        occupancyTimeSec=[[0.4, 0.4, 0.4, 0]], stimulusPresentationCounts=[[5, 5, 5, 0]],
+        timeBinEdges=[-0.2, 0, 0.1],
+    ))
+    composer = _composer(data)
+    composer.snapshot = replace(
+        composer.snapshot, value_mode=VALUE_MODE_RATE, rf_source_start=0, rf_source_end=0,
+        rf_subtract_source_range=(1, 1), palette="Gray", time_groups=((0, 0), (1, 1)),
+        x_groups=tuple((i, i) for i in range(4)), y_groups=((0, 0),), total_degrees=360.0,
+    )
+    pages = tuple(
+        ExportPage(f"{kind.value} {style}", (PlotSpec(kind, options={"normalize_per_unit": per_unit}),),
+                   include_details=details)
+        for kind in (PlotKind.RF_CARTESIAN, PlotKind.RF_POLAR)
+        for style, details in (("Detailed", True), ("Slides", False))
+    )
+    frozen, metadata, provider = FigureExportWindow._freeze_context(composer, (41, 7), pages)
+    if per_unit:
+        assert [row["rf"] for row in metadata["perUnitScales"]] == [
+            {"vmin": -2, "vmax": 2, "unit": "Hz"}, {"vmin": -6, "vmax": 6, "unit": "Hz"},
+        ]
+    else:
+        assert metadata["sharedRFScale"] == {"vmin": -6, "vmax": 6, "unit": "Hz", "unitIds": [41, 7]}
+    destination = tmp_path / "figures"
+    plan = ExportPlan(FigureFormat.PNG, (41, 7), frozen, destination, metadata=metadata)
+    exported = export_figures(plan, data_provider=provider, renderer=PillowFigureRenderer((640, 480)))
+    manifest = json.loads((destination / "manifest.json").read_text())["spec"]
+    assert manifest["metadata"] == metadata
+    for page_index, page in enumerate(frozen):
+        template = page.plots[0]
+        assert template.options["palette"] == RF_DIFFERENCE_PALETTE
+        assert template.options["value_unit"] == "Δ Hz"
+        assert manifest["pages"][page_index]["plots"][0]["options"]["palette"] == RF_DIFFERENCE_PALETTE
+        plot = provider(41, template)
+        assert plot.data == [[2.0, -2.0, 0.0, None]]
+        limit = 2.0 if per_unit else 6.0
+        assert (plot.options["vmin"], plot.options["vmax"]) == (-limit, limit)
+        if per_unit:
+            with Image.open(exported.files[page_index]) as image:
+                pixels = {color: count for count, color in image.getcolors(image.width * image.height)}
+            for color in [(33, 102, 172), (178, 24, 43), (230, 232, 235), (184, 187, 192)]:
+                assert pixels.get(color, 0) > 30
 
 
 def test_preview_request_uses_current_unit_and_only_current_page() -> None:

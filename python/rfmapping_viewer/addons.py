@@ -112,19 +112,19 @@ class Addon:
         return item
 
     @property
-    def _uses_legacy_groups(self):
-        # Window Sync 1.0.0 maintains a separate roster predating shared document groups.
-        return self.id == "window_sync" and self.version == "1.0.0"
+    def _requires_package_update(self) -> bool:
+        # These releases own an obsolete window roster or write unsigned RF scale metadata.
+        return self.version == "1.0.0" and self.id in {"window_sync", "advanced_output"}
 
     @property
     def compatibility_message(self) -> str:
-        if self._uses_legacy_groups:
-            return "Update Window Sync in Add-ons for this viewer."
+        if self._requires_package_update:
+            return f"Update {self.name} in Add-ons for this viewer."
         return f"{self.name} requires a newer viewer."
 
     @property
     def compatible(self) -> bool:
-        if self._uses_legacy_groups:
+        if self._requires_package_update:
             return False
         if self.api_version == 0:
             return self.contributes == ("command",)
@@ -155,7 +155,7 @@ class Addon:
             return f"Installed {installed.version} from {installed.source_url or 'the official catalog'}"
         if not self.compatible:
             prefix = f"Installed {installed.version}  ·  " if installed else ""
-            if self._uses_legacy_groups:
+            if self._requires_package_update:
                 return prefix + self.compatibility_message
             return prefix + f"{self.version} requires a newer viewer"
         label = f"Installed {installed.version}" if installed else f"Available {self.version}"

@@ -1,12 +1,14 @@
 import hashlib
 import io
 import json
+from dataclasses import asdict
 from types import SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
 
 import rfmapping_gui as gui
+from addon_test_support import release_package
 from rfmapping_viewer.addon_api import AddonRuntime
 from rfmapping_viewer.addons import AddonStore
 
@@ -65,3 +67,28 @@ def test_local_provider_requires_current_api_and_canonical_archive(tmp_path):
     with pytest.raises(ValueError, match="metadata"):
         store.install_local(catalog, "custom_output")
     assert not store.installed()
+
+
+def test_advanced_output_upgrades_local_installation_before_signed_exports(tmp_path):
+    key = "advanced_output"
+    store = AddonStore(tmp_path / "profile")
+    runtime = AddonRuntime(SimpleNamespace(addons=store, workspace_documents=tuple), lambda: None, lambda: None)
+    catalog, previous = write_catalog(tmp_path, key)
+    # Simulate the receipt and ZIP left by a previous viewer in the shared profile.
+    folder = store.root / key
+    folder.mkdir(parents=True)
+    previous.replace(folder / previous.name)
+    receipt, = json.loads(catalog.read_text())["addons"]
+    receipt.update(name="Advanced Output", source_url=catalog.as_uri())
+    (folder / "installed.json").write_text(json.dumps(receipt))
+    old = store.installed()[key]
+    assert "Update Advanced Output" in old.version_label(old)
+    assert runtime.output_providers() == ()
+
+    current, archive = release_package(key)
+    catalog.write_text(json.dumps({"schema": 3, "addons": [asdict(current)]}))
+    (tmp_path / current.asset).write_bytes(archive)
+    updated = store.install_local(catalog, key)
+    assert updated.update_available(old)
+    assert runtime.output_providers() == (updated,)
+    assert callable(store.module(key).open_output)
