@@ -3,11 +3,11 @@
 #define MyAppExecutable "RF Map Viewer.exe"
 
 #ifndef MyAppVersion
-  #define MyAppVersion "1.12.8"
+  #define MyAppVersion "1.12.9"
 #endif
 
 #ifndef MyAppBuild
-  #define MyAppBuild "11208"
+  #define MyAppBuild "11209"
 #endif
 
 #ifndef SourceRoot

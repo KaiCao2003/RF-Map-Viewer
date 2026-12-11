@@ -2,7 +2,7 @@
   "schema_version": 1,
   "reference": {
     "component": "python_stable",
-    "version": "1.12.8",
+    "version": "1.12.9",
     "stable_series": "1.12"
   },
   "policy": {
@@ -11,20 +11,20 @@
   },
   "components": {
     "python_stable": {
-      "release_version": "1.12.8",
-      "marketing_version": "1.12.8",
-      "package_version": "1.12.8",
-      "build": "112008",
+      "release_version": "1.12.9",
+      "marketing_version": "1.12.9",
+      "package_version": "1.12.9",
+      "build": "112009",
       "channel": "stable",
       "feature_generation_offset": 0,
       "edition": "Full",
       "artifact_flavor": "full",
-      "artifact": "RF_Map_Viewer-python-1.12.8-full-macos-arm64.zip",
-      "checksum": "SHA256SUMS-python-1.12.8-full.txt",
-      "windows_installer_artifact": "RF_Map_Viewer-python-1.12.8-full-windows-x64-build11208-setup.exe",
-      "tag": "python-v1.12.8",
-      "windows_release_version": "1.12.8",
-      "windows_build": "11208"
+      "artifact": "RF_Map_Viewer-python-1.12.9-full-macos-arm64.zip",
+      "checksum": "SHA256SUMS-python-1.12.9-full.txt",
+      "windows_installer_artifact": "RF_Map_Viewer-python-1.12.9-full-windows-x64-build11209-setup.exe",
+      "tag": "python-v1.12.9",
+      "windows_release_version": "1.12.9",
+      "windows_build": "11209"
     },
     "swift": {
       "release_version": "1.11.2",

@@ -1,3 +1,10 @@
+## Python 1.12.9
+
+Full edition for macOS Apple Silicon (build **112009**) and Windows x64 (build **11209**).
+
+- Choose **Help → Support Documentation** in the Welcome window or a document to open the [online user guide](https://research.kaicao.me/rfmapping/help) in your browser.
+- The macOS release test now runs the viewer’s Tk event loop while checking **⌘R** after closing one document and opening another. It verifies that reloading keeps the selected unit and display settings.
+
 ## Python 1.12.8
 
 Full edition for macOS Apple Silicon (build **112008**) and Windows x64 (build **11208**).

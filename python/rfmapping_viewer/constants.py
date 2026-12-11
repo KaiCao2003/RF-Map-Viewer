@@ -36,7 +36,7 @@ PROBE_POSITION_FILETYPES = (
     ("CSV document", "*.csv"),
     ("All files", "*.*"),
 )
-APP_VERSION = "1.12.8"
+APP_VERSION = "1.12.9"
 APP_EDITION = "Full"
 APP_DISPLAY_VERSION = APP_VERSION
 SUPPORT_DOCUMENTATION_URL = "https://research.kaicao.me/rfmapping/help"
