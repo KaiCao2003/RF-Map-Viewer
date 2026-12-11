@@ -3,6 +3,7 @@
 import copy
 import json
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -66,6 +67,8 @@ def pages():
 
 def test_json_round_trip_preserves_windows_time_bins_and_layout(source, snapshot, pages):
     payload = make_figure_layout(source, snapshot, pages, False, "SVG")
+    shared = Path(__file__).resolve().parents[2] / "swift/Tests/RFMappingSwiftUITests/Fixtures/figure-layout-v1.rfmlayout"
+    assert payload == json.loads(shared.read_text())
     encoded = json.dumps(payload, allow_nan=False)
     current = replace(
         snapshot,

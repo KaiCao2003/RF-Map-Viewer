@@ -29,6 +29,17 @@ extension UTType {
 }
 
 enum RFMappingFileTypes {
+    enum CompanionKind { case tuning, probe }
+
+    // JSON stays an RF Finder association. The Attach dialogs also accept JSON/CSV aliases.
+    static func companionKind(_ url: URL) -> CompanionKind? {
+        switch url.pathExtension.lowercased() {
+        case "tc": .tuning
+        case "probe": .probe
+        default: nil
+        }
+    }
+
     static let rfMappingExtensions: Set<String> = ["rfmap", "json"]
     static let tuningCurveExtensions: Set<String> = ["tc", "json"]
     static let probeExtensions: Set<String> = ["probe", "csv"]

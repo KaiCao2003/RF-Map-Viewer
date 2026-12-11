@@ -32,10 +32,12 @@ from rfmapping_viewer.figure_export import (
 )
 from rfmapping_viewer.figure_composer import (
     GUIFigureDataProvider,
-    FigureExportWindow,
     FigureViewerSnapshot,
-    composer_unit_checkbox_hit,
-    composer_unit_selection_after_click,
+)
+from rfmapping_viewer.figure_output import FigureOutputSession
+from rfmapping_viewer.figure_plot_options import resolve_pages
+from addons.advanced_output.studio import (
+    FigureExportWindow, composer_unit_checkbox_hit, composer_unit_selection_after_click,
 )
 from rfmapping_viewer.constants import (
     POLAR_RADIUS_MODES,
@@ -217,13 +219,12 @@ def test_rf_figure_axes_follow_source_geometry(tmp_path, filename, metadata, exp
 def test_poster_cartesian_ticks_match_native_row_groups(tmp_path, groups, expected_y):
     data = RFMappingData(_write_fixture(tmp_path))
     snapshot = replace(_snapshot(), y_groups=groups, x_unit="°", y_unit="°", square_stimulus=True)
-    composer = SimpleNamespace(snapshot=snapshot, data=data)
     plots = tuple(PlotSpec(kind) for kind in (
         PlotKind.RF_CARTESIAN, PlotKind.DELAY_CARTESIAN, PlotKind.RGB_CARTESIAN,
         PlotKind.RF_POLAR, PlotKind.TIMELINE_CURRENT,
     ))
-    detailed, clean = FigureExportWindow._resolved_export_pages(
-        composer, (ExportPage("Detailed", plots), ExportPage("Poster", plots, include_details=False)), None,
+    detailed, clean = resolve_pages(
+        data, snapshot, (ExportPage("Detailed", plots), ExportPage("Poster", plots, include_details=False)), None,
     )
     for raw, poster in zip(detailed.plots[:3], clean.plots[:3]):
         assert "x_label" not in raw.options and "y_label" not in raw.options
@@ -494,7 +495,7 @@ def test_rgb_export_preserves_gui_zero_and_missing_cells(tmp_path: Path, kind: P
 
 
 @pytest.mark.parametrize("value_mode,positive", [(VALUE_MODE_COUNT, 4.0), (constants_module.VALUE_MODE_RATE, 5.0)])
-def test_rf_window_difference_masks_negatives_and_preserves_zero(
+def test_rf_window_difference_preserves_signed_values_and_zero(
     tmp_path: Path, value_mode: str, positive: float,
 ) -> None:
     data = RFMappingData(_write_fixture(tmp_path))
@@ -504,7 +505,7 @@ def test_rf_window_difference_masks_negatives_and_preserves_zero(
         rf_subtract_source_range=(0, 1),
     )
     provider = GUIFigureDataProvider(data, snapshot)
-    expected = [[positive, positive, 0.0], [None, 0.0, 0.0]]
+    expected = [[positive, positive, 0.0], [-positive, 0.0, 0.0]]
     for kind in (PlotKind.RF_CARTESIAN, PlotKind.RF_POLAR):
         spec = provider(17, PlotSpec(kind))
         np.testing.assert_allclose(
@@ -512,19 +513,24 @@ def test_rf_window_difference_masks_negatives_and_preserves_zero(
             equal_nan=True, atol=1e-12,
         )
         assert spec.options["subtitle"] == "(100–300 ms) − (-100–100 ms)"
+        assert spec.options["palette"] == constants_module.RF_DIFFERENCE_PALETTE
+        assert (spec.options["vmin"], spec.options["vmax"]) == pytest.approx((-positive, positive))
+        assert spec.options["value_unit"] == ("Δ spikes" if value_mode == VALUE_MODE_COUNT else "Δ Hz")
         assert spec.options["missing_color"] == "#e6e8eb"
     ordinary = GUIFigureDataProvider(data, replace(snapshot, rf_subtract_source_range=None))
     for kind in (PlotKind.TIMELINE_CURRENT, PlotKind.DELAY_CARTESIAN, PlotKind.RGB_CARTESIAN):
-        assert provider(17, PlotSpec(kind)).data == ordinary(17, PlotSpec(kind)).data
+        assert provider(17, PlotSpec(kind)) == ordinary(17, PlotSpec(kind))
     metadata = figure_composer_module._figure_snapshot_metadata(data, snapshot)
     assert metadata["rfWindowOperation"] == "A - B"
+    assert metadata["rfNegativeDifference"] == "preserved"
+    assert metadata["rfPalette"] == constants_module.RF_DIFFERENCE_PALETTE
     assert metadata["rfTimeRangeMs"] == [100.0, 300.0]
     assert metadata["rfSubtractTimeRangeMs"] == [-100.0, 100.0]
     np.testing.assert_array_equal(data.counts, original)
 
 
 @pytest.mark.parametrize("value_mode,expected", [(VALUE_MODE_COUNT, 4.0 / 6.0), (constants_module.VALUE_MODE_RATE, 4.0 / (24 * 0.2))])
-def test_rf_window_difference_pools_before_masking_negative_cells(
+def test_rf_window_difference_pools_both_windows_before_subtraction(
     tmp_path: Path, value_mode: str, expected: float,
 ) -> None:
     data = RFMappingData(_write_fixture(tmp_path))
@@ -548,9 +554,17 @@ def test_rf_window_difference_preserves_missing_occupancy(tmp_path: Path) -> Non
         _snapshot(), rf_source_start=2, rf_source_end=3,
         rf_subtract_source_range=(0, 1),
     )
-    assert GUIFigureDataProvider(data, snapshot)._rf_matrix(0, polar=False) == [
-        [None, 4.0, 0.0], [None, 0.0, 0.0],
-    ]
+    provider = GUIFigureDataProvider(data, replace(snapshot, selected_cell=(0, 0, 0, 0)))
+    projected = provider.rf_map(17)
+    assert projected.values == [[None, 4.0, 0.0], [-4.0, 0.0, 0.0]]
+    assert projected.window.bins == (2, 3) and projected.subtract_window.bins == (0, 1)
+    assert projected.bounds == (-4, 4) and projected.operation == "A - B"
+    assert provider.with_scales((-10, 10), None).rf_map(17) is projected
+    rows = projected.values
+    rows[0][1] = 99
+    assert provider(17, PlotSpec(PlotKind.RF_CARTESIAN)).data[0][1] == 4
+    timeline = provider(17, PlotSpec(PlotKind.TIMELINE_CURRENT))
+    assert timeline.data["selected"] == [None] * len(snapshot.time_groups)
 
 
 def test_gui_provider_prepares_every_registered_view_without_mutating_rf_data(
@@ -1238,7 +1252,7 @@ def test_gui_shared_rf_scale_is_selection_scoped_and_frozen_in_plot_options(
         data=data,
     )
     raw = FigureExportWindow._export_pages(composer)
-    resolved = FigureExportWindow._resolved_export_pages(composer, raw, scale_both)
+    resolved = resolve_pages(data, composer.snapshot, raw, scale_both)
     assert all(plot.options["vmin"] == 0.0 for plot in resolved[0].plots)
     assert all(plot.options["vmax"] == 7.0 for plot in resolved[0].plots)
     assert all(plot.options["value_unit"] == "spikes" for plot in resolved[0].plots)
@@ -1315,12 +1329,7 @@ def test_gui_shared_waveform_scale_is_selection_scoped_and_resolved_in_options(
         data=data,
     )
     raw = FigureExportWindow._export_pages(composer)
-    resolved = FigureExportWindow._resolved_export_pages(
-        composer,
-        raw,
-        None,
-        limit_both,
-    )
+    resolved = resolve_pages(data, snapshot, raw, shared_waveform_limit=limit_both)
     resolved_plot = resolved[0].plots[0]
 
     assert resolved_plot.title == "Local average waveform"
@@ -1362,8 +1371,7 @@ def test_polar_export_labels_follow_provider_rows_for_both_radius_modes_and_flip
                 y_groups=y_groups,
                 polar_radius=radius_mode,
             )
-            composer = SimpleNamespace(snapshot=snapshot, data=data)
-            resolved = FigureExportWindow._resolved_export_pages(composer, raw, None)
+            resolved = resolve_pages(data, snapshot, raw)
             resolved_plot = resolved[0].plots[0]
             provider = GUIFigureDataProvider(data, snapshot)
             cartesian = provider(17, PlotSpec(PlotKind.RF_CARTESIAN))
@@ -1389,25 +1397,16 @@ def test_polar_export_labels_follow_provider_rows_for_both_radius_modes_and_flip
 def test_freeze_context_revalidates_cached_source(tmp_path: Path) -> None:
     data = RFMappingData(_write_fixture(tmp_path))
     snapshot = _snapshot()
-    composer = SimpleNamespace(
-        data=data,
-        snapshot=snapshot,
-        _provider_lock=threading.Lock(),
-        _base_data_provider=None,
-        _provenance_metadata=None,
-        _context_cache={},
-        pages=[{"name": "RF", "plots": [PlotKind.RF_CARTESIAN]}],
-        _recipe_key=lambda unit_ids, pages: (unit_ids, tuple(p.name for p in pages)),
-    )
-    composer._verify_export_inputs = lambda: FigureExportWindow._verify_export_inputs(composer)
-    composer._export_pages = lambda: FigureExportWindow._export_pages(composer)
-    composer._resolved_export_pages = lambda pages, scale: FigureExportWindow._resolved_export_pages(composer, pages, scale)
-    raw = composer._export_pages()
-    FigureExportWindow._freeze_context(composer, (17,), raw)
+    output = FigureOutputSession(data, snapshot)
+    raw = (ExportPage("RF", (PlotSpec(PlotKind.RF_CARTESIAN),)),)
+    batch = output.prepare_export((17,), raw)
 
     data.path.write_text(data.path.read_text() + " ", encoding="utf-8")
     with np.testing.assert_raises_regex(RuntimeError, "changed after it was loaded"):
-        FigureExportWindow._freeze_context(composer, (17,), raw)
+        output.prepare_export((17,), raw)
+    with pytest.raises(RuntimeError, match="changed after it was loaded"):
+        batch.write(FigureFormat.PDF, tmp_path / "changed.pdf")
+    assert not (tmp_path / "changed.pdf").exists()
 
 
 def test_freeze_context_captures_waveform_provenance_identities(
@@ -1416,42 +1415,10 @@ def test_freeze_context_captures_waveform_provenance_identities(
     rf_path, artifact = _write_waveform_fixture(tmp_path)
     data = RFMappingData(rf_path)
     snapshot = _snapshot(waveform_channel_mode="same_shank")
-    composer = SimpleNamespace(
-        data=data,
-        snapshot=snapshot,
-        _provider_lock=threading.Lock(),
-        _base_data_provider=None,
-        _provenance_metadata=None,
-        _context_cache={},
-        pages=[
-            {
-                "name": "Waveform",
-                "plots": [PlotKind.WAVEFORM_LOCAL_AVERAGE],
-            }
-        ],
-    )
-    composer._recipe_key = lambda unit_ids, pages: FigureExportWindow._recipe_key(
-        composer, unit_ids, pages
-    )
-    composer._verify_export_inputs = lambda: FigureExportWindow._verify_export_inputs(
-        composer
-    )
-    composer._export_pages = lambda: FigureExportWindow._export_pages(composer)
-    composer._resolved_export_pages = (
-        lambda pages, scale, waveform_limit=None: FigureExportWindow._resolved_export_pages(
-            composer,
-            pages,
-            scale,
-            waveform_limit,
-        )
-    )
-    raw = composer._export_pages()
-
-    pages, metadata, frozen_provider = FigureExportWindow._freeze_context(
-        composer,
-        (17, 42),
-        raw,
-    )
+    output = FigureOutputSession(data, snapshot)
+    raw = (ExportPage("Waveform", (PlotSpec(PlotKind.WAVEFORM_LOCAL_AVERAGE),)),)
+    batch = output.prepare_export((17, 42), raw)
+    pages, metadata, frozen_provider = batch.pages, batch.metadata, batch.provider
 
     expected_paths = {
         artifact / "manifest.json",
@@ -1461,7 +1428,7 @@ def test_freeze_context_captures_waveform_provenance_identities(
         artifact / "Unit17" / "template_uv.csv.gz",
         artifact / "Unit42" / "template_uv.csv.gz",
     }
-    assert {identity.path for identity in data._waveform_file_identities} == {
+    assert {identity.path for identity in output.data._waveform_file_identities} == {
         path.resolve() for path in expected_paths
     }
     waveform_companions = [
@@ -1491,7 +1458,7 @@ def test_freeze_context_captures_waveform_provenance_identities(
     changed_template = artifact / "Unit17" / "template_uv.csv.gz"
     changed_template.write_bytes(changed_template.read_bytes() + b"changed")
     with pytest.raises(RuntimeError, match="changed after it was loaded"):
-        FigureExportWindow._freeze_context(composer, (17, 42), raw)
+        output.prepare_export((17, 42), raw)
 
 
 def test_active_export_registry_tracks_non_daemon_future_until_completion() -> None:

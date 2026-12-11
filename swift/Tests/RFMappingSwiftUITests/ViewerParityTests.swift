@@ -122,13 +122,13 @@ final class ViewerParityTests: XCTestCase {
                                   gridWidth: 80, gridHeight: 60, xGroups: [group], yGroups: [group])
         let first = RFOverlayCell(polarity: .excitatory, y: 0, x: 0, membership: 1, center2D: false, center1D: false, oneDAxis: nil)
         let second = RFOverlayCell(polarity: .excitatory, y: 1, x: 1, membership: 2, center2D: false, center1D: false, oneDAxis: "x")
-        let a = try XCTUnwrap(savedRFRect(first, layout: layout, flipY: false))
-        let b = try XCTUnwrap(savedRFRect(second, layout: layout, flipY: false))
+        let a = NativeOverlayGrid(layout: layout, flipY: false).path(x: first.x, y: first.y).boundingRect
+        let b = NativeOverlayGrid(layout: layout, flipY: false).path(x: second.x, y: second.y).boundingRect
         XCTAssertEqual(a, CGRect(x: 10, y: 20, width: 40, height: 30))
         XCTAssertEqual(b, CGRect(x: 50, y: 50, width: 40, height: 30))
         XCTAssertLessThanOrEqual(a.maxX, b.minX)
         XCTAssertLessThanOrEqual(a.maxY, b.minY)
-        XCTAssertEqual(savedRFRect(first, layout: layout, flipY: true)?.minY, 50)
+        XCTAssertEqual(NativeOverlayGrid(layout: layout, flipY: true).path(x: first.x, y: first.y).boundingRect.minY, 50)
     }
 
     func testRFResultsShareRFGeometryAndPairedDisplayState() throws {
@@ -138,8 +138,9 @@ final class ViewerParityTests: XCTestCase {
         first.displayDefaults.tuningBins = 30
         first.overlayLayers = [.excitatory1D, .inhibitory2D]
         let flags = first.viewerSyncState.changedFields(comparedTo: second.viewerSyncState)
-        XCTAssertTrue(flags.contains(.companionDisplay))
-        XCTAssertTrue(flags.contains(.overlay))
+        XCTAssertTrue(flags.contains(.tuningDisplay))
+        XCTAssertFalse(flags.contains(.panelOptions))
+        XCTAssertTrue(flags.contains(.overlayLayers))
         second.applyViewerSyncState(first.viewerSyncState, fields: flags)
         XCTAssertEqual(second.overlayLayers, [.excitatory1D, .inhibitory2D])
         XCTAssertEqual(second.displayDefaults.tuningBins, 30)

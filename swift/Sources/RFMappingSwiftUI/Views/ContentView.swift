@@ -4,11 +4,12 @@ import UniformTypeIdentifiers
 
 struct ContentView: View {
     @Bindable var store: RFMappingStore
-    @Bindable var pairingCoordinator: WindowPairingCoordinator
+    @Bindable var pairingCoordinator: DocumentSyncRegistry
     let pairingWindowID: UUID
     let openFigureExporter: () -> Void
-    let openRFMapInNewWindow: (URL) -> Void
+    let openRFMaps: ([URL]) -> Void
     @State private var inspectorWindow: NSWindow?
+    @State private var showCompactSidebar = false
 
     var body: some View {
         viewerContent
@@ -36,7 +37,7 @@ struct ContentView: View {
         ) { result in
             switch result {
             case .success(let urls):
-                urls.forEach(openRFMapInNewWindow)
+                openRFMaps(urls)
             case .failure(let error):
                 if (error as? CocoaError)?.code != .userCancelled {
                     store.errorMessage = error.localizedDescription
@@ -71,6 +72,7 @@ struct ContentView: View {
 
     private func showInspector() {
         if let inspectorWindow {
+            NativeDocumentWindows.shared.attachInspector(inspectorWindow, to: pairingWindowID)
             inspectorWindow.makeKeyAndOrderFront(nil)
             return
         }
@@ -80,22 +82,38 @@ struct ContentView: View {
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(rootView: RFInspectorView(store: store))
         window.center()
+        NativeDocumentWindows.shared.attachInspector(window, to: pairingWindowID)
         window.makeKeyAndOrderFront(nil)
         inspectorWindow = window
     }
 
     private var viewerContent: some View {
-        HStack(spacing: 0) {
-            SidebarView(
-                store: store,
-                pairingCoordinator: pairingCoordinator,
-                pairingWindowID: pairingWindowID,
-                openFigureExporter: openFigureExporter
-            )
-            .frame(width: 318)
-            Divider()
-            mainContent
+        GeometryReader { geometry in
+            if geometry.size.width >= 1060 {
+                HStack(spacing: 0) {
+                    sidebar
+                    Divider()
+                    mainContent
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    Button { showCompactSidebar.toggle() } label: {
+                        Label("Sidebar", systemImage: "sidebar.left")
+                    }
+                    .padding(6)
+                    .popover(isPresented: $showCompactSidebar) {
+                        sidebar.frame(height: min(660, geometry.size.height - 30))
+                    }
+                    mainContent
+                }
+            }
         }
+    }
+
+    private var sidebar: some View {
+        SidebarView(store: store, pairingCoordinator: pairingCoordinator,
+                    pairingWindowID: pairingWindowID, openFigureExporter: openFigureExporter)
+            .frame(width: 318)
     }
 
     private var hoverContext: HoverContext {
@@ -130,7 +148,11 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 HeaderView(store: store)
                 Divider()
-                PlotControlBar(store: store)
+                ViewThatFits(in: .horizontal) {
+                    PlotControlBar(store: store)
+                    ScrollView(.horizontal) { PlotControlBar(store: store).fixedSize(horizontal: true, vertical: false) }
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Divider()
                 if store.hasSelectedUnit {
                     PlotTabsView(store: store)
@@ -309,7 +331,7 @@ private struct PlotControlBar: View {
                     title: "Time resolution",
                     normalizedValue: Binding(
                         get: { store.timeResolutionMS },
-                        set: { store.timeResolutionMS = $0; store.timelineRangeAnchor = nil; store.normalizeControls() }
+                        set: store.setTimeResolution
                     ),
                     range: store.baseBinMS()...store.totalTimeMS(),
                     step: store.baseBinMS()
@@ -444,14 +466,6 @@ private struct PlotControlBar: View {
             TextField(title, value: normalizedValue, format: .number.precision(.fractionLength(0...3)))
                 .multilineTextAlignment(.trailing)
                 .frame(width: 58)
-                .onSubmit {
-                    if title == "Start" || title == "End" {
-                        store.normalizePlotTimeRange()
-                    } else {
-                        store.timelineRangeAnchor = nil
-                        store.normalizeControls()
-                    }
-                }
             if showUnit {
                 Text("ms").foregroundStyle(.secondary)
             }
@@ -479,7 +493,8 @@ private struct PlotTabsView: View {
             Group {
                 switch store.selectedTab {
                 case .rf, .results:
-                    let stacked = store.displayDefaults.tuningLayout == .stacked && store.isTuningExpanded
+                    GeometryReader { geometry in
+                    let stacked = store.isTuningExpanded && (store.displayDefaults.tuningLayout == .stacked || geometry.size.width < 780)
                     let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
                     layout {
                         Group {
@@ -504,6 +519,7 @@ private struct PlotTabsView: View {
                                 .padding(8)
                             }
                         }
+                    }
                     }
                 case .delayRGB:
                     if store.delayRGBMode == .rgb {

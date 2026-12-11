@@ -22,6 +22,7 @@ struct SavedRFResult: Sendable {
     let cacheKey: String
     let summaryWarning: String?
     let unitIDs: [Int]
+    let untestableGreyUnits: Set<Int>
     let mask: [[[Bool]]]
     let center: [[[Bool]]]
     private let sourceShape: [Int]
@@ -187,6 +188,7 @@ struct SavedRFResult: Sendable {
                              yPositions: source.yPositions, dimension: dimension, polarity: polarity, axis: axis,
                              projectedFrom2D: projected, timeRangeSeconds: range, parameters: parameters,
                              manifest: manifest, cacheKey: cacheKey, summaryWarning: warning, unitIDs: ids,
+                             untestableGreyUnits: SavedRFResultStatistics.untestableGreyUnits(in: manifest),
                              mask: masks.values, center: centers.values, sourceShape: [source.nY, source.nX], summary: summary)
     }
 

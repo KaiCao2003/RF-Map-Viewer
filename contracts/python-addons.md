@@ -3,17 +3,20 @@
 An add-on declares its API version and contributions in its publisher's JSON catalog.
 API versions 1 and 2 support commands and file labels. API 3 also supports
 extensions that operate on open documents. API 4 adds shared tab groups,
-view activation and keyboard commands. API 5 adds native RF snapshots and overlays.
+view activation and keyboard commands. API 5 adds native RF snapshots and overlays. API 6 adds output workspaces that receive frozen figure inputs.
+API 7 adds per-document recording and display queries, typed workspace events,
+and host-managed figure preparation and export.
 
 | Contribution | Function in the package's `__init__.py` | When the host calls it |
 | --- | --- | --- |
 | `command` | `open_tool(host)`, or `session.open_tool()` for a workspace extension | The user invokes the add-on. Return a Tk Toplevel for the viewer to manage, or `None`. |
 | `file_labels` | `file_labels(host, document)` | The viewer needs display labels for an open RF document. Return a tuple or list of strings. |
 | `workspace` | `activate_workspace(host)` | The viewer activates an installed extension. Return a session object implementing the hooks below. Requires API 3. |
+| `output_workspace` | `open_output(request)` | A user opens this provider from Export Figures. Return a Tk Toplevel. Requires API 6. |
 
 For example, a menu command alone uses `"api_version": 1, "contributes": ["command"]`.
 File Labels combines `command` and `file_labels` in API 2. Fast Switch uses
-`"api_version": 4, "contributes": ["command", "workspace"], "shortcut": "Primary+J"`.
+`"api_version": 7, "contributes": ["command", "workspace"], "shortcut": "Primary+J"`.
 The menu, shortcut and toolbar button call the same session's `open_tool()`.
 
 | Feature to build | Minimum API | Public interfaces |
@@ -23,6 +26,11 @@ The menu, shortcut and toolbar button call the same session's `open_tool()`.
 | Synchronize views or customize unit navigation and toolbar actions | 3 | `activate_workspace(host)`, `host.workspace_documents()`, `document.capture()`, `document.apply()`, session events |
 | Compare grouped tabs or bind a keyboard command | 4 | `document.group_documents()`, `document.metadata_value()`, `document.activate()`, `host.set_document_group()`, `shortcut` |
 | Analyze a unit's RF counts and preview a mask | 5 | `document.rf_selection()`, `document.rf_detection_input()`, `document.set_rf_overlay()`, `document.clear_rf_overlay()` |
+| Open a figure workspace on frozen inputs | 6 | `open_output(request)` |
+| Read the bound window's recording, loaded companions and displayed RF | 7 | `document.recording_context()`, `document.displayed_rf_map()` |
+| Preview or publish a figure using the viewer's scaling and provenance | 7 | `request.output_session()`, `request.jobs` |
+
+See the [output workspace contract](output-workspaces.md) for Figure Studio, native page recipes and local installation.
 
 The viewer runs installed Python packages with the desktop user's file access.
 The contribution list specifies which functions the viewer calls. File Labels
@@ -67,6 +75,43 @@ into **Add Source…**. Publishing requires write access to your chosen host.
 The viewer needs only read access.
 
 ## Host services
+
+### Query the document behind a tool
+
+Keep the `WorkspaceDocument` received when the tool opened. Two windows can
+show the same RF path with different units, companion selections and display
+options. Call both methods on the Tk thread.
+
+`document.recording_context()` returns an immutable `AddonDocument` snapshot
+with the RF path and identity, resolved probe name, labels, shank IDs and the
+selected cluster ID. The `tuning_path`, `probe_positions_path`,
+`probe_channels_path` and `waveform_manifest_path` attributes identify
+already loaded companions. A value of `None` means there is no loaded path
+for that field. Reading the context performs no file discovery or loading.
+The method returns `None` once the document is unavailable.
+With synchronized navigation the selected ID can belong to another window's recording. A window that lacks the selected unit returns `None` from `displayed_rf_map()`.
+
+`document.displayed_rf_map()` returns a `DisplayedRFMap` for a selected
+local unit, or `None` if there is none. Its `unit_id` is the cluster ID.
+`unit_index` is its zero-based index in this recording. `values` gives
+detached rows in rectangular display order, including the document's Y
+orientation. Cells without data are `None`; sampled zeros are numeric zeros.
+`x_groups` and `y_groups` map displayed cells to inclusive source indices.
+Each RF window has `bins` (inclusive) and `bounds_ms` (measured outer edges).
+
+```python
+response = document.displayed_rf_map()
+if response is not None:
+    first_cell = response.values[0][0]
+    unit = response.unit
+    limits = response.bounds
+```
+
+`window` describes A. An optional `subtract_window` describes B. The result
+includes the effective palette, display limits and unscaled data extrema
+(`value_bounds`). Rate maps use each window's own presentation-based exposure.
+Subtraction preserves negative differences. For a detector operating on
+native counts, use the single-window detection interface below.
 
 For RF detection, `document.rf_selection()` identifies the source, selected
 unit and native time-bin boundaries. `document.rf_detection_input()` returns
@@ -135,15 +180,31 @@ updated package receives a fresh session.
 - `host.active_workspace_document()` returns the active handle or `None`.
   `host.refresh_workspace_controls()` refreshes contributed toolbar actions
   for documents already open.
-- `session.event(event, document, value=None)` receives `ready` (including
-  reload), `closed`, `changed` (local view state), `units_changed` (visible
-  units), and `settings` (with the applied `ViewerSettings` as `value`).
-  A `units_changed` event with document `None` refers to the whole workspace.
+- In API 7, `session.on_workspace_event(event)` receives a frozen
+  `WorkspaceEvent`. Import `WorkspaceEvent` and `WorkspaceEventKind` from
+  `rfmapping_viewer.addon_api`. The kinds are `ready` (also after reload),
+  `closed`, `changed` (local view controls), `units_changed` (visible units),
+  `settings` and `groups_changed`. A document event carries the originating
+  `document` and scope `"document"`. Workspace-wide updates carry
+  `document=None` and scope `"workspace"`.
+- For `changed`, `event.state` is the captured view and `event.changed_fields`
+  lists the local control groups that changed, including controls excluded
+  from synchronization. Examples are `unit`, `rf_range`, `palette`, and
+  `timeline_scroll`. If a prior snapshot is unavailable, all field groups are
+  reported. For `settings`, `event.settings` is the applied `ViewerSettings`
+  and `changed_fields` contains changed settings attribute names. Other event
+  kinds use an empty field set. Sync can update another view in the same
+  dispatch. A tool following several documents can coalesce its reads after
+  idle to see the resulting selections.
+- Packages declaring API 3–6 continue to receive
+  `session.event(event_name, document, value=None)` for the same events.
 - `session.navigation_units(document)` returns an ordered sequence of unit
   IDs to navigate, or `None` to defer. The host uses the first supplied sequence.
 - For a workspace with a `command` contribution,
-  `session.toolbar_action(document)` returns the button's
-  `(label, enabled, status_text)`, or `None` to omit it.
+  `session.toolbar_action(document)` returns
+  `WorkspaceToolbarAction(label, enabled, status_text)`, or `None` to omit it.
+  This API 7 value supports tuple unpacking. The earlier three-item tuple is
+  still accepted.
 
 A handle's `capture()` returns a `ViewerSyncState`. Use `apply(state)` for
 all controls enabled in **Settings → Sync**, or `apply(state, fields)` for a
@@ -173,8 +234,9 @@ installed. Fast Switch reads the same group to find comparison pairs.
   the supplied ready partners. It reuses the owner’s current group or creates
   one. An empty selection detaches the owner.
   `host.leave_document_group(document)` removes one member.
-- All API 4 workspace sessions receive `event("groups_changed", None, None)`
-  on activation. Group edits also send this event after updating membership.
+- API 4–6 workspace sessions receive `event("groups_changed", None, None)`
+  on activation. API 7 delivers `WorkspaceEventKind.GROUPS_CHANGED` through
+  `on_workspace_event`. Group edits also send this event after updating membership.
   Read the current groups at that point. A session can keep comparison state
   keyed by group identity and release it in `close()`.
 - `document.metadata_value(key)` reads a scalar from the loaded RF header
@@ -260,21 +322,22 @@ description, semantic version, API version, and contribution list. The
 optional `symbol` and `tint` fields control its macOS catalog presentation.
 Increment its package version whenever its code changes.
 
-The official source is
-[`research.kaicao.me/static/rfmapping/addon_list.json`](https://research.kaicao.me/static/rfmapping/addon_list.json).
-It serves the released schema 3 index and its versioned archives. The
+Python API 7 first checks `addons-api7.json` on the official static host.
+If it is unavailable the viewer reads the API 7 index on GitHub Releases. The
 `addons-vX.Y.Z` tag workflow builds each ZIP with its SHA-256 and publishes
-the release assets on GitHub. An unavailable static host sends the viewer
-to the GitHub release catalog. Both locations share the official install
+the indexes and archives together. If GitHub is also unreachable the viewer uses the
+[static compatibility catalog](https://research.kaicao.me/static/rfmapping/addon_list.json).
+Both locations share the official install
 identity, so existing installs receive updates. The desktop checks the online
 catalog when Add-ons opens and whenever the user chooses Check for Updates.
 Installing, updating, and removing providers refreshes the open documents.
 Installed packages work offline.
 
-`addons-v3.json` is the full catalog for viewer 1.12 and later.
+`addons-api7.json` is the current Python catalog. `addons-v3.json` serves
+API 4–6 viewers with matching package versions and SHA-256 digests.
 `addons-v2.json` serves API 2/3 viewers and includes the last compatible
 Window Sync archive. Viewers show a compatibility requirement for future
 API versions. The legacy `addons.json` index includes only packages marked
 `legacy_compatible` that also work with the old `open_tool(application)` host.
-All three indexes and their ZIPs are published under one add-on release tag.
+All four indexes and their ZIPs are published under one add-on release tag.
 The catalog and viewer versions advance independently.

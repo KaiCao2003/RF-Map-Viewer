@@ -4,6 +4,7 @@ import Observation
 
 struct FigureExportRequest: Codable, Hashable {
     let id: UUID
+    var firstPage: OutputPageRecipe? = nil
 }
 
 @MainActor
@@ -11,14 +12,14 @@ final class FigureExportWindowRegistry {
     static let shared = FigureExportWindowRegistry()
     private var seeds: [UUID: FigureExportSeed] = [:]
 
-    func prepare(from store: RFMappingStore) -> FigureExportRequest? {
+    func prepare(from store: RFMappingStore, firstPage: OutputPageRecipe? = nil) -> FigureExportRequest? {
         guard let data = store.data, store.isUnitCacheComplete,
               !store.locallyNavigableUnitIDs.isEmpty else { return nil }
         let unitPool = store.locallyNavigableUnitIDs
         let currentUnitID = store.selectedUnitID.flatMap {
             unitPool.contains($0) ? $0 : nil
         } ?? unitPool[0]
-        let request = FigureExportRequest(id: UUID())
+        let request = FigureExportRequest(id: UUID(), firstPage: firstPage)
         seeds[request.id] = FigureExportSeed(
             data: data,
             unitPool: unitPool,
@@ -47,18 +48,28 @@ final class FigureExportWindowRegistry {
 @Observable
 final class FigureExportWorkspace {
     let seed: FigureExportSeed
+    private(set) var layoutSettings: FigureLayoutFile.Snapshot?
+    private(set) var layoutGroups: FigureLayoutGroups?
+    private(set) var renderSettings: ViewerSyncState
     private let renderer = FigureExportRenderer()
     @ObservationIgnored private var exportTask: Task<Void, Never>?
 
     var unitSelection: FigureUnitSelection
     var pages: [FigurePageTemplate]
     var format: FigureExportFormat = .pdf
+    var pageStyle = FigurePageStyle.detailed
+    var normalizePerUnit = true
     var pageSize: FigurePageSizePreset = .letterLandscape
     var baseName = "rfmapping-figures"
     var destinationDirectory: URL?
     var overwriteExisting = false
     var outputScale: CGFloat = 2
-    var selectedPageID: UUID?
+    var selectedPlotID: UUID?
+    var selectedPageID: UUID? {
+        didSet {
+            if oldValue != selectedPageID { selectedPlotID = pages.first { $0.id == selectedPageID }?.plots.first?.id }
+        }
+    }
     var previewUnitID: Int
     private(set) var customSelectionAnchorIndex: Int?
     var companions = FigureExportCompanions()
@@ -69,23 +80,22 @@ final class FigureExportWorkspace {
     var errorMessage: String?
     var successMessage: String?
 
-    init(seed: FigureExportSeed) {
+    init(seed: FigureExportSeed, firstPage recipe: OutputPageRecipe? = nil) {
         self.seed = seed
+        renderSettings = seed.viewerSnapshot
         companions = seed.companions
         hdTuningURL = seed.companions.hdTuning?.sourceURL
         unitSelection = FigureUnitSelection(
             mode: .current,
             customUnitIDs: [seed.currentUnitID]
         )
-        let defaultPlot = FigureExportPlotKind.currentViewerDefault(
-            from: seed.viewerSnapshot
+        let firstPage = recipe?.page(for: seed.viewerSnapshot) ?? FigurePageTemplate(
+            name: "Page 1", plots: [FigurePlotPlacement(kind: .currentViewerDefault(from: seed.viewerSnapshot))]
         )
-        let firstPage = FigurePageTemplate(
-            name: "Page 1",
-            plots: [FigurePlotPlacement(kind: defaultPlot)]
-        )
+        pageStyle = recipe?.style ?? .detailed
         pages = [firstPage]
         selectedPageID = firstPage.id
+        selectedPlotID = firstPage.plots.first?.id
         previewUnitID = seed.currentUnitID
         customSelectionAnchorIndex = seed.unitPool.firstIndex(of: seed.currentUnitID)
         if seed.discoversMissingCompanions {
@@ -119,10 +129,13 @@ final class FigureExportWorkspace {
             overwriteExisting: overwriteExisting,
             selectedUnitIDs: resolvedUnitIDs,
             pages: pages,
-            viewerSnapshot: seed.viewerSnapshot,
+            viewerSnapshot: renderSettings,
             unitQualityFilter: seed.unitQualityFilter,
             adnFilter: seed.adnFilter,
-            outputScale: outputScale
+            outputScale: outputScale,
+            pageStyle: pageStyle,
+            normalizePerUnit: normalizePerUnit,
+            layoutGroups: layoutGroups
         )
     }
 
@@ -131,16 +144,16 @@ final class FigureExportWorkspace {
     }
 
     var previewDescriptor: FigurePageRenderDescriptor? {
-        guard let pageIndex = selectedPageIndex else { return nil }
-        let availableUnits = resolvedUnitIDs
-        let unitID = availableUnits.contains(previewUnitID)
-            ? previewUnitID
-            : availableUnits.first
-        guard let unitID else { return nil }
+        guard let pageIndex = selectedPageIndex, seed.unitPool.contains(previewUnitID) else { return nil }
+        // A preview always renders just its unit, using that unit’s scale. Shared
+        // limits belong to the final export and may require processing every unit.
+        var preview = configuration
+        preview.selectedUnitIDs = [previewUnitID]
+        preview.normalizePerUnit = true
         return renderer.previewDescriptor(
-            unitID: unitID,
+            unitID: previewUnitID,
             pageIndex: pageIndex,
-            configuration: configuration,
+            configuration: preview,
             data: seed.data,
             companions: companions
         )
@@ -158,7 +171,6 @@ final class FigureExportWorkspace {
                 }
             }
         }
-        normalizePreviewSelection()
     }
 
     /// Finder-style unit-row selection. A plain click replaces the selection,
@@ -195,7 +207,7 @@ final class FigureExportWorkspace {
             unitSelection.customUnitIDs = [unitID]
             customSelectionAnchorIndex = index
         }
-        normalizePreviewSelection()
+        previewUnitID = unitID
     }
 
     /// The visible checkbox is an explicit additive toggle, independent of
@@ -210,7 +222,33 @@ final class FigureExportWorkspace {
             unitSelection.customUnitIDs.remove(unitID)
         }
         customSelectionAnchorIndex = index
-        normalizePreviewSelection()
+        previewUnitID = unitID
+    }
+
+    func saveLayout(to url: URL) throws {
+        try FigureLayoutFile(workspace: self).write(to: url)
+    }
+
+    func loadLayout(from url: URL) throws {
+        let layout = try FigureLayoutFile.read(from: url)
+        try layout.validate(for: seed.data)
+        let calibrated = layout.snapshot.calibrated(for: seed.data)
+        let (settings, groups) = try calibrated.restored(on: renderSettings, data: seed.data)
+        let templates = try layout.pages.map { try $0.template() }
+        if settings.waveformChannels != companions.waveformChannelMode {
+            var next = companions
+            next.waveformChannelMode = settings.waveformChannels
+            companions = try renderer.freezeCompanions(next, data: seed.data, unitIDs: seed.unitPool)
+        }
+        renderSettings = settings
+        layoutSettings = calibrated
+        layoutGroups = groups
+        pages = templates
+        selectedPageID = templates.first?.id
+        selectedPlotID = templates.first?.plots.first?.id
+        normalizePerUnit = layout.normalizePerUnit
+        pageStyle = layout.includeDetails == false ? .presentation : .detailed
+        format = layout.outputFormat
     }
 
     func addPage() {
@@ -248,13 +286,39 @@ final class FigureExportWorkspace {
     }
 
     func addPlot(_ kind: FigureExportPlotKind) {
-        guard let index = selectedPageIndex else { return }
-        pages[index].plots.append(FigurePlotPlacement(kind: kind))
+        guard let index = selectedPageIndex, pages[index].plots.count < 9 else { return }
+        do {
+            let frames = try FigureGrid.adding(to: pages[index].frames)
+            let placement = FigurePlotPlacement(kind: kind)
+            pages[index].plots.append(placement)
+            pages[index].setFrames(frames)
+            selectedPlotID = placement.id
+        } catch { errorMessage = error.localizedDescription }
     }
+
+    func arrangeSelectedPage() {
+        guard let index = selectedPageIndex, pages[index].plots.count <= 9 else { return }
+        pages[index].setFrames(FigureGrid.automatic(pages[index].plots.count))
+    }
+
+    func placePlot(_ id: UUID, in target: FigureFrame) {
+        guard let page = selectedPageIndex, let index = pages[page].plots.firstIndex(where: { $0.id == id }) else { return }
+        do {
+            let frames = try FigureGrid.placing(target, at: index, in: pages[page].frames)
+            pages[page].setFrames(frames)
+            selectedPlotID = id
+        } catch { errorMessage = error.localizedDescription }
+    }
+
 
     func removePlot(_ placementID: UUID) {
         guard let pageIndex = selectedPageIndex else { return }
-        pages[pageIndex].plots.removeAll { $0.id == placementID }
+        guard let index = pages[pageIndex].plots.firstIndex(where: { $0.id == placementID }) else { return }
+        pages[pageIndex].plots.remove(at: index)
+        if selectedPlotID == placementID {
+            let plots = pages[pageIndex].plots
+            selectedPlotID = plots.isEmpty ? nil : plots[min(index, plots.count - 1)].id
+        }
     }
 
     func movePlot(_ placementID: UUID, offset: Int) {
@@ -264,7 +328,9 @@ final class FigureExportWorkspace {
         }
         let destination = plotIndex + offset
         guard pages[pageIndex].plots.indices.contains(destination) else { return }
+        let slots = pages[pageIndex].frames
         pages[pageIndex].plots.swapAt(plotIndex, destination)
+        if slots.count == pages[pageIndex].plots.count { pages[pageIndex].setFrames(slots) }
     }
 
     func setHDTuningURL(_ url: URL) {
@@ -443,9 +509,15 @@ final class FigureExportWorkspace {
         }
     }
 
-    private func normalizePreviewSelection() {
-        if !resolvedUnitIDs.contains(previewUnitID) {
-            previewUnitID = resolvedUnitIDs.first ?? seed.currentUnitID
-        }
+    func clearExportSelection() {
+        unitSelection.mode = .custom
+        unitSelection.customUnitIDs.removeAll()
+        customSelectionAnchorIndex = nil
+    }
+
+    func stepPreviewUnit(_ offset: Int) {
+        let units = seed.unitPool
+        guard !units.isEmpty, let index = units.firstIndex(of: previewUnitID) else { return }
+        previewUnitID = units[(index + offset % units.count + units.count) % units.count]
     }
 }

@@ -269,6 +269,39 @@ def _shutdown_export_executor(root: tk.Misc) -> None:
         root._rfm_export_executor = None
 
 
+class FigureOutputJobs:
+    """Submit jobs from the Tk thread; final exports keep their document open until completion."""
+
+    def __init__(self, root: tk.Misc, owner: tk.Misc):
+        self._root = root
+        self._owner = owner
+
+    @property
+    def quitting(self) -> bool:
+        return bool(getattr(self._root, "_rfm_quitting", False))
+
+    def submit_preview(self, action: Callable[[], object]) -> Future:
+        return _submit_daemon_future(action, name="rfmap-preview")
+
+    def submit_export(self, action: Callable[[], object], *, on_done: Callable[[Future], None] | None = None) -> Future:
+        """Keep the document open until the worker ends or Tk receives its result via on_done."""
+        future = _export_executor(self._root).submit(action)
+        _register_export_job(self._root, self._owner, future)
+        if on_done is None:
+            future.add_done_callback(lambda done: _unregister_export_job(self._root, done))
+            return future
+
+        def deliver_result() -> None:
+            if future.done():
+                _unregister_export_job(self._root, future)
+                on_done(future)
+            else:
+                self._root.after(50, deliver_result)
+
+        self._root.after(50, deliver_result)
+        return future
+
+
 def _path_is_link_like(path: Path) -> bool:
     if path.is_symlink():
         return True

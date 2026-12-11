@@ -1,6 +1,6 @@
 """Open a recording's ACG directly or follow the selected unit of an RF map."""
 
-from rfmapping_viewer.companions import probe_name_for_rf
+from rfmapping_viewer.addon_api import WorkspaceEvent, WorkspaceEventKind as EventKind
 
 from .window import AutocorrelogramWindow
 
@@ -12,14 +12,8 @@ class Autocorrelograms:
         self._refresh_after = None
 
     def _probe(self, doc):
-        if doc is self.host.active_workspace_document():
-            snapshot = self.host.active_document()
-            if snapshot is not None and snapshot.probe_name:
-                return snapshot.probe_name
-        value = doc.metadata_value("probe")
-        if value is None:
-            value = doc.metadata_value("probeNumber")
-        return value if value is not None else probe_name_for_rf(doc.path)
+        context = doc.recording_context()
+        return context.probe_name if context is not None else None
 
     def open_tool(self):
         doc = self.host.active_workspace_document()
@@ -42,17 +36,19 @@ class Autocorrelograms:
         window.focus_set()
         return window
 
-    def event(self, event, doc, value=None):
+    def on_workspace_event(self, event: WorkspaceEvent):
+        doc = event.document
+        if event.kind == EventKind.CHANGED and not event.changed_fields.intersection({"unit", "rf_range", "sync_fields"}):
+            return
         if not any(source is not None for source in self.windows):
             return
-        if event == "closed" and doc is not None and doc in self.windows:
+        if event.kind == EventKind.CLOSED and doc is not None and doc in self.windows:
             self.windows[doc].destroy()
-        elif event == "ready" and doc is not None and doc in self.windows:
+        elif event.kind == EventKind.READY and doc is not None and doc in self.windows:
             self.windows[doc].set_source(self._probe(doc), force=True)
-        if event in ("ready", "closed", "changed", "units_changed", "settings", "groups_changed"):
-            # Sync can update other open views later in the same host callback.
-            if self.windows and self._refresh_after is None:
-                self._refresh_after = self.host.root.after_idle(self._refresh)
+        # Sync can update other open views later in the same host callback.
+        if self.windows and self._refresh_after is None:
+            self._refresh_after = self.host.root.after_idle(self._refresh)
 
     def _refresh(self):
         self._refresh_after = None

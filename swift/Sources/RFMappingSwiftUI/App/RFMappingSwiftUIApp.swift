@@ -2,139 +2,6 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct DocumentWindowRequest: Codable, Hashable {
-    let id: UUID
-    let path: String
-
-    init(url: URL) {
-        id = UUID()
-        path = url.standardizedFileURL.path
-    }
-}
-
-@MainActor
-final class WindowRouter {
-    static let shared = WindowRouter()
-
-    private struct PendingExternalOpen {
-        let urls: [URL]
-        let completion: (Bool) -> Void
-    }
-
-    private var opener: ((DocumentWindowRequest) -> Void)?
-    private var pending: [DocumentWindowRequest] = []
-    private var pendingExternalOpens: [PendingExternalOpen] = []
-    private var preparedDocuments: [UUID: RFMappingData] = [:]
-    private weak var welcomeWindow: NSWindow?
-    private var dismissWelcomeImporter: (() -> Void)?
-    var openWelcomeWindow: (() -> Void)?
-
-    func registerWelcomeWindow(_ window: NSWindow, dismissImporter: @escaping () -> Void = {}) {
-        welcomeWindow = window
-        dismissWelcomeImporter = dismissImporter
-    }
-
-    func isWelcomeWindow(_ window: NSWindow) -> Bool {
-        welcomeWindow === window
-    }
-
-    func documentDidAppear() {
-        dismissWelcomeImporter?()
-        welcomeWindow?.orderOut(nil)
-    }
-
-    func showWelcome(openNew: () -> Void) {
-        if let welcomeWindow {
-            welcomeWindow.deminiaturize(nil)
-            welcomeWindow.makeKeyAndOrderFront(nil)
-        } else {
-            openNew()
-        }
-    }
-
-    func install(_ openDocumentWindow: @escaping (DocumentWindowRequest) -> Void) {
-        opener = openDocumentWindow
-
-        let queued = pending
-        pending.removeAll()
-        queued.forEach { opener?($0) }
-
-        if !pendingExternalOpens.isEmpty {
-            let externalOpens = pendingExternalOpens
-            pendingExternalOpens.removeAll()
-            for externalOpen in externalOpens {
-                openExternal(externalOpen.urls, completion: externalOpen.completion)
-            }
-        }
-    }
-
-    @discardableResult
-    func openAsync(_ url: URL) async -> Bool {
-        let request = DocumentWindowRequest(url: url)
-        do {
-            preparedDocuments[request.id] = try await loadDocumentAsync(url)
-            if let opener {
-                opener(request)
-            } else {
-                pending.append(request)
-            }
-            return true
-        } catch {
-            showOpenError(error, url: url)
-            return false
-        }
-    }
-
-    func takePreparedDocument(for id: UUID) -> RFMappingData? {
-        preparedDocuments.removeValue(forKey: id)
-    }
-
-    /// Finder opens can precede the welcome scene's installation of openWindow.
-    func openExternal(_ urls: [URL], completion: @escaping (Bool) -> Void) {
-        guard !urls.isEmpty else {
-            completion(true)
-            return
-        }
-        guard opener != nil else {
-            pendingExternalOpens.append(PendingExternalOpen(urls: urls, completion: completion))
-            return
-        }
-
-        Task { @MainActor [weak self] in
-            guard let self else {
-                completion(false)
-                return
-            }
-            completion(await processExternal(urls))
-        }
-    }
-
-    private func processExternal(_ urls: [URL]) async -> Bool {
-        var allSucceeded = true
-        for url in urls {
-            allSucceeded = await openAsync(url) && allSucceeded
-        }
-        return allSucceeded
-    }
-
-    func showOpenError(_ error: Error, url: URL) {
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = "Could not open \(url.lastPathComponent)"
-        alert.informativeText = error.localizedDescription
-        alert.addButton(withTitle: "OK")
-        alert.runModal()
-    }
-
-    private func loadDocumentAsync(_ url: URL) async throws -> RFMappingData {
-        let accessing = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessing { url.stopAccessingSecurityScopedResource() }
-        }
-        return try await RFMappingData.decodeOffMain(url: url)
-    }
-}
-
 struct RFMappingCommandActions {
     let exportFigures: () -> Void
     let exportDisplayed: () -> Void
@@ -148,6 +15,7 @@ struct RFMappingCommandActions {
     let selectTab: (Int) -> Void
     let toggleFlipY: () -> Void
     let toggleSpatialFormat: () -> Void
+    let canChoosePalette: Bool
     let cyclePalette: () -> Void
     let toggleSubtract: () -> Void
     let toggleDisplayOptions: () -> Void
@@ -157,6 +25,9 @@ struct RFMappingCommandActions {
     let showSettings: () -> Void
     let reloadDocument: () -> Void
     let refreshROI: () -> Void
+    let refreshFileLabels: () -> Void
+    let utilityEnvironment: (String) throws -> [String: String]
+    let closeDetectionSession: (URL) -> Void
     let setOnlyADN: (Bool) -> Void
     let utilityArguments: (String) -> [String]
     let roiName: String
@@ -258,7 +129,7 @@ private struct RFMappingWelcomeWindow: View {
             ) { result in
                 switch result {
                 case .success(let urls):
-                    urls.forEach(openDocument)
+                    openDocuments(urls)
                 case .failure(let error):
                     if (error as? CocoaError)?.code != .userCancelled {
                         NSAlert(error: error).runModal()
@@ -273,11 +144,13 @@ private struct RFMappingWelcomeWindow: View {
             }
     }
 
-    private func openDocument(_ url: URL) {
+    private func openDocument(_ url: URL) { openDocuments([url]) }
+
+    private func openDocuments(_ urls: [URL]) {
         isImporting = false
         isOpening = true
         Task { @MainActor in
-            _ = await WindowRouter.shared.openAsync(url)
+            _ = await WindowRouter.shared.openDocuments(urls)
             isOpening = false
         }
     }
@@ -291,7 +164,7 @@ private struct FigureExportWindow: View {
     init(request: FigureExportRequest?) {
         self.request = request
         let seed = request.flatMap { FigureExportWindowRegistry.shared.seed(for: $0) }
-        _workspace = State(initialValue: seed.map { FigureExportWorkspace(seed: $0) })
+        _workspace = State(initialValue: seed.map { FigureExportWorkspace(seed: $0, firstPage: request?.firstPage) })
     }
 
     var body: some View {
@@ -316,9 +189,11 @@ private struct FigureExportWindow: View {
 private struct RFMappingWindow: View {
     @Environment(\.openWindow) private var openWindow
     @State private var store: RFMappingStore
-    @State private var pairingCoordinator: WindowPairingCoordinator
+    @State private var pairingCoordinator: DocumentSyncRegistry
+    @State private var detection = DetectionToolSession()
     @State private var pairingWindowID: UUID
     @ObservedObject private var addons = ViewerAddOns.shared
+    private let tabOwner: UUID?
     private let initialURL: URL?
 
     init(request: DocumentWindowRequest?) {
@@ -330,8 +205,9 @@ private struct RFMappingWindow: View {
             deferCompanionLoading: true
         )
         _store = State(initialValue: store)
-        _pairingCoordinator = State(initialValue: WindowPairingCoordinator.shared)
-        _pairingWindowID = State(initialValue: UUID())
+        _pairingCoordinator = State(initialValue: DocumentSyncRegistry.shared)
+        _pairingWindowID = State(initialValue: request?.id ?? UUID())
+        tabOwner = request?.tabOwner
         initialURL = prepared == nil ? url : nil
     }
 
@@ -341,9 +217,12 @@ private struct RFMappingWindow: View {
             pairingCoordinator: pairingCoordinator,
             pairingWindowID: pairingWindowID,
             openFigureExporter: openFigureExporter,
-            openRFMapInNewWindow: openDocument
+            openRFMaps: openDocuments
         )
-        .frame(minWidth: 1120, minHeight: 720)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            DocumentTabStrip(registry: pairingCoordinator, document: pairingWindowID)
+        }
+        .frame(minWidth: 480, minHeight: 480)
         .navigationTitle(store.windowTitle)
         .focusedSceneValue(\.rfMappingCommands, commandActions)
         .focusedSceneValue(\.rfMappingOpenActions, RFMappingOpenActions(
@@ -352,7 +231,13 @@ private struct RFMappingWindow: View {
         .background {
             if store.hasData { WindowShortcutMonitor(actions: commandActions) }
         }
-        .background(WindowCloseObserver {
+        .focusedSceneValue(\.workspaceDocumentID, pairingWindowID)
+        .background(WindowCloseObserver(onAttach: { window in
+            NativeDocumentWindows.shared.attach(window, id: pairingWindowID, beside: tabOwner)
+        }) {
+            WindowRouter.shared.documentClosed(id: pairingWindowID)
+            NativeDocumentWindows.shared.remove(pairingWindowID)
+            detection.close()
             store.cancelPendingLoads()
             pairingCoordinator.unregister(id: pairingWindowID)
         })
@@ -360,8 +245,8 @@ private struct RFMappingWindow: View {
             pairingCoordinator.register(store, id: pairingWindowID)
             if store.hasData { WindowRouter.shared.documentDidAppear() }
         }
-        .onDisappear {
-            pairingCoordinator.unregister(id: pairingWindowID)
+        .onChange(of: addons.installed["window_sync"] != nil, initial: true) { _, installed in
+            pairingCoordinator.setGroupControlsEnabled(installed)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             if addons.installed["roi"] != nil { store.refreshROI() }
@@ -369,11 +254,19 @@ private struct RFMappingWindow: View {
         .onChange(of: addons.installed["roi"] != nil) { _, installed in
             if !installed && store.onlyADN { store.setOnlyADN(false) }
         }
+        .onChange(of: addons.installed["file_labels"] != nil) { _, _ in loadLegacyLabels() }
+        .onChange(of: store.data.map(ObjectIdentifier.init), initial: true) { _, _ in
+            detection.selectionChanged()
+            loadLegacyLabels()
+        }
         .onChange(of: store.viewerSyncState) { _, state in
+            detection.selectionChanged()
             pairingCoordinator.synchronizedStateDidChange(state, from: pairingWindowID)
         }
         .onChange(of: store.data?.url, initial: true) { _, url in
             if let url {
+                WindowRouter.shared.documentReady(id: pairingWindowID, store: store)
+                pairingCoordinator.documentDidLoad(id: pairingWindowID)
                 RecentDocuments.shared.record(url)
                 WindowRouter.shared.documentDidAppear()
             }
@@ -385,6 +278,20 @@ private struct RFMappingWindow: View {
             if let initialURL, !store.hasData {
                 _ = await store.loadJSONAsync(initialURL)
             }
+        }
+    }
+
+    private func loadLegacyLabels() {
+        guard addons.installed["file_labels"] != nil, let data = store.data,
+              data.metadata["rfmapFileLabels"] == nil else {
+            store.legacyFileLabels = []
+            return
+        }
+        let directory = addons.files.root.deletingLastPathComponent().appendingPathComponent("addon-data/file_labels")
+        do { store.legacyFileLabels = try RFFileLabels.legacyLabels(for: data.url, directory: directory) }
+        catch {
+            store.legacyFileLabels = []
+            store.errorMessage = "Could not read saved file labels. " + error.localizedDescription
         }
     }
 
@@ -406,7 +313,7 @@ private struct RFMappingWindow: View {
                     ? .polar
                     : .rectangular
             },
-            cyclePalette: store.cyclePalette,
+            canChoosePalette: store.canChoosePalette, cyclePalette: store.cyclePalette,
             toggleSubtract: { store.setRFSubtractEnabled(!store.rfSubtractEnabled) },
             toggleDisplayOptions: { store.showDisplayOptions.toggle() },
             toggleFilteredUnits: { store.setRFUnitQualityFilterEnabled(!store.rfFilterUnitsWithZeroBins) },
@@ -415,6 +322,18 @@ private struct RFMappingWindow: View {
             showSettings: { store.isShowingSettings = true },
             reloadDocument: { Task { await store.reloadDocument() } },
             refreshROI: store.refreshROI,
+            refreshFileLabels: { [source = store.data?.url] in
+                if let source { pairingCoordinator.reloadFileLabels(for: source) }
+            },
+            utilityEnvironment: { id in
+                let (start, end) = store.plotTimeBoundsMS()
+                var environment = ["RF_MAPPING_UTILITY_START_MS": String(start), "RF_MAPPING_UTILITY_END_MS": String(end),
+                                   "RF_MAPPING_UTILITY_SUBTRACT": store.rfSubtractEnabled ? "1" : "0"]
+                environment["RF_MAPPING_UTILITY_UNIT_ID"] = store.selectedUnitID.map(String.init)
+                if id == "detect_rf" { environment["RF_MAPPING_OVERLAY_CHANNEL"] = try detection.start(for: store).path }
+                return environment
+            },
+            closeDetectionSession: { detection.close(ifCurrent: $0) },
             setOnlyADN: store.setOnlyADN,
             utilityArguments: store.utilityArguments,
             roiName: store.roiName,
@@ -424,30 +343,28 @@ private struct RFMappingWindow: View {
         )
     }
 
-    private func openDocument(_ url: URL) {
+    private func openDocument(_ url: URL) { openDocuments([url]) }
+
+    private func openDocuments(_ urls: [URL]) {
         Task { @MainActor in
-            _ = await WindowRouter.shared.openAsync(url)
+            let owner = UserDefaults.standard.bool(forKey: NativeDocumentWindows.openInTabsKey) ? pairingWindowID : nil
+            _ = await WindowRouter.shared.openDocuments(urls, beside: owner)
         }
     }
 
     private func openFigureExporter() {
-        guard let request = FigureExportWindowRegistry.shared.prepare(from: store) else {
-            store.errorMessage = store.isUnitCacheComplete
-                ? "No units pass the current filters. Change the filters before opening Figure Export."
-                : "Load an RF dataset and wait for all units to cache before opening Figure Export."
-            return
-        }
-        openWindow(value: request)
+        addons.openOutput(from: store, openWindow: openWindow)
     }
 }
 
 /// Uses the actual NSWindow close notification as the authoritative lifecycle
 /// signal. `onDisappear` remains as an idempotent fallback for scene teardown.
-private struct WindowCloseObserver: NSViewRepresentable {
+struct WindowCloseObserver: NSViewRepresentable {
+    let onAttach: (NSWindow) -> Void
     let onClose: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onClose: onClose)
+        Coordinator(onAttach: onAttach, onClose: onClose)
     }
 
     func makeNSView(context: Context) -> ObserverView {
@@ -478,11 +395,13 @@ private struct WindowCloseObserver: NSViewRepresentable {
 
     @MainActor
     final class Coordinator {
+        let onAttach: (NSWindow) -> Void
         var onClose: () -> Void
         private weak var window: NSWindow?
         private var observer: NSObjectProtocol?
 
-        init(onClose: @escaping () -> Void) {
+        init(onAttach: @escaping (NSWindow) -> Void, onClose: @escaping () -> Void) {
+            self.onAttach = onAttach
             self.onClose = onClose
         }
 
@@ -490,6 +409,7 @@ private struct WindowCloseObserver: NSViewRepresentable {
             guard let window, self.window !== window else { return }
             detach()
             self.window = window
+            onAttach(window)
             observer = NotificationCenter.default.addObserver(
                 forName: NSWindow.willCloseNotification,
                 object: window,
@@ -519,6 +439,7 @@ private struct WindowCloseObserver: NSViewRepresentable {
 private struct RFMappingCommands: Commands {
     @ObservedObject private var updates = DesktopUpdates.shared
     @ObservedObject private var addons = ViewerAddOns.shared
+    @FocusedValue(\.workspaceDocumentID) private var workspaceID
     @FocusedValue(\.rfMappingCommands) private var actions
     @FocusedValue(\.rfMappingOpenActions) private var openActions
     @Environment(\.openWindow) private var openWindow
@@ -535,6 +456,9 @@ private struct RFMappingCommands: Commands {
             Button("Open RF Map…") { openActions?.openRFMap() }
                 .keyboardShortcut("o", modifiers: [.command])
                 .disabled(openActions == nil)
+            Button("Open RF Map in New Tab…") {
+                if let workspaceID { DocumentTabStrip.openTab(beside: workspaceID) }
+            }.keyboardShortcut("t", modifiers: .command).disabled(workspaceID == nil)
             Menu("Open Recent") {
                 ForEach(recents.urls, id: \.self) { url in
                     Button(url.lastPathComponent) {
@@ -560,15 +484,7 @@ private struct RFMappingCommands: Commands {
             Button("Reload") { actions?.reloadDocument() }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(actions == nil)
-        }
-
-        CommandGroup(after: .windowArrangement) {
-            Button("Close All Windows") {
-                for window in NSApp.windows where window.isVisible { window.performClose(nil) }
-            }.keyboardShortcut("w", modifiers: [.command, .option])
-        }
-
-        CommandGroup(after: .saveItem) {
+            Divider()
             Button("Export Figures…") { actions?.exportFigures() }
                 .keyboardShortcut("e", modifiers: [.command])
                 .disabled(actions == nil)
@@ -577,7 +493,20 @@ private struct RFMappingCommands: Commands {
                 .disabled(actions == nil)
         }
 
+        CommandGroup(after: .windowArrangement) {
+            Button("Close All Windows") {
+                for window in NSApp.windows where window.isVisible || window.tabbedWindows?.count ?? 0 > 1 { window.performClose(nil) }
+            }.keyboardShortcut("w", modifiers: [.command, .option])
+        }
+
         CommandMenu("Navigate") {
+            if addons.installed["fast_switch"] != nil {
+                Button(workspaceID.flatMap { DocumentSyncRegistry.shared.counterpart(for: $0)?.title } ?? "Switch ON/OFF Map") {
+                    if let workspaceID { DocumentSyncRegistry.shared.switchCounterpart(from: workspaceID) }
+                }.keyboardShortcut("j", modifiers: .command)
+                    .disabled(workspaceID.flatMap { DocumentSyncRegistry.shared.counterpart(for: $0)?.target } == nil)
+                Divider()
+            }
             Group {
                 Button("Previous Unit (← or [)") { actions?.previousUnit() }
                 Button("Next Unit (→ or ])") { actions?.nextUnit() }
@@ -621,6 +550,7 @@ private struct RFMappingCommands: Commands {
                 Button("Invert Y (F)") { actions?.toggleFlipY() }
                 Button("Toggle Rectangle / Polar (P)") { actions?.toggleSpatialFormat() }
                 Button("Cycle Palette (Shift-P)") { actions?.cyclePalette() }
+                    .disabled(actions?.canChoosePalette != true)
                 Button("Subtract RF Windows (A − B) (-)") { actions?.toggleSubtract() }
                 Button("Show / Hide Display Options (D)") { actions?.toggleDisplayOptions() }
                 Button("Show / Hide Filtered Units") { actions?.toggleFilteredUnits() }
@@ -631,17 +561,32 @@ private struct RFMappingCommands: Commands {
 
         CommandMenu("Utilities") {
             Button("Manage Add-ons…") { openWindow(id: "utility-addons") }
-            if !addons.installed.isEmpty { Divider() }
-            ForEach(addons.installed.values.sorted { $0.name < $1.name }) { item in
+            if !addons.installedCommands.isEmpty { Divider() }
+            ForEach(addons.installedCommands) { item in
                 Button(item.name + "…") {
+                    if item.id == "window_sync" || item.id == "fast_switch" {
+                        if let workspaceID = workspaceID ?? NativeDocumentWindows.shared.activeID {
+                            DocumentSyncRegistry.shared.activateUtility(item.id, for: workspaceID)
+                        }
+                        return
+                    }
                     let context = actions
                     Task {
-                        await addons.launch(item, arguments: context?.utilityArguments(item.id) ?? [],
+                        let environment: [String: String]
+                        do { environment = try context?.utilityEnvironment(item.id) ?? [:] }
+                        catch { NSApp.presentError(error); return }
+                        await addons.launch(item, arguments: context?.utilityArguments(item.id) ?? [], environment: environment,
                                             showProgress: { openWindow(id: "utility-addons") },
-                                            onExit: { if item.id == "roi" { context?.refreshROI() } })
+                                            onExit: {
+                                                if let directory = environment["RF_MAPPING_OVERLAY_CHANNEL"] {
+                                                    context?.closeDetectionSession(URL(fileURLWithPath: directory, isDirectory: true))
+                                                }
+                                                if item.id == "roi" { context?.refreshROI() }
+                                                if item.id == "file_labels" { context?.refreshFileLabels() }
+                                            })
                     }
                 }
-                .disabled(addons.busy != nil || (item.id == "roi" && actions?.canAnnotateADN != true))
+                .disabled(addons.busy != nil || (item.id == "roi" && actions?.canAnnotateADN != true) || (item.id == "detect_rf" && actions == nil))
             }
         }
 
@@ -665,6 +610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSWindow.allowsAutomaticWindowTabbing = false
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         DesktopUpdates.shared.check()

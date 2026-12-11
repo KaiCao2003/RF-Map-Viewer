@@ -4,11 +4,13 @@ from pathlib import Path
 from dataclasses import replace
 from types import MethodType, SimpleNamespace
 from unittest import mock
+
 import rfmapping_gui as gui
 import rfmapping_viewer.constants as constants_module
 import rfmapping_viewer.display as display_module
 import rfmapping_viewer.viewer_state as viewer_state_module
 from addon_test_support import install_test_tools
+from rfmapping_viewer.workspace_events import WorkspaceEvent, WorkspaceEventKind as EventKind
 from gui_test_support import Variable, tk_test_root, unit_data, viewer_stub
 
 
@@ -50,11 +52,11 @@ class WindowPairingTests(unittest.TestCase):
                 doc.tab_group = key
             elif doc.tab_group is key:
                 doc.tab_group = None
-        self.sync.event("groups_changed", None)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.GROUPS_CHANGED, None))
 
     def leave_group(self, doc):
         doc.tab_group = None
-        self.sync.event("groups_changed", None)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.GROUPS_CHANGED, None))
 
     def document(self, units, state=None):
         doc = mock.Mock(tab_group=None, unit_ids=tuple(units), visible_unit_ids=tuple(units),
@@ -164,7 +166,7 @@ class WindowPairingTests(unittest.TestCase):
         self.sync.set_partners(first, [removed, third])
         third.apply.reset_mock()
         self.documents.remove(removed)
-        self.sync.event("closed", removed)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CLOSED, removed))
         normalized = self.sync.group_for(first).state
         self.assertEqual(normalized.unit_id, 3)
         first.apply.assert_called_once_with(normalized, frozenset({"unit"}))
@@ -178,7 +180,7 @@ class WindowPairingTests(unittest.TestCase):
         self.sync.set_partners(first, [reloaded])
         reloaded.apply.reset_mock()
         reloaded.visible_unit_ids = reloaded.unit_ids = (3, 5)
-        self.sync.event("ready", reloaded)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.READY, reloaded))
         normalized = replace(canonical, unit_id=3)
         self.assertEqual(self.sync.group_for(first).state, normalized)
         first.apply.assert_called_once_with(normalized, frozenset({"unit"}))
@@ -215,7 +217,7 @@ class WindowPairingTests(unittest.TestCase):
         self.assertIs(group, self.sync.group_for(target))
         self.assertEqual(group.state, state)
         target.apply.assert_called_once_with(state)
-        self.sync.event("ready", outsider)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.READY, outsider))
         outsider.apply.assert_not_called()
         self.assertIsNone(self.sync.group_for(outsider))
         self.sync.set_partners(source, [target, outsider])
@@ -235,16 +237,16 @@ class WindowPairingTests(unittest.TestCase):
         picker = self.sync.open_tool()
         picker.tree.selection_set([item for item, doc in picker.documents.items() if doc in (first, second)])
         self.documents.remove(first)
-        self.sync.event("closed", first)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CLOSED, first))
         self.assertEqual([picker.documents[item] for item in picker.tree.selection()], [second])
         self.assertNotIn(first, picker.documents.values())
         self.assertFalse(picker.apply_button.instate(["disabled"]))
         self.documents.remove(second)
-        self.sync.event("closed", second)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CLOSED, second))
         self.assertEqual(tuple(picker.documents.values()), (third,))
         self.assertTrue(picker.apply_button.instate(["disabled"]))
         self.documents.remove(third)
-        self.sync.event("closed", third)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CLOSED, third))
         self.assertIsNone(self.sync.picker)
         self.assertFalse(picker.winfo_exists())
 
@@ -252,10 +254,10 @@ class WindowPairingTests(unittest.TestCase):
         first, second, third = (self.document([10, 20]) for _ in range(3))
         self.sync.set_partners(first, [second, third])
         self.documents.remove(third)
-        self.sync.event("closed", third)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CLOSED, third))
         self.assertIsNotNone(self.sync.group_for(first))
         self.documents.remove(second)
-        self.sync.event("closed", second)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CLOSED, second))
         self.assertIsNone(self.sync.group_for(first))
         first.restore_selection.assert_called_once()
 
@@ -266,7 +268,7 @@ class WindowPairingTests(unittest.TestCase):
         self.sync.set_partners(a, [b, c])
         self.sync.set_partners(d, [e, f])
         a.state = replace(a.state, palette="Gray")
-        self.sync.event("changed", a)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, a))
         b.apply.assert_called_with(a.state, frozenset({"palette"}))
         e.apply.assert_called_once_with(d.state)
         self.sync.set_partners(a, [b, e])
@@ -284,7 +286,7 @@ class WindowPairingTests(unittest.TestCase):
         b.restore_selection.assert_called_once()
         e.restore_selection.assert_called_once()
         b.apply.reset_mock()
-        self.sync.event("changed", a)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, a))
         b.apply.assert_not_called()
 
     def test_clamped_peer_palette_change_preserves_shared_ranges(self):
@@ -296,7 +298,7 @@ class WindowPairingTests(unittest.TestCase):
         peer.apply.side_effect = lambda incoming: setattr(peer, "state", clamped)
         self.sync.set_partners(source, [peer])
         peer.state = replace(clamped, palette="Inferno")
-        self.sync.event("changed", peer)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, peer))
         self.assertEqual(self.sync.group_for(peer).state, replace(state, palette="Inferno"))
         source.apply.assert_called_once_with(peer.state, frozenset({"palette"}))
 
@@ -305,7 +307,7 @@ class WindowPairingTests(unittest.TestCase):
         self.sync.set_partners(source, [target])
         target.capture.reset_mock()
         source.state = replace(source.state, timeline_scroll_fraction=0.7)
-        self.sync.event("changed", source)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, source))
         target.apply.assert_called_with(source.state, frozenset({"timeline_scroll"}))
         target.capture.assert_not_called()
         self.assertEqual(self.sync.group_for(target).baselines[target].timeline_scroll_fraction, 0.7)
@@ -313,9 +315,9 @@ class WindowPairingTests(unittest.TestCase):
     def test_group_broadcast_guard_prevents_feedback_loop(self):
         source, target = self.document([10, 20]), self.document([10, 20])
         self.sync.set_partners(source, [target])
-        target.apply.side_effect = lambda state, fields: self.sync.event("changed", target)
+        target.apply.side_effect = lambda state, fields: self.sync.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, target))
         source.state = replace(source.state, palette="Viridis")
-        self.sync.event("changed", source)
+        self.sync.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, source))
         source.apply.assert_not_called()
 
     def test_direct_scroll_apply_never_redraws(self) -> None:

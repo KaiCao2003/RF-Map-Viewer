@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -13,12 +13,15 @@ import numpy as np
 
 from rfmapping_viewer.addons import Addon
 from rfmapping_viewer.basic_sync import BasicWindowSync
+from rfmapping_viewer.constants import PAIR_SYNC_ALL_FIELDS
+from rfmapping_viewer.workspace_events import WorkspaceEvent, WorkspaceEventKind, WorkspaceToolbarAction
 
 if TYPE_CHECKING:
     import tkinter as tk
     from rfmapping_viewer.viewer_state import ViewerSyncState
     from rfmapping_viewer.settings import ViewerSettings
     from rfmapping_viewer.export_inputs import FrozenFileIdentity
+    from rfmapping_viewer.plot_viewmodel import DisplayedRFMap
 
 
 @dataclass(frozen=True)
@@ -28,6 +31,11 @@ class AddonDocument:
     shank_ids: tuple[int, ...] = ()
     file_labels: tuple[str, ...] | None = None
     source_identity: FrozenFileIdentity | None = None
+    selected_unit_id: int | None = None
+    tuning_path: Path | None = None
+    probe_positions_path: Path | None = None
+    probe_channels_path: Path | None = None
+    waveform_manifest_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -56,6 +64,7 @@ class WorkspaceDocument:
 
     def __init__(self, viewer):
         self._viewer = viewer
+        self._event_baseline: ViewerSyncState | None = None
 
     @property
     def parent(self):
@@ -64,6 +73,14 @@ class WorkspaceDocument:
     @property
     def path(self) -> Path:
         return self._viewer.data.path
+
+    def recording_context(self) -> AddonDocument | None:
+        """Snapshot this view's selection and already-loaded companion paths, without I/O."""
+        return self._viewer._addon_document() if self._ready else None
+
+    def displayed_rf_map(self) -> DisplayedRFMap | None:
+        """Project this view's selected local unit using its current RF display settings."""
+        return self._viewer.displayed_rf_map() if self._ready else None
 
     @property
     def labels(self) -> tuple[str, ...]:
@@ -128,7 +145,10 @@ class WorkspaceDocument:
             if overlap.shape != shape or np.any(overlap & ~mask):
                 raise ValueError("Overlap must be contained in the selected RF.")
             flags[overlap] = 2
-        self._viewer._rf_detection_overlay = selection, flags, np.argwhere(center)
+        centers = np.argwhere(center)
+        self._viewer._rf_detection_overlay = selection, flags, centers
+        if bridge := getattr(self._viewer, "native_detection", None):
+            bridge.publish(selection, flags, centers)
         if self._viewer._active_tab_key() != "rf":
             self._viewer._select_tab_key("rf")
         self._viewer._schedule_redraw()
@@ -136,6 +156,8 @@ class WorkspaceDocument:
     def clear_rf_overlay(self):
         if self._viewer._rf_detection_overlay is not None:
             self._viewer._rf_detection_overlay = None
+            if bridge := getattr(self._viewer, "native_detection", None):
+                bridge.publish()
             if self._ready:
                 self._viewer._schedule_redraw()
 
@@ -199,27 +221,41 @@ class WorkspaceDocument:
     def capture(self) -> ViewerSyncState:
         return self._viewer._capture_pairing_state()
 
+    def _remember_synced_view(self):
+        # Applying another window's state is silent. A later user edit must
+        # compare against this document's clamped state, even if they undo it.
+        if self._event_baseline is not None:
+            self._event_baseline = self.capture()
+
     def apply(self, state: ViewerSyncState, fields: frozenset[str] | None = None):
         fields = state.sync_fields if fields is None else fields & state.sync_fields
         if not fields:
             return
         if fields == frozenset({"timeline_scroll"}):
             self._viewer._apply_pairing_scroll_fraction(state.timeline_scroll_fraction)
+            if self._event_baseline is not None:
+                self._event_baseline = replace(
+                    self._event_baseline, timeline_scroll_fraction=self._viewer._timeline_scroll_fraction,
+                )
         else:
             self._viewer._apply_pairing_state(state, fields)
+            self._remember_synced_view()
 
     def apply_settings(self, settings: ViewerSettings):
         self._viewer._apply_viewer_settings(settings.for_synced_window(self._viewer.settings),
                                            persist=False, broadcast=False, fields=frozenset(settings.sync_fields))
+        self._remember_synced_view()
 
     def select_unit(self, unit_id: int, unavailable: bool = False):
         if "unit" in self._viewer.settings.sync_fields:
             self._viewer._set_workspace_unit(unit_id, unavailable=unavailable)
+            self._remember_synced_view()
         else:
             self.restore_selection()
 
     def restore_selection(self):
         self._viewer._restore_local_unit_selection()
+        self._remember_synced_view()
 
     def refresh_units(self):
         self._viewer._sync_unit_combo()
@@ -230,9 +266,9 @@ class WorkspaceSession(Protocol):
         """Used when the workspace also contributes a command."""
         ...
 
-    def event(self, event: str, document: WorkspaceDocument | None, value=None) -> None: ...
+    def on_workspace_event(self, event: WorkspaceEvent) -> None: ...
     def navigation_units(self, document: WorkspaceDocument) -> Sequence[int] | None: ...
-    def toolbar_action(self, document: WorkspaceDocument) -> tuple[str, bool, str] | None: ...
+    def toolbar_action(self, document: WorkspaceDocument) -> WorkspaceToolbarAction | None: ...
     def close(self) -> None: ...
 
 
@@ -262,6 +298,7 @@ class AddonRuntime:
         self.shortcuts: dict[str, str] = {}
         self.has_navigation_actions = False
         self._sessions: dict[str, tuple[Addon, WorkspaceSession]] = {}
+        self._typed_events = False
         self._providers: tuple[Addon, ...] | None = None
 
     def refresh_providers(self):
@@ -295,6 +332,11 @@ class AddonRuntime:
                     logging.getLogger(__name__).exception("Cannot activate workspace add-on %s", item.id)
 
         commands = [item for item, _ in self._sessions.values() if "command" in item.contributes]
+        typed_events = any(item.api_version >= 7 for item, _ in self._sessions.values())
+        if typed_events != self._typed_events:
+            self._typed_events = typed_events
+            for document in self.application.workspace_documents():
+                document._event_baseline = document.capture() if typed_events else None
         self.has_navigation_actions = any(item.api_version >= 4 for item in commands)
         keys = Counter(item.shortcut_key for item in commands)
         self.shortcuts = {item.shortcut_key: item.id for item in commands
@@ -302,7 +344,7 @@ class AddonRuntime:
         for item, session in activated:
             try:
                 # Its routing hooks are registered before attaching to already-open groups.
-                session.event("groups_changed", None, None)
+                self._dispatch(item, session, WorkspaceEvent(WorkspaceEventKind.GROUPS_CHANGED, None))
             except Exception:
                 logging.getLogger(__name__).exception("Cannot initialize document groups for %s", item.id)
 
@@ -317,13 +359,32 @@ class AddonRuntime:
             self.refresh_providers()
         return "window_sync" not in self._sessions
 
-    def event(self, event: str, document: WorkspaceDocument | None, value=None):
-        self.basic_sync.event(event, document, value)
-        for item, session in self._workspace_hooks():
+    @staticmethod
+    def _dispatch(item, session, event: WorkspaceEvent):
+        if item.api_version >= 7:
+            session.on_workspace_event(event)
+        else:
+            session.event(event.kind.value, event.document, event.settings)
+
+    def event(self, kind: WorkspaceEventKind, document: WorkspaceDocument | None, settings=None, *,
+              changed_fields: frozenset[str] = frozenset()):
+        kind = WorkspaceEventKind(kind)
+        sessions = tuple(self._workspace_hooks())
+        state = None
+        if self._typed_events and document is not None and kind in (WorkspaceEventKind.READY, WorkspaceEventKind.CHANGED):
+            previous = document._event_baseline
+            state = document.capture()
+            if kind == WorkspaceEventKind.CHANGED:
+                changed_fields = (state.local_changed_fields(previous) if previous is not None
+                                  else PAIR_SYNC_ALL_FIELDS | {"sync_fields"})
+            document._event_baseline = state
+        event = WorkspaceEvent(kind, document, changed_fields, state, settings)
+        self.basic_sync.on_workspace_event(event)
+        for item, session in sessions:
             try:
-                session.event(event, document, value)
+                self._dispatch(item, session, event)
             except Exception:
-                logging.getLogger(__name__).exception("Cannot dispatch %s to %s", event, item.id)
+                logging.getLogger(__name__).exception("Cannot dispatch %s to %s", kind, item.id)
 
     def navigation_units(self, document: WorkspaceDocument):
         fields = self.application.root._rfm_settings.sync_fields
@@ -371,6 +432,17 @@ class AddonRuntime:
             self.application.active_workspace_document, self.application.refresh_workspace_controls,
             self.application.set_document_group, self.application.leave_document_group,
         )
+
+    def output_providers(self) -> tuple[Addon, ...]:
+        return tuple(sorted((item for item in self.store.installed().values()
+                             if item.compatible and item.output_enabled and "output_workspace" in item.contributes),
+                            key=lambda item: item.name.casefold()))
+
+    def open_output(self, provider: Addon, request):
+        current = self.store.installed().get(provider.id)
+        if current != provider or not provider.compatible or not provider.output_enabled or "output_workspace" not in provider.contributes:
+            raise ValueError("This output workspace changed. Choose Export Figures again.")
+        return self.store.load_module(provider).open_output(request)
 
     def open_command(self, key: str, *, workspace_action: bool = False):
         if workspace_action:

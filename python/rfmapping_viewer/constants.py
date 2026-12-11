@@ -36,7 +36,7 @@ PROBE_POSITION_FILETYPES = (
     ("CSV document", "*.csv"),
     ("All files", "*.*"),
 )
-APP_VERSION = "1.12.7"
+APP_VERSION = "1.12.8"
 APP_EDITION = "Full"
 APP_DISPLAY_VERSION = APP_VERSION
 INNER_BLANK_ROWS = 4
@@ -70,6 +70,7 @@ VIEWER_TABS = {
     "results": "RF Results",
 }
 PALETTES = ("Gray", "Viridis", "Inferno")
+RF_DIFFERENCE_PALETTE = "Blue-White-Red"
 POLAR_RADIUS_MODES = ("MATLAB row 1 inner", "Display bottom inner")
 WAVEFORM_CHANNEL_MODE_LABELS = {
     "same_x_column": "Same x column",

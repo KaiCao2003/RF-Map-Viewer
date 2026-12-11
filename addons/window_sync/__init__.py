@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, replace
 
+from rfmapping_viewer.addon_api import WorkspaceEvent, WorkspaceEventKind as EventKind, WorkspaceToolbarAction
+
 from .picker import SyncGroupPicker
 
 
@@ -54,14 +56,14 @@ class WindowSync:
         enabled = len(self.host.workspace_documents()) >= 2
         title = f"Sync · {doc.tab_group.name}…" if doc.tab_group is not None else "Sync…"
         if group is None:
-            return title, enabled, ""
+            return WorkspaceToolbarAction(title, enabled)
         first, *others = group.baselines
         warnings = []
         if any(peer.unit_ids != first.unit_ids for peer in others):
             warnings.append("Unit lists differ · Missing units: N/A")
         if any(peer.grid_axes != first.grid_axes for peer in others):
             warnings.append("Cell selection uses source indices; spatial coordinates differ")
-        return title, enabled, "\n".join(warnings)
+        return WorkspaceToolbarAction(title, enabled, "\n".join(warnings))
 
     def navigation_units(self, doc):
         group = self.group_for(doc)
@@ -131,8 +133,7 @@ class WindowSync:
         finally:
             group.broadcasting = False
 
-    def _publish(self, group, source):
-        state = source.capture()
+    def _publish(self, group, source, state):
         fields = state.changed_fields(group.baselines[source])
         if not fields:
             return
@@ -168,17 +169,18 @@ class WindowSync:
         finally:
             group.broadcasting = False
 
-    def event(self, event, doc, value=None):
-        if event in ("groups_changed", "closed", "ready"):
+    def on_workspace_event(self, event: WorkspaceEvent):
+        doc = event.document
+        if event.kind in (EventKind.GROUPS_CHANGED, EventKind.CLOSED, EventKind.READY):
             ready = self.host.workspace_documents()
-            self._update_groups(ready, reloaded=doc if event == "ready" else None)
+            self._update_groups(ready, reloaded=doc if event.kind == EventKind.READY else None)
             if self.picker is not None:
                 if self.picker.owner not in ready or len(ready) < 2:
                     self.picker.destroy()
                 else:
                     self.picker.refresh_documents(ready)
             return
-        if event == "units_changed" and doc is None:
+        if event.kind == EventKind.UNITS_CHANGED and event.scope == "workspace":
             for group in self.states.values():
                 if not group.broadcasting:
                     self._reconcile(group)
@@ -186,12 +188,12 @@ class WindowSync:
             return
         group = self.group_for(doc)
         if group is not None and not group.broadcasting:
-            if event == "changed":
-                self._publish(group, doc)
-            elif event == "units_changed":
+            if event.kind == EventKind.CHANGED:
+                self._publish(group, doc, event.state or doc.capture())
+            elif event.kind == EventKind.UNITS_CHANGED:
                 self._reconcile(group)
-            elif event == "settings":
-                self._settings_changed(group, doc, value)
+            elif event.kind == EventKind.SETTINGS:
+                self._settings_changed(group, doc, event.settings)
 
     def close(self):
         if self.picker is not None:

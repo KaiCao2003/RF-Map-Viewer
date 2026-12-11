@@ -19,8 +19,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download addons-v1.2.0 --pattern 'addons-v2.json' --pattern '*.zip' --dir "$RUNNER_TEMP/addons-api3"
-          python release/build_addons.py dist/addons --previous "$RUNNER_TEMP/addons-api3"
+          gh release download addons-v1.5.0 --pattern 'addons-v?.json' --pattern '*.zip' --dir "$RUNNER_TEMP/previous-addons"
+          python release/build_addons.py dist/addons --previous "$RUNNER_TEMP/previous-addons"
       - name: Publish catalog
         env:
           GH_TOKEN: ${{ github.token }}

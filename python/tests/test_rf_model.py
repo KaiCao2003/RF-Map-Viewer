@@ -13,8 +13,9 @@ from gui_test_support import base_payload, current_rf_payload, write_payload
 
 class RFMappingReloadCompanionTests(unittest.TestCase):
     def test_retained_companions_keep_loaded_objects_and_original_export_identities(self) -> None:
-        from test_gui_figure_export import _write_waveform_fixture
-        from rfmapping_viewer.figure_composer import FigureExportWindow
+        from test_gui_figure_export import _write_waveform_fixture, _snapshot
+        from rfmapping_viewer.figure_export import ExportPage, PlotKind, PlotSpec
+        from rfmapping_viewer.figure_output import FigureOutputSession
 
         directory, fixture_path = write_payload(base_payload())
         self.addCleanup(directory.cleanup)
@@ -46,12 +47,13 @@ class RFMappingReloadCompanionTests(unittest.TestCase):
         self.assertIsNone(data.hd_tuning_error)
         self.assertIsNone(data.probe_geometry_error)
         self.assertIsNone(data.waveform_error)
-        composer = SimpleNamespace(data=data)
-        FigureExportWindow._verify_export_inputs(composer)
+        output = FigureOutputSession(data, _snapshot())
+        batch = output.prepare_export((42,), (ExportPage("HD", (PlotSpec(PlotKind.HD_LINE),)),))
+        batch.verify_inputs()
         tuning_path.write_text("incomplete replacement", encoding="utf-8")
         self.assertIs(data.hd_tuning(), tuning)
         with self.assertRaisesRegex(RuntimeError, "changed after it was loaded"):
-            FigureExportWindow._verify_export_inputs(composer)
+            batch.verify_inputs()
 
     def test_missing_previous_companion_does_not_replace_loaded_data(self) -> None:
         directory, path = write_payload(base_payload())

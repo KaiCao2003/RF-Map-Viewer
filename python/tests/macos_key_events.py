@@ -79,6 +79,11 @@ def window_number(widget) -> int:
     return send(window, b"windowNumber", ctypes.c_long)
 
 
+def key_window_number() -> int | None:
+    _objc, send, _application, window = _native_dispatch(require_key_window=False)
+    return send(window, b"windowNumber", ctypes.c_long) if window else None
+
+
 def close_window(widget) -> None:
     objc, send, _application, window = _native_widget_dispatch(widget)
     # Dispatch while Tk drains the Cocoa loop, so Python callbacks enter through Tk.

@@ -18,14 +18,16 @@ from rfmapping_viewer.addon_document import document_snapshot
 def test_snapshot_preserves_explicit_ids_and_uses_loaded_companions():
     data = SimpleNamespace(path=Path("session/Probe2/review_shank-0.json"), metadata={},
                            _waveform_store=None, source_identity=None)
-    geometry = SimpleNamespace(probe_name="ProbeB", channels=[
+    geometry = SimpleNamespace(probe_name="ProbeB", positions_path=None, channels_path=None, channels=[
         SimpleNamespace(shank_id=3), SimpleNamespace(shank_id=1),
     ])
     assert document_snapshot(data, geometry) == AddonDocument(data.path, "Probe2", (0,))
+    data.path = Path("session/recordingProbeB/rf.json")
+    assert document_snapshot(data, None).probe_name == "ProbeB"
     data.path = Path("session/rf.json")
     assert document_snapshot(data, geometry) == AddonDocument(data.path, "ProbeB", (1, 3))
     assert document_snapshot(data, None) == AddonDocument(data.path, None, ())
-    data._waveform_store = SimpleNamespace(manifest={"session": {"probe": "A"}},
+    data._waveform_store = SimpleNamespace(manifest={"session": {"probe": "A"}}, manifest_path=None,
                                            channels=[SimpleNamespace(shank_id=0)])
     assert document_snapshot(data, None) == AddonDocument(data.path, "ProbeA", (0,))
     data.metadata = {"probeNumber": 0, "shankIds": [2, 1, 2]}

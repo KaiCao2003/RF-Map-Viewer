@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-import rfmapping_viewer.figure_composer as composer_module
-import rfmapping_viewer.figure_export as renderer
+from addons.advanced_output import studio as composer_module
+from rfmapping_viewer.figure_rendering import drawing, traces
 from rfmapping_viewer.constants import VALUE_MODE_RATE
 from rfmapping_viewer.figure_composer import GUIFigureDataProvider
 from rfmapping_viewer.figure_export import (
@@ -30,12 +30,13 @@ def test_composer_keeps_previewed_hd_input_and_hash_after_viewer_switch(viewer, 
     viewer._open_figure_exporter()
     window = viewer._figure_export_window
     raw = (ExportPage("HD", (PlotSpec(PlotKind.HD_LINE),)),)
-    _, _, preview = window._preview_context((17,), raw, lambda: False)
+    preview = window.output.prepare_preview(17, raw[0]).provider
     expected = preview(17, raw[0].plots[0]).data["rates"]
     assert expected and expected == pytest.approx([1] * len(expected))
     viewer.data.attach_hd_tuning(curves[1])
 
-    pages, manifest, export = window._freeze_context((17,), raw)
+    batch = window.output.prepare_export((17,), raw)
+    pages, manifest, export = batch.pages, batch.metadata, batch.provider
     assert export(17, pages[0].plots[0]).data["rates"] == pytest.approx(expected)
     identity, = [item for item in manifest["companions"] if item["kind"] == "headDirection"]
     assert identity["path"] == str(curves[0])
@@ -125,8 +126,8 @@ def test_sparse_hd_curve_exports_multiple_units(tmp_path):
 
 
 @pytest.mark.parametrize("kind,draw_plot", [
-    (PlotKind.HD_LINE, renderer._draw_line),
-    (PlotKind.HD_POLAR, renderer._draw_polar_line),
+    (PlotKind.HD_LINE, traces.draw_line),
+    (PlotKind.HD_POLAR, traces.draw_polar_line),
 ])
 def test_hd_gaps_have_no_interpolated_line_and_empty_curve_is_labeled(kind, draw_plot, monkeypatch):
     options = {"show_axes": False, "color": "#ff0044"}
@@ -140,7 +141,7 @@ def test_hd_gaps_have_no_interpolated_line_and_empty_curve_is_labeled(kind, draw
         assert not ink[85:115, 85:115].any()
 
         labels = []
-        monkeypatch.setattr(renderer, "_draw_unavailable", lambda _draw, _box, message: labels.append(message))
+        monkeypatch.setattr(drawing, "draw_unavailable", lambda _draw, _box, message: labels.append(message))
         empty = replace(plot, data={"angles_deg": [0, 90], "rates": [None, float("nan")]})
         draw_plot(draw, (0, 0, 200, 200), empty)
         assert labels == ["No sampled HD directions"]

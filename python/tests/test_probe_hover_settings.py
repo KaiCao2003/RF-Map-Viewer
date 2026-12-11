@@ -15,7 +15,7 @@ def test_probe_hover_preference_round_trips():
 
 def test_probe_hover_setting_saves_clears_tooltip_and_can_be_reenabled(make_viewer):
     viewer = make_viewer()
-    point = viewer._probe_to_canvas(7.5, 120.0)
+    point = viewer.probe_plot.projection.pixels(7.5, 120.0)
     assert point is not None
     event = SimpleNamespace(x=point[0], y=point[1])
     viewer._on_probe_motion(event)

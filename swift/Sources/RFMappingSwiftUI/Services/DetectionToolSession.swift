@@ -1,0 +1,105 @@
+import Foundation
+
+struct RFDetectionPreview: Codable, Equatable {
+    struct Cell: Codable, Equatable {
+        let y: Int
+        let x: Int
+        let overlap: Bool
+        let center: Bool
+    }
+
+    let revision: UUID
+    let unitID: Int?
+    let rangeSeconds: [Double]
+    let cells: [Cell]
+}
+
+/// Each editor exchanges only selection and display coordinates with its own
+/// document. The packaged analysis code retains ownership of results and Save As.
+@MainActor
+final class DetectionToolSession {
+    private struct Selection: Codable, Equatable {
+        let unitID: Int?
+        let startMS: Double
+        let endMS: Double
+        let subtraction: Bool
+        var revision = UUID()
+
+        func matches(_ other: Self) -> Bool {
+            unitID == other.unitID && startMS == other.startMS && endMS == other.endMS && subtraction == other.subtraction
+        }
+    }
+
+    private var directory: URL?
+    private var watcher: DispatchSourceFileSystemObject?
+    private var selection: Selection?
+    private weak var store: RFMappingStore?
+    private weak var document: RFMappingData?
+
+    func start(for store: RFMappingStore) throws -> URL {
+        close()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("RFDetection-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                               attributes: [.posixPermissions: 0o700])
+        self.directory = directory
+        self.store = store
+        document = store.data
+        do {
+            try writeSelection()
+            let descriptor = Darwin.open(directory.path, O_EVTONLY)
+            guard descriptor >= 0 else { throw POSIXError(.EIO) }
+            let watcher = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: .write, queue: .main)
+            watcher.setEventHandler { [weak self] in self?.readPreview() }
+            watcher.setCancelHandler { Darwin.close(descriptor) }
+            self.watcher = watcher
+            watcher.resume()
+            return directory
+        } catch {
+            close()
+            throw error
+        }
+    }
+
+    func selectionChanged() {
+        guard directory != nil else { return }
+        guard document === store?.data else { close(); return }
+        do { try writeSelection() }
+        catch { store?.errorMessage = error.localizedDescription; close() }
+    }
+
+    private func writeSelection() throws {
+        guard let directory, let store else { return }
+        let (start, end) = store.plotTimeBoundsMS()
+        let next = Selection(unitID: store.selectedUnitID, startMS: start, endMS: end, subtraction: store.rfSubtractEnabled)
+        if selection?.matches(next) == true { return }
+        try JSONEncoder().encode(next).write(to: directory.appendingPathComponent("selection.json"), options: .atomic)
+        selection = next
+        store.detectedRFPreview = nil
+    }
+
+    private func readPreview() {
+        guard let directory, let store, let data = store.data, data === document,
+              let bytes = try? Data(contentsOf: directory.appendingPathComponent("preview.json")),
+              let preview = try? JSONDecoder().decode(RFDetectionPreview.self, from: bytes),
+              let selection, selection.revision == preview.revision else { return }
+        guard let unit = preview.unitID else { store.detectedRFPreview = nil; return }
+        guard unit == selection.unitID, !selection.subtraction, preview.rangeSeconds.count == 2,
+              abs(1000 * preview.rangeSeconds[0] - selection.startMS) < 1e-6,
+              abs(1000 * preview.rangeSeconds[1] - selection.endMS) < 1e-6,
+              preview.cells.allSatisfy({ (0..<data.nY).contains($0.y) && (0..<data.nX).contains($0.x) }) else { return }
+        store.detectedRFPreview = preview
+        store.selectedTab = .rf
+    }
+
+    func close(ifCurrent expected: URL? = nil) {
+        if let expected, expected.path != directory?.path { return }
+        watcher?.cancel()
+        watcher = nil
+        if let directory { try? FileManager.default.removeItem(at: directory) }
+        directory = nil
+        selection = nil
+        store?.detectedRFPreview = nil
+        store = nil
+        document = nil
+    }
+}

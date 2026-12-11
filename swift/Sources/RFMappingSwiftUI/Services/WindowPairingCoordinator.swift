@@ -25,8 +25,6 @@ enum WindowPairingEligibility: Equatable, Sendable {
 @MainActor
 @Observable
 final class WindowPairingCoordinator {
-    static let shared = WindowPairingCoordinator()
-
     private final class WeakStore {
         weak var value: RFMappingStore?
 
@@ -41,6 +39,43 @@ final class WindowPairingCoordinator {
     @ObservationIgnored private var applyingStateToStoreIDs: Set<UUID> = []
     @ObservationIgnored private var cachedEligibility: WindowPairingEligibility =
         .noSecondWindow(loadedWindowCount: 0)
+
+    let scopeID = UUID()
+    var settings = WindowSyncSettings()
+    @ObservationIgnored var stimulusLayersChanged: ((OverlayStimulus, Set<RFOverlayLayer>) -> Void)?
+
+    private func stimulus(for store: RFMappingStore) -> OverlayStimulus? {
+        guard let data = store.data else { return nil }
+        return OverlayStimulus(url: data.url, metadata: data.metadata)
+    }
+
+    func refreshStimulusLayers(_ newSettings: WindowSyncSettings) {
+        settings = newSettings
+        guard isPairingEnabled else { return }
+        for (id, store) in loadedStores() {
+            store.usesStimulusOverlay = settings.fields.contains(.overlayLayers) && stimulus(for: store) != nil
+            guard store.usesStimulusOverlay else { continue }
+            guard let type = stimulus(for: store) else { continue }
+            store.overlayLayers = settings[type]
+            expectedAppliedStates[id] = store.viewerSyncState
+        }
+    }
+
+    func applySettings(_ newSettings: WindowSyncSettings, from sourceID: UUID) {
+        let added = newSettings.fields.subtracting(settings.fields)
+        settings = newSettings
+        loadedStores().forEach { $0.value.sharesUnitSelection = settings.fields.contains(.unit) }
+        guard isPairingEnabled, let source = stores[sourceID]?.value else { return }
+        if !settings.fields.contains(.unit) {
+            loadedStores().forEach { $0.value.setPairedUnitIDs(nil) }
+        } else if added.contains(.unit) { updatePairedUnitUnion() }
+        let state = source.viewerSyncState
+        canonicalState = canonicalState?.merging(state, fields: added) ?? state
+        if !added.isEmpty { broadcast(state, fields: added, excluding: sourceID) }
+        refreshStimulusLayers(newSettings)
+        if added.contains(.unit) { reconcilePairedQualityUnionAndSelection() }
+        for (id, store) in loadedStores() { expectedAppliedStates[id] = store.viewerSyncState }
+    }
 
     private(set) var isPairingEnabled = false
     private(set) var statusRevision = 0
@@ -109,7 +144,11 @@ final class WindowPairingCoordinator {
         let state = source.viewerSyncState
         canonicalState = state
         expectedAppliedStates.removeAll(keepingCapacity: true)
-        expectedAppliedStates[sourceID] = state
+        if settings.fields.contains(.overlayLayers), let type = stimulus(for: source) {
+            source.usesStimulusOverlay = true
+            source.overlayLayers = settings[type]
+        }
+        expectedAppliedStates[sourceID] = source.viewerSyncState
         broadcast(state, fields: .all, excluding: sourceID)
         reconcilePairedQualityUnionAndSelection()
         statusRevision &+= 1
@@ -134,9 +173,17 @@ final class WindowPairingCoordinator {
             return
         }
 
-        let changedFields = baseline.map(state.changedFields) ?? .all
-        guard !changedFields.isEmpty else { return }
+        var changedFields = (baseline.map(state.changedFields) ?? .all).intersection(settings.fields)
         expectedAppliedStates[sourceID] = state
+        guard !changedFields.isEmpty else { return }
+        if changedFields.contains(.overlayLayers), let store = stores[sourceID]?.value, let type = stimulus(for: store) {
+            settings[type] = state.overlayLayers
+            if let stimulusLayersChanged { stimulusLayersChanged(type, state.overlayLayers) }
+            else { refreshStimulusLayers(settings) }
+            // A bar/square profile never replaces the shared fallback on an unidentified stimulus.
+            changedFields.remove(.overlayLayers)
+            if changedFields.isEmpty { return }
+        }
         canonicalState = canonicalState?.merging(state, fields: changedFields) ?? state
         broadcast(state, fields: changedFields, excluding: sourceID)
         if changedFields.contains(.plotRange) {
@@ -254,7 +301,13 @@ final class WindowPairingCoordinator {
     ) {
         applyingStateToStoreIDs.insert(id)
         defer { applyingStateToStoreIDs.remove(id) }
-        store.applyViewerSyncState(state, fields: fields)
+        let shared = fields.intersection(settings.fields)
+        var outgoing = state
+        if shared.contains(.overlayLayers), let type = stimulus(for: store) {
+            store.usesStimulusOverlay = true
+            outgoing.overlayLayers = settings[type]
+        }
+        store.applyViewerSyncState(outgoing, fields: shared)
         expectedAppliedStates[id] = store.viewerSyncState
     }
 
@@ -274,7 +327,7 @@ final class WindowPairingCoordinator {
     }
 
     private func updatePairedUnitUnion() {
-        guard isPairingEnabled else { return }
+        guard settings.fields.contains(.unit), isPairingEnabled else { return }
         let union = sortedUnitIDUnion()
         loadedStores().forEach { $0.value.setPairedUnitIDs(union) }
     }
@@ -283,7 +336,7 @@ final class WindowPairingCoordinator {
     /// resolves one canonical shared selection. Callers that apply plot-range
     /// state must invoke this only after every target has finished applying it.
     private func reconcilePairedQualityUnionAndSelection() {
-        guard isPairingEnabled else { return }
+        guard settings.fields.contains(.unit), isPairingEnabled else { return }
         updatePairedUnitUnion()
         let loaded = loadedStores()
         let union = sortedUnitIDUnion()

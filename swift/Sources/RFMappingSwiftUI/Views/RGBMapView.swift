@@ -3,6 +3,7 @@ import SwiftUI
 
 struct RGBMapView: View {
     @Bindable var store: RFMappingStore
+    var forExport = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -20,7 +21,9 @@ struct RGBMapView: View {
                             layout: layout
                         )
                     }
-                    PolarInteractionLayer(store: store, layout: layout, size: size)
+                    if !forExport {
+                        PolarInteractionLayer(store: store, layout: layout, size: size)
+                    }
                 }
                 .accessibilityRepresentation { accessibilityRepresentation(rgb: rgb) }
             } else {
@@ -40,7 +43,9 @@ struct RGBMapView: View {
                             drawInteraction: false
                         )
                     }
-                    RectangularPlotInteractionLayer(store: store, layout: layout, size: size)
+                    if !forExport {
+                        RectangularPlotInteractionLayer(store: store, layout: layout, size: size)
+                    }
                 }
                 .accessibilityRepresentation { accessibilityRepresentation(rgb: rgb) }
             }
@@ -71,16 +76,6 @@ struct RGBMapView: View {
             }
         )
     }
-}
-
-struct RGBPlot {
-    let total: OptionalMatrix
-    let delay: OptionalMatrix
-    let entropy: OptionalMatrix
-    let reference: HeatmapPlot
-    let maxTotal: Double
-    let minDelay: Double
-    let delaySpan: Double
 }
 
 private func drawRGB(

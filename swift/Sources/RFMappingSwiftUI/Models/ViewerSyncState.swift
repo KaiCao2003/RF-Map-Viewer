@@ -1,6 +1,6 @@
 import Foundation
 
-struct ViewerSyncFields: OptionSet, Sendable {
+struct ViewerSyncFields: OptionSet, Codable, Sendable {
     let rawValue: UInt32
 
     static let unit = Self(rawValue: 1 << 0)
@@ -22,8 +22,12 @@ struct ViewerSyncFields: OptionSet, Sendable {
     static let selectedCell = Self(rawValue: 1 << 16)
     static let timelineScroll = Self(rawValue: 1 << 17)
 
-    static let companionDisplay = Self(rawValue: 1 << 18)
-    static let overlay = Self(rawValue: 1 << 19)
+    static let tuningDisplay = Self(rawValue: 1 << 18)
+    static let panelOptions = Self(rawValue: 1 << 21)
+    static let companionDisplay: Self = [.tuningDisplay, .panelOptions]
+    static let overlayVisibility = Self(rawValue: 1 << 19)
+    static let overlayLayers = Self(rawValue: 1 << 20)
+    static let overlay: Self = [.overlayVisibility, .overlayLayers]
 
     static let all: Self = [
         .unit, .valueMode, .activeTime, .timelineSelection, .plotRange,
@@ -39,28 +43,28 @@ struct ViewerSyncFields: OptionSet, Sendable {
 struct ViewerSyncState: Equatable, Sendable {
     /// Unit identity, not a file-local array position. A paired target may not
     /// contain this ID and then deliberately enters its N/A state.
-    let unitID: Int
-    let valueMode: ResponseValueMode
+    var unitID: Int
+    var valueMode: ResponseValueMode
     /// Physical time is authoritative because paired files may have different
     /// time axes, grouping, spatial grids, and unit lists.
-    let activeTimeMS: Double
-    let rangeStartMS: Double
-    let rangeEndMS: Double
-    let plotRangeStartMS: Double
-    let plotRangeEndMS: Double
-    let timeResolutionMS: Double
-    let xBins: Int
-    let yBins: Int
-    let smoothRadius: Int
-    let flipY: Bool
-    let palette: RFPalette
-    let polarRadiusMode: PolarRadiusMode
-    let spatialPlotFormat: SpatialPlotFormat
+    var activeTimeMS: Double
+    var rangeStartMS: Double
+    var rangeEndMS: Double
+    var plotRangeStartMS: Double
+    var plotRangeEndMS: Double
+    var timeResolutionMS: Double
+    var xBins: Int
+    var yBins: Int
+    var smoothRadius: Int
+    var flipY: Bool
+    var palette: RFPalette
+    var polarRadiusMode: PolarRadiusMode
+    var spatialPlotFormat: SpatialPlotFormat
     let delayRGBMode: DelayRGBMode
     let responseFloor: Double
     let selectedTab: PlotTab
-    let selectedCell: CellRef?
-    let timelineRangeAnchorMS: Double?
+    var selectedCell: CellRef?
+    var timelineRangeAnchorMS: Double?
     let timelineScrollFraction: Double
 
     var rfSubtractEnabled = false
@@ -73,10 +77,15 @@ struct ViewerSyncState: Equatable, Sendable {
     var tuningSmoothing = true
     var tuningSigmaDegrees = HDTuningData.defaultSmoothSigma * 360 / Double(HDTuningData.defaultDisplayBins)
     var tuningSharedScale = false
+    var tuningSession = 1
+    var showWaveform = true
+    var waveformChannels = WaveformChannelMode.sameXColumn
     var showTuning = true
     var showProbe = true
     var overlayLayers: Set<RFOverlayLayer> = []
     var overlayEnabled = true
+
+    var rfMapPalette: RFMapPalette { RFMapPalette(palette, subtract: rfSubtractEnabled) }
 
     var tuningSigmaInReferenceBins: Double {
         tuningSigmaDegrees * Double(HDTuningData.defaultDisplayBins) / 360
@@ -117,12 +126,11 @@ struct ViewerSyncState: Equatable, Sendable {
         if tuningStyle != baseline.tuningStyle || tuningLayout != baseline.tuningLayout
             || tuningBins != baseline.tuningBins || tuningSmoothing != baseline.tuningSmoothing
             || tuningSigmaDegrees != baseline.tuningSigmaDegrees || tuningSharedScale != baseline.tuningSharedScale
-            || showTuning != baseline.showTuning || showProbe != baseline.showProbe {
-            fields.insert(.companionDisplay)
-        }
-        if overlayLayers != baseline.overlayLayers || overlayEnabled != baseline.overlayEnabled {
-            fields.insert(.overlay)
-        }
+            || tuningSession != baseline.tuningSession { fields.insert(.tuningDisplay) }
+        if showTuning != baseline.showTuning || showProbe != baseline.showProbe || showWaveform != baseline.showWaveform
+            || waveformChannels != baseline.waveformChannels { fields.insert(.panelOptions) }
+        if overlayLayers != baseline.overlayLayers { fields.insert(.overlayLayers) }
+        if overlayEnabled != baseline.overlayEnabled { fields.insert(.overlayVisibility) }
         return fields
     }
 
@@ -156,51 +164,26 @@ struct ViewerSyncState: Equatable, Sendable {
             rfSubtractEnabled: fields.contains(.plotRange) ? incoming.rfSubtractEnabled : rfSubtractEnabled,
             subtractRangeStartMS: fields.contains(.plotRange) ? incoming.subtractRangeStartMS : subtractRangeStartMS,
             subtractRangeEndMS: fields.contains(.plotRange) ? incoming.subtractRangeEndMS : subtractRangeEndMS,
-            tuningStyle: fields.contains(.companionDisplay) ? incoming.tuningStyle : tuningStyle,
-            tuningLayout: fields.contains(.companionDisplay) ? incoming.tuningLayout : tuningLayout,
-            tuningBins: fields.contains(.companionDisplay) ? incoming.tuningBins : tuningBins,
-            tuningSmoothing: fields.contains(.companionDisplay) ? incoming.tuningSmoothing : tuningSmoothing,
-            tuningSigmaDegrees: fields.contains(.companionDisplay) ? incoming.tuningSigmaDegrees : tuningSigmaDegrees,
-            tuningSharedScale: fields.contains(.companionDisplay) ? incoming.tuningSharedScale : tuningSharedScale,
-            showTuning: fields.contains(.companionDisplay) ? incoming.showTuning : showTuning,
-            showProbe: fields.contains(.companionDisplay) ? incoming.showProbe : showProbe,
-            overlayLayers: fields.contains(.overlay) ? incoming.overlayLayers : overlayLayers,
-            overlayEnabled: fields.contains(.overlay) ? incoming.overlayEnabled : overlayEnabled
+            tuningStyle: fields.contains(.tuningDisplay) ? incoming.tuningStyle : tuningStyle,
+            tuningLayout: fields.contains(.tuningDisplay) ? incoming.tuningLayout : tuningLayout,
+            tuningBins: fields.contains(.tuningDisplay) ? incoming.tuningBins : tuningBins,
+            tuningSmoothing: fields.contains(.tuningDisplay) ? incoming.tuningSmoothing : tuningSmoothing,
+            tuningSigmaDegrees: fields.contains(.tuningDisplay) ? incoming.tuningSigmaDegrees : tuningSigmaDegrees,
+            tuningSharedScale: fields.contains(.tuningDisplay) ? incoming.tuningSharedScale : tuningSharedScale,
+            tuningSession: fields.contains(.tuningDisplay) ? incoming.tuningSession : tuningSession,
+            showWaveform: fields.contains(.panelOptions) ? incoming.showWaveform : showWaveform,
+            waveformChannels: fields.contains(.panelOptions) ? incoming.waveformChannels : waveformChannels,
+            showTuning: fields.contains(.panelOptions) ? incoming.showTuning : showTuning,
+            showProbe: fields.contains(.panelOptions) ? incoming.showProbe : showProbe,
+            overlayLayers: fields.contains(.overlayLayers) ? incoming.overlayLayers : overlayLayers,
+            overlayEnabled: fields.contains(.overlayVisibility) ? incoming.overlayEnabled : overlayEnabled
         )
     }
 
     func replacingUnitID(_ unitID: Int) -> ViewerSyncState {
-        ViewerSyncState(
-            unitID: unitID,
-            valueMode: valueMode,
-            activeTimeMS: activeTimeMS,
-            rangeStartMS: rangeStartMS,
-            rangeEndMS: rangeEndMS,
-            plotRangeStartMS: plotRangeStartMS,
-            plotRangeEndMS: plotRangeEndMS,
-            timeResolutionMS: timeResolutionMS,
-            xBins: xBins,
-            yBins: yBins,
-            smoothRadius: smoothRadius,
-            flipY: flipY,
-            palette: palette,
-            polarRadiusMode: polarRadiusMode,
-            spatialPlotFormat: spatialPlotFormat,
-            delayRGBMode: delayRGBMode,
-            responseFloor: responseFloor,
-            selectedTab: selectedTab,
-            selectedCell: selectedCell,
-            timelineRangeAnchorMS: timelineRangeAnchorMS,
-            timelineScrollFraction: timelineScrollFraction,
-            rfSubtractEnabled: rfSubtractEnabled,
-            subtractRangeStartMS: subtractRangeStartMS,
-            subtractRangeEndMS: subtractRangeEndMS,
-            tuningStyle: tuningStyle, tuningLayout: tuningLayout, tuningBins: tuningBins,
-            tuningSmoothing: tuningSmoothing, tuningSigmaDegrees: tuningSigmaDegrees,
-            tuningSharedScale: tuningSharedScale, showTuning: showTuning, showProbe: showProbe,
-            overlayLayers: overlayLayers,
-            overlayEnabled: overlayEnabled
-        )
+        var state = self
+        state.unitID = unitID
+        return state
     }
 
     func matchesAppliedState(_ other: ViewerSyncState) -> Bool {

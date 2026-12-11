@@ -4,6 +4,8 @@ import SwiftUI
 struct PolarMapView: View {
     @Bindable var store: RFMappingStore
     let kind: HeatmapKind
+    var forExport = false
+    var rfValueRange: FigureScalarRange? = nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -22,11 +24,15 @@ struct PolarMapView: View {
                         kind: kind,
                         drawInteraction: false
                     )
-                    if kind != .delay {
-                        drawSavedRFPolar(context: &context, store: store, layout: layout, resultOnly: kind == .results)
+                    if !forExport && kind != .delay {
+                        drawRFOverlays(context: &context, grid: NativeOverlayGrid(layout: layout, reversed: store.polarRadiusMode == .displayBottomInner && !store.flipY),
+                                       cells: store.savedOverlayCells, preview: store.detectedRFPreview,
+                                       settings: store.displayDefaults, resultOnly: kind == .results)
                     }
                 }
-                PolarInteractionLayer(store: store, layout: layout, size: size)
+                if !forExport {
+                    PolarInteractionLayer(store: store, layout: layout, size: size)
+                }
             }
             .accessibilityRepresentation {
                 SpatialPlotAccessibilityRepresentation(
@@ -51,7 +57,7 @@ struct PolarMapView: View {
     private var cachedPlot: HeatmapPlot {
         switch kind {
         case .rf:
-            store.currentHeatmapPlot()
+            store.currentHeatmapPlot().withRange(rfValueRange)
         case .results:
             store.resultsHeatmapPlot()
         case .delay:
@@ -197,7 +203,7 @@ private func drawPolar(
             let value = plot.matrix[displayRow][col]
             let fill = isDelay
                 ? delayColor(value, low: plot.low, high: plot.high)
-                : paletteColor(value, low: plot.low, high: plot.high, palette: store.palette)
+                : store.rfMapPalette.color(value, low: plot.low, high: plot.high)
             let path = polarCellPath(
                 center: layout.center,
                 scale: layout.scale,
@@ -246,7 +252,7 @@ private func drawPolar(
         height: min(220, outer * 2),
         low: plot.low,
         high: plot.high,
-        palette: isDelay ? nil : store.palette,
+        palette: isDelay ? nil : store.rfMapPalette,
         suffix: isDelay ? " ms" : store.valueMode.suffix
     ) }
 }

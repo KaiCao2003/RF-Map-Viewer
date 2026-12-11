@@ -1,10 +1,13 @@
 """Document-scoped Detect RF command."""
 
+from rfmapping_viewer.addon_api import WorkspaceEvent, WorkspaceEventKind as EventKind
+
 
 class DetectionSession:
     def __init__(self, host):
         self.host = host
         self.windows = {}
+        self._refresh_after = None
 
     def open_tool(self):
         doc = self.host.active_workspace_document()
@@ -27,13 +30,20 @@ class DetectionSession:
         window.focus_set()
         return window
 
-    def event(self, event, doc, value=None):
-        window = self.windows.get(doc)
-        if window is not None:
-            if event == "closed":
+    def on_workspace_event(self, event: WorkspaceEvent):
+        if event.kind == EventKind.CLOSED:
+            if window := self.windows.get(event.document):
                 window.destroy()
-            elif event in ("ready", "changed", "units_changed", "settings"):
-                window.refresh_context()
+        if event.kind == EventKind.CHANGED and not event.changed_fields.intersection({"unit", "rf_range", "sync_fields"}):
+            return
+        # A sync session may apply this edit to another document after our callback.
+        if self.windows and self._refresh_after is None:
+            self._refresh_after = self.host.root.after_idle(self._refresh_contexts)
+
+    def _refresh_contexts(self):
+        self._refresh_after = None
+        for window in self.windows.values():
+            window.refresh_context()
 
     def navigation_units(self, doc):
         return None
@@ -42,6 +52,9 @@ class DetectionSession:
         return None
 
     def close(self):
+        if self._refresh_after is not None:
+            self.host.root.after_cancel(self._refresh_after)
+            self._refresh_after = None
         for window in tuple(self.windows.values()):
             window.destroy()
         self.windows.clear()

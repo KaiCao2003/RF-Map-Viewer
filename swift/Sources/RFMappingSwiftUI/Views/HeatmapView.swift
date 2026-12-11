@@ -10,6 +10,8 @@ enum HeatmapKind {
 struct HeatmapView: View {
     @Bindable var store: RFMappingStore
     let kind: HeatmapKind
+    var forExport = false
+    var rfValueRange: FigureScalarRange? = nil
 
     var body: some View {
         GeometryReader { proxy in
@@ -27,17 +29,21 @@ struct HeatmapView: View {
                         layout: layout,
                         title: title,
                         subtitle: subtitle,
-                        palette: kind == .delay ? nil : store.palette,
+                        palette: kind == .delay ? nil : store.rfMapPalette,
                         valueSuffix: kind == .delay ? " ms" : store.valueMode.suffix,
                         drawLegend: kind != .results,
                         drawInteraction: false,
                         resultOnly: kind == .results
                     )
-                    if kind != .delay {
-                        drawSavedRFRectangles(context: &context, store: store, layout: layout, resultOnly: kind == .results)
+                    if !forExport && kind != .delay {
+                        drawRFOverlays(context: &context, grid: NativeOverlayGrid(layout: layout, flipY: store.flipY),
+                                       cells: store.savedOverlayCells, preview: store.detectedRFPreview,
+                                       settings: store.displayDefaults, resultOnly: kind == .results)
                     }
                 }
-                RectangularPlotInteractionLayer(store: store, layout: layout, size: size)
+                if !forExport {
+                    RectangularPlotInteractionLayer(store: store, layout: layout, size: size)
+                }
             }
             .accessibilityRepresentation {
                 SpatialPlotAccessibilityRepresentation(
@@ -62,7 +68,7 @@ struct HeatmapView: View {
     private var cachedPlot: HeatmapPlot {
         switch kind {
         case .rf:
-            return store.currentHeatmapPlot()
+            return store.currentHeatmapPlot().withRange(rfValueRange)
         case .results:
             return store.resultsHeatmapPlot()
         case .delay:

@@ -160,12 +160,12 @@ def test_published_index_discovers_extensions_and_preserves_legacy_packages(tmp_
         f"{addons.API}/git/matching-refs/tags/addons-v": json.dumps([{"ref": "refs/tags/" + tag}]),
         f"{addons.API}/releases/tags/{tag}": json.dumps({
             "tag_name": tag, "draft": False, "prerelease": False, "assets": assets}),
-        f"{addons.DOWNLOAD}/{tag}/addons-v3.json": (tmp_path / "addons-v3.json").read_bytes(),
+        f"{addons.DOWNLOAD}/{tag}/addons-api7.json": (tmp_path / "addons-api7.json").read_bytes(),
     }
     with mock.patch.object(addons, "fetch", side_effect=replies.__getitem__):
         release_tag, items = addons.catalog()
     assert release_tag == tag
-    assert items["acg"].api_version == 4
+    assert items["acg"].api_version == 7
     assert items["acg"].contributes == ("command", "workspace")
     assert items["file_labels"].contributes == ("command", "file_labels")
     assert items["window_sync"].contributes == ("command", "workspace")
@@ -174,7 +174,7 @@ def test_published_index_discovers_extensions_and_preserves_legacy_packages(tmp_
     assert all(items[key].sha256 == item.sha256 for key, item in legacy_items.items())
 
 
-def test_api3_catalog_preserves_the_previous_compatible_archive(tmp_path):
+def test_release_preserves_prior_window_sync_archives_for_each_desktop_api(tmp_path):
     from addon_test_support import ROOT
     from release.build_addons import build_addons
 
@@ -183,19 +183,26 @@ def test_api3_catalog_preserves_the_previous_compatible_archive(tmp_path):
     data = b"previously published package"
     entry = vars(release_package("window_sync")[0]) | {
         "version": "1.0.0", "asset": "window_sync-1.0.0.zip", "api_version": 3,
-        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha256": hashlib.sha256(data).hexdigest(), "contributes": ["command", "workspace"],
     }
     (previous / "addons-v2.json").write_text(json.dumps({"schema": 2, "addons": [entry]}))
     (previous / entry["asset"]).write_bytes(data)
+    grouped = entry | {"version": "1.1.0", "asset": "window_sync-1.1.0.zip", "api_version": 4,
+                       "sha256": hashlib.sha256(b"grouped sync").hexdigest()}
+    (previous / "addons-v3.json").write_text(json.dumps({"schema": 3, "addons": [grouped]}))
+    (previous / grouped["asset"]).write_bytes(b"grouped sync")
     output = tmp_path / "catalog"
     build_addons(ROOT / "addons", output, previous)
     v2 = {item["id"]: item for item in json.loads((output / "addons-v2.json").read_bytes())["addons"]}
     v3 = {item["id"]: item for item in json.loads((output / "addons-v3.json").read_bytes())["addons"]}
     assert v2["window_sync"]["sha256"] == entry["sha256"]
     assert (output / v2["window_sync"]["asset"]).read_bytes() == data
-    assert v3["window_sync"]["api_version"] == 4
-    assert v3["window_sync"]["asset"] != v2["window_sync"]["asset"]
-    assert v3["fast_switch"] == v2["fast_switch"]
+    latest = {item["id"]: item for item in json.loads((output / "addons-api7.json").read_bytes())["addons"]}
+    assert v3["window_sync"] == grouped
+    assert (output / grouped["asset"]).read_bytes() == b"grouped sync"
+    assert latest["window_sync"]["api_version"] == latest["advanced_output"]["api_version"] == 7
+    assert max(item["api_version"] for item in v2.values()) <= 3
+    assert max(item["api_version"] for item in v3.values()) <= 6
     (previous / entry["asset"]).write_bytes(b"incomplete download")
     with pytest.raises(ValueError, match="digest mismatch"):
         build_addons(ROOT / "addons", output, previous)
@@ -265,7 +272,7 @@ def test_workspace_session_handles_commands_and_is_replaced_on_update(tmp_path):
 
     assert runtime.toolbar_actions(doc) == []
     base, _ = release_package("window_sync")
-    receipts["example"] = replace(base, id="example")
+    receipts["example"] = replace(base, id="example", api_version=4)
     runtime.refresh_providers()
     runtime.refresh_providers()
     first.event.assert_called_once_with("groups_changed", None, None)
@@ -454,6 +461,7 @@ def test_shortcut_collisions_and_native_reservations_leave_commands_available(tm
 
     base, _ = release_package("fast_switch")
     app = mock.Mock()
+    app.workspace_documents.return_value = ()
     app.addons.root = tmp_path / "addons"
     receipts = {key: replace(base, id=key, shortcut=shortcut)
                 for key, shortcut in (("first", "Primary+J"), ("second", "Primary+J"), ("native", "Primary+W"))}
@@ -709,7 +717,7 @@ def test_static_official_source_updates_installed_releases_and_preserves_warning
         del entry[field]
     with mock.patch.object(addons, "fetch", return_value=json.dumps({"schema": 3, "addons": [entry]})) as fetch:
         tag, items = addons.desktop_catalog()
-    fetch.assert_called_once_with(addons.OFFICIAL_CATALOG_URL)
+    fetch.assert_called_once_with(addons.OFFICIAL_API7_CATALOG_URL)
     update = items[item.id]
     assert tag == "" and update.source_url == ""
     assert update.download_url == addons.OFFICIAL_CATALOG_URL.replace("addon_list.json", item.asset)
@@ -719,14 +727,19 @@ def test_static_official_source_updates_installed_releases_and_preserves_warning
     assert update.update_available(store.installed()[item.id])
     store.install(update, data)
     assert store.installed()[item.id] == update
-    assert addons.Addon.parse(vars(update) | {"source_url": addons.OFFICIAL_CATALOG_URL}) == update
+    for url in addons.OFFICIAL_CATALOG_URLS:
+        assert addons.Addon.parse(vars(update) | {"source_url": url}) == update
 
 
-def test_official_source_uses_github_for_network_failure_only():
-    with (mock.patch.object(addons, "fetch", side_effect=OSError("offline")),
-          mock.patch.object(addons, "catalog", return_value=("addons-v1.5.0", {})) as github):
-        assert addons.desktop_catalog() == ("addons-v1.5.0", {})
-        github.assert_called_once_with()
+def test_official_source_uses_github_or_legacy_static_catalog_on_network_failure():
+    with (mock.patch.object(addons, "catalog_from_url", side_effect=OSError("offline")) as static,
+          mock.patch.object(addons, "catalog", return_value=("addons-v1.6.0", {}))):
+        assert addons.desktop_catalog() == ("addons-v1.6.0", {})
+        static.assert_called_once_with(addons.OFFICIAL_API7_CATALOG_URL)
+    with (mock.patch.object(addons, "catalog_from_url", side_effect=[OSError("missing"), {}]) as static,
+          mock.patch.object(addons, "catalog", side_effect=OSError("offline"))):
+        assert addons.desktop_catalog() == ("", {})
+        assert static.call_args_list == [mock.call(url) for url in addons.OFFICIAL_CATALOG_URLS]
     with (mock.patch.object(addons, "fetch", return_value=b'{"schema":4}'),
           mock.patch.object(addons, "catalog") as github):
         with pytest.raises(ValueError, match="schema"):
@@ -783,17 +796,18 @@ def test_builder_preserves_previous_index_on_invalid_path_or_replaced_version(tm
     assert index.read_bytes() == original and archive.read_bytes() == original_archive
 
 
-def test_official_url_pasted_in_gui_selects_default_and_exposes_author_guide(tmp_path):
+@pytest.mark.parametrize("official_url", addons.OFFICIAL_CATALOG_URLS)
+def test_official_url_pasted_in_gui_selects_default_and_exposes_author_guide(tmp_path, official_url):
     from gui_test_support import tk_test_root
     from rfmapping_viewer import addons_window
 
     store = addons.AddonStore(tmp_path)
-    store.add_source(addons.OFFICIAL_CATALOG_URL)
+    store.add_source(official_url)
     with mock.patch.object(addons, "desktop_catalog", return_value=("", {})) as fetch:
         window = addons_window.AddonsWindow(tk_test_root(), store)
         try:
             wait_for_job(window)
-            with mock.patch("tkinter.simpledialog.askstring", return_value=addons.OFFICIAL_CATALOG_URL):
+            with mock.patch("tkinter.simpledialog.askstring", return_value=official_url):
                 window.add_source()
             wait_for_job(window)
             assert fetch.call_count == 2

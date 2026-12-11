@@ -2,6 +2,8 @@
 
 import re
 
+from rfmapping_viewer.addon_api import WorkspaceEvent, WorkspaceEventKind as EventKind, WorkspaceToolbarAction
+
 
 _RF_ROOT = re.compile(r"(rfmapping(?:_cw)?)(?:_(on|off|gray))?", re.IGNORECASE)
 _STIMULUS = re.compile(r"(?<![a-z0-9])(on|off|gray)(?![a-z0-9])", re.IGNORECASE)
@@ -125,7 +127,7 @@ class FastSwitch:
         opposite, target, detail = self._comparison(doc)
         if opposite is None:
             return None
-        return f"Switch to {opposite}", target is not None, detail
+        return WorkspaceToolbarAction(f"Switch to {opposite}", target is not None, detail)
 
     def open_tool(self):
         owner = self.host.active_workspace_document()
@@ -146,9 +148,9 @@ class FastSwitch:
     def navigation_units(self, doc):
         return None
 
-    def event(self, event, doc, value=None):
-        if event in ("ready", "closed"):
-            self.identities.pop(doc, None)
+    def on_workspace_event(self, event: WorkspaceEvent):
+        if event.kind in (EventKind.READY, EventKind.CLOSED):
+            self.identities.pop(event.document, None)
 
     def close(self):
         self.identities.clear()

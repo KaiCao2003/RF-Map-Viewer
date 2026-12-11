@@ -135,6 +135,133 @@ final class StartupBehaviorTests: XCTestCase {
         router.showWelcome { XCTFail("The visible welcome window must be reused") }
     }
 
+
+    private func external(_ urls: [URL], to router: WindowRouter) async -> Bool {
+        await withCheckedContinuation { continuation in
+            router.openExternal(urls) { continuation.resume(returning: $0) }
+        }
+    }
+
+    private func syntheticTuningCurve() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tc")
+        try JSONSerialization.data(withJSONObject: strictHDTuningPayload(unitIDs: [22])).write(to: url)
+        return url
+    }
+
+    func testTabbedBatchKeepsSelectionOrderBeforeNativeWindowsAppear() async throws {
+        let router = WindowRouter(activeStore: { nil })
+        let first = try makeRFDocument(), second = try makeRFDocument(), owner = UUID()
+        defer { for file in [first, second] { try? FileManager.default.removeItem(at: file) } }
+        var opened: [DocumentWindowRequest] = []
+        router.install { opened.append($0) }
+        let accepted = await router.openDocuments([first, second], beside: owner)
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(opened.map(\.path), [first.standardizedFileURL.path, second.standardizedFileURL.path])
+        XCTAssertEqual(opened.first?.tabOwner, owner)
+        XCTAssertEqual(opened.last?.tabOwner, opened.first?.id)
+    }
+
+    func testNativeTabsKeepOrderAndSelectionWhenOpenedOutOfOrderAndClosed() throws {
+        _ = NSApplication.shared
+        let documents = NativeDocumentWindows()
+        let first = UUID(), second = UUID(), third = UUID(), independent = UUID()
+        var windows: [NSWindow] = []
+        var observers: [WindowCloseObserver.Coordinator] = []
+        func mount(_ id: UUID, beside parent: UUID? = nil) -> NSWindow {
+            let window = NSWindow(
+                contentRect: NSRect(x: 50, y: 50, width: 360, height: 220),
+                styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            let observer = WindowCloseObserver.Coordinator(
+                onAttach: { documents.attach($0, id: id, beside: parent) },
+                onClose: { documents.remove(id) }
+            )
+            observer.attach(to: window)
+            observers.append(observer)
+            windows.append(window)
+            return window
+        }
+        defer {
+            for observer in observers { observer.detach() }
+            for window in windows where window.isVisible || window.tabGroup != nil { window.close() }
+        }
+        let separateWindow = mount(independent)
+        let lastTab = mount(third, beside: second)
+        let middleTab = mount(second, beside: first)
+        let firstTab = mount(first)
+        let group = try XCTUnwrap(firstTab.tabGroup)
+        XCTAssertEqual(group.windows, [firstTab, middleTab, lastTab])
+        XCTAssertEqual(documents.siblings(of: second), [first, second, third])
+        XCTAssertEqual(documents.siblings(of: independent), [independent])
+        XCTAssertFalse(separateWindow.tabGroup === group)
+
+        documents.activate(second)
+        XCTAssertTrue(group.selectedWindow === middleTab)
+        documents.move(third, before: first)
+        XCTAssertEqual(documents.siblings(of: second), [third, first, second])
+        middleTab.close()
+        XCTAssertEqual(documents.siblings(of: first), [third, first])
+        documents.activate(third)
+        XCTAssertTrue(group.selectedWindow === lastTab)
+        XCTAssertEqual(documents.siblings(of: independent), [independent])
+    }
+
+    func testMixedFinderBatchAttachesCompanionsToFirstRecordingRegardlessOfOrder() async throws {
+        let suite = UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let first = try makeRFDocument(), second = try makeRFDocument(), tuning = try syntheticTuningCurve()
+        let probe = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".probe")
+        try Data("unit_index,unit_id,x_um,y_um\n0,22,10,100\n".utf8).write(to: probe)
+        defer { for file in [first, second, tuning, probe] { try? FileManager.default.removeItem(at: file) } }
+        let router = WindowRouter(activeStore: { nil })
+        var opened: [RFMappingStore] = []
+        router.install { request in
+            guard let data = router.takePreparedDocument(for: request.id) else { return XCTFail("Missing recording") }
+            let store = RFMappingStore(initialData: data, loadDefault: false, discoverJSONChoices: false, discoverCompanions: false, preferences: preferences)
+            opened.append(store)
+            router.documentReady(id: request.id, store: store)
+        }
+        let accepted = await external([tuning, first, probe, second], to: router)
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(opened.count, 2)
+        XCTAssertEqual(opened.first?.hdTuningURL, tuning.standardizedFileURL)
+        XCTAssertEqual(opened.first?.probeGeometry?.units.map(\.unitID), [22])
+        XCTAssertNil(opened.last?.hdTuning)
+        XCTAssertNil(opened.last?.probeGeometry)
+    }
+
+    func testCompanionOnlyOpensAttachToCurrentDocumentOrWaitForFirstRecording() async throws {
+        let suite = UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let recording = try makeRFDocument(), tuning = try syntheticTuningCurve()
+        defer { for file in [recording, tuning] { try? FileManager.default.removeItem(at: file) } }
+        var active: RFMappingStore?
+        let router = WindowRouter(activeStore: { active })
+        var openCount = 0
+        router.install { request in
+            openCount += 1
+            guard let data = router.takePreparedDocument(for: request.id) else { return XCTFail("Missing recording") }
+            let store = RFMappingStore(initialData: data, loadDefault: false, discoverJSONChoices: false, discoverCompanions: false, preferences: preferences)
+            router.documentReady(id: request.id, store: store)
+            active = store
+        }
+        let queued = await external([tuning], to: router)
+        XCTAssertTrue(queued)
+        XCTAssertEqual(openCount, 0)
+        let opened = await router.openAsync(recording)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(active?.hdTuningURL, tuning.standardizedFileURL)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".tc")
+        let invalid = await external([missing], to: router)
+        XCTAssertFalse(invalid)
+        XCTAssertEqual(active?.hdTuningURL, tuning.standardizedFileURL)
+        XCTAssertNotNil(active?.hdTuning)
+        XCTAssertEqual(openCount, 1)
+    }
+
     private func makeRFDocument() throws -> URL {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString + ".rfmap")

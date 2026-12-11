@@ -2,7 +2,7 @@ import SwiftUI
 
 struct SidebarView: View {
     @Bindable var store: RFMappingStore
-    @Bindable var pairingCoordinator: WindowPairingCoordinator
+    @Bindable var pairingCoordinator: DocumentSyncRegistry
     let pairingWindowID: UUID
     let openFigureExporter: () -> Void
 
@@ -34,7 +34,7 @@ struct SidebarView: View {
                 }
                 RFOverlayLayerControls(store: store)
                 if !store.activeResultLayers.isEmpty {
-                    SavedRFOverlayLegend(settings: store.displayDefaults, layers: store.activeResultLayers,
+                    SavedRFOverlayLegend(settings: store.displayDefaults, cells: store.savedOverlayCells,
                                          resultOnly: store.selectedTab == .results)
                 }
                 if !store.savedResultInterval.isEmpty {
@@ -58,35 +58,26 @@ struct SidebarView: View {
     private var pairingSection: some View {
         VStack(alignment: .leading, spacing: 7) {
             Text("Window pairing").font(.headline)
-            Toggle("Sync viewer windows", isOn: Binding(
-                get: { pairingCoordinator.isPairingEnabled },
-                set: { pairingCoordinator.setPairingEnabled($0, sourceID: pairingWindowID) }
-            ))
-            .disabled(!pairingCoordinator.isPairingEnabled && !pairingCoordinator.eligibility.canEnable)
-            .help("Pair loaded windows by a shared sorted union of unit IDs")
-
-            Text(pairingCoordinator.statusText())
-                .font(.caption)
-                .foregroundStyle(pairingStatusColor)
-                .fixedSize(horizontal: false, vertical: true)
+            DocumentSyncControl(registry: pairingCoordinator, windowID: pairingWindowID)
+            ForEach(pairingCoordinator.syncNotes(for: pairingWindowID), id: \.self) { note in
+                Text(note).font(.caption).foregroundStyle(.secondary)
+            }
+            if addOns.installed["fast_switch"] != nil, let action = pairingCoordinator.counterpart(for: pairingWindowID) {
+                Button(action.title) { pairingCoordinator.switchCounterpart(from: pairingWindowID) }
+                    .disabled(action.target == nil).help(action.detail)
+            }
         }
     }
-
-    private var pairingStatusColor: Color {
-        switch pairingCoordinator.eligibility {
-        case .matching:
-            pairingCoordinator.isPairingEnabled ? .green : .secondary
-        case .noSecondWindow:
-            .secondary
-        case .mismatch:
-            .orange
-        }
-    }
+    @ObservedObject private var addOns = ViewerAddOns.shared
 
     private var titleSection: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label("RF Map Viewer", systemImage: "waveform.path.ecg.rectangle")
                 .font(.system(size: 17, weight: .semibold))
+            if addOns.installed["file_labels"] != nil {
+                let labels = pairingCoordinator.fileLabels(for: pairingWindowID)
+                if !labels.isEmpty { Text(labels.joined(separator: "  ·  ")).font(.caption) }
+            }
             Text(store.dataSummary)
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -235,10 +226,14 @@ struct SidebarView: View {
                 range: 0...3
             )
 
-            Picker("Palette", selection: $store.palette) {
-                ForEach(RFPalette.allCases) { palette in
-                    Text(palette.rawValue).tag(palette)
+            if store.canChoosePalette {
+                Picker("Palette", selection: $store.palette) {
+                    ForEach(RFPalette.allCases) { palette in
+                        Text(palette.rawValue).tag(palette)
+                    }
                 }
+            } else {
+                LabeledContent("RF palette", value: store.rfMapPalette.name)
             }
 
             if store.spatialPlotFormat == .polar {

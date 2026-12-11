@@ -372,6 +372,7 @@ CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go -C "$ROOT_DIR/../release/updater" buil
 
 "$PLIST_BUDDY" -c "Set :CFBundleDisplayName $APP_NAME" "$INFO_PLIST"
 "$PLIST_BUDDY" -c "Set :CFBundleShortVersionString $APP_VERSION" "$INFO_PLIST"
+"$PLIST_BUDDY" -c "Add :RFMappingUtilityContextVersion integer 1" "$INFO_PLIST"
 "$PLIST_BUDDY" -c "Delete :CFBundleVersion" "$INFO_PLIST" 2>/dev/null || true
 "$PLIST_BUDDY" -c "Add :CFBundleVersion string $APP_BUILD" "$INFO_PLIST"
 "$PLIST_BUDDY" -c "Delete :RFMappingReleaseEdition" "$INFO_PLIST" 2>/dev/null || true
@@ -429,6 +430,7 @@ plutil -lint "$INFO_PLIST" >/dev/null
 verify_plist_value CFBundleDisplayName "$APP_NAME"
 verify_plist_value CFBundleExecutable "$EXECUTABLE_NAME"
 verify_plist_value CFBundleIdentifier "$BUNDLE_ID"
+verify_plist_value RFMappingUtilityContextVersion 1
 verify_plist_value CFBundleShortVersionString "$APP_VERSION"
 verify_plist_value CFBundleVersion "$APP_BUILD"
 verify_plist_value RFMappingReleaseEdition "$RELEASE_EDITION"
@@ -514,6 +516,7 @@ unzip -tq "$ARCHIVE_PATH" >/dev/null \
   || fail "Archive integrity check failed: $ARCHIVE_PATH"
 verify_archive_metadata "$ARCHIVE_PATH"
 verify_archive_plist_value CFBundleShortVersionString "$APP_VERSION"
+verify_archive_plist_value RFMappingUtilityContextVersion 1
 verify_archive_plist_value CFBundleVersion "$APP_BUILD"
 verify_archive_plist_value RFMappingReleaseEdition "$RELEASE_EDITION"
 verify_archive_plist_value LSMinimumSystemVersion "$MINIMUM_MACOS_VERSION"

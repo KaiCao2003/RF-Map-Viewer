@@ -21,6 +21,7 @@ from PIL import Image, ImageChops, ImageDraw
 from pypdf import PdfReader
 
 import rfmapping_viewer.figure_export as figure_export_module
+from rfmapping_viewer.figure_rendering import drawing, maps, probe, timeline, traces, waveforms
 
 from rfmapping_viewer.figure_export import (
     SVG_RENDERING_CONTRACT,
@@ -339,7 +340,7 @@ def test_plot_subtitle_is_rendered_as_muted_context_and_reserves_header_space(
     subtitle = "0–100 ms · mean aggregation · smoothing 1"
     recorded: list[tuple[str, object, object]] = []
     original_text = ImageDraw.ImageDraw.text
-    original_map = figure_export_module._draw_cartesian_map  # type: ignore[attr-defined]
+    original_map = maps.draw_cartesian_map  # type: ignore[attr-defined]
     plot_boxes: list[tuple[int, int, int, int]] = []
 
     def recording_text(self, xy, text, *args, **kwargs):
@@ -352,8 +353,8 @@ def test_plot_subtitle_is_rendered_as_muted_context_and_reserves_header_space(
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", recording_text)
     monkeypatch.setattr(
-        figure_export_module,
-        "_draw_cartesian_map",
+        maps,
+        "draw_cartesian_map",
         recording_map,
     )
     page = ExportPage(
@@ -407,8 +408,8 @@ def test_long_plot_subtitle_wraps_inside_a_narrow_panel_without_mutating_recipe(
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", recording_text)
     monkeypatch.setattr(
-        figure_export_module,
-        "_draw_cartesian_map",
+        maps,
+        "draw_cartesian_map",
         recording_map,
     )
     spec = PlotSpec(
@@ -457,7 +458,7 @@ def test_cartesian_maps_preserve_square_spatial_cells() -> None:
         [[red, red, red, red], [red, red, red, red]],
     )
 
-    figure_export_module._draw_cartesian_map(  # type: ignore[attr-defined]
+    maps.draw_cartesian_map(  # type: ignore[attr-defined]
         draw,
         (10, 10, 410, 410),
         spec,
@@ -488,7 +489,7 @@ def test_cartesian_singleton_y_uses_legacy_30_by_7_visual_aspect() -> None:
         options={"show_axes": False},
     )
 
-    figure_export_module._draw_cartesian_map(  # type: ignore[attr-defined]
+    maps.draw_cartesian_map(  # type: ignore[attr-defined]
         ImageDraw.Draw(image),
         (10, 10, 410, 410),
         spec,
@@ -512,8 +513,8 @@ def test_scalar_map_draws_physical_axes_units_and_quantitative_colorbar(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     observed: dict[str, object] = {}
-    original_axes = figure_export_module._draw_cartesian_axes  # type: ignore[attr-defined]
-    original_colorbar = figure_export_module._draw_scalar_colorbar  # type: ignore[attr-defined]
+    original_axes = drawing.draw_cartesian_axes  # type: ignore[attr-defined]
+    original_colorbar = drawing.draw_scalar_colorbar  # type: ignore[attr-defined]
 
     def recording_axes(draw, box, x_values, y_values, *, x_unit, y_unit, **axis_style):
         observed["axes"] = (tuple(x_values), tuple(y_values), x_unit, y_unit)
@@ -531,10 +532,10 @@ def test_scalar_map_draws_physical_axes_units_and_quantitative_colorbar(
         observed["colorbar"] = (low, high, palette, unit)
         return original_colorbar(draw, box, low, high, palette, unit, font_size=font_size)
 
-    monkeypatch.setattr(figure_export_module, "_draw_cartesian_axes", recording_axes)
+    monkeypatch.setattr(drawing, "draw_cartesian_axes", recording_axes)
     monkeypatch.setattr(
-        figure_export_module,
-        "_draw_scalar_colorbar",
+        drawing,
+        "draw_scalar_colorbar",
         recording_colorbar,
     )
     spec = PlotSpec(
@@ -553,7 +554,7 @@ def test_scalar_map_draws_physical_axes_units_and_quantitative_colorbar(
     )
 
     image = Image.new("RGB", (600, 500), "white")
-    figure_export_module._draw_cartesian_map(  # type: ignore[attr-defined]
+    maps.draw_cartesian_map(  # type: ignore[attr-defined]
         ImageDraw.Draw(image),
         (10, 10, 590, 490),
         spec,
@@ -587,7 +588,7 @@ def test_waveform_heatmap_draws_quantitative_annotations_and_best_marker(
     observed_text: list[str] = []
     observed_zero_segments: list[tuple[object, ...]] = []
     observed_markers: list[object] = []
-    original_colorbar = figure_export_module._draw_scalar_colorbar
+    original_colorbar = drawing.draw_scalar_colorbar
     original_text = ImageDraw.ImageDraw.text
     original_line = ImageDraw.ImageDraw.line
     original_ellipse = ImageDraw.ImageDraw.ellipse
@@ -611,8 +612,8 @@ def test_waveform_heatmap_draws_quantitative_annotations_and_best_marker(
         return original_ellipse(self, xy, *args, **kwargs)
 
     monkeypatch.setattr(
-        figure_export_module,
-        "_draw_scalar_colorbar",
+        drawing,
+        "draw_scalar_colorbar",
         recording_colorbar,
     )
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", recording_text)
@@ -625,7 +626,7 @@ def test_waveform_heatmap_draws_quantitative_annotations_and_best_marker(
         options={"vmin": -20.0, "vmax": 8.0},
     )
 
-    figure_export_module._draw_waveform_heatmap(
+    waveforms.draw_waveform_heatmap(
         ImageDraw.Draw(image),
         (10, 10, 690, 450),
         spec,
@@ -640,9 +641,9 @@ def test_waveform_heatmap_draws_quantitative_annotations_and_best_marker(
 
 
 def test_waveform_palette_is_diverging_and_zero_centered() -> None:
-    negative = figure_export_module._palette(-1.0, -1.0, 1.0, "rdbu_r")
-    zero = figure_export_module._palette(0.0, -1.0, 1.0, "rdbu_r")
-    positive = figure_export_module._palette(1.0, -1.0, 1.0, "rdbu_r")
+    negative = drawing.palette_color(-1.0, -1.0, 1.0, "rdbu_r")
+    zero = drawing.palette_color(0.0, -1.0, 1.0, "rdbu_r")
+    positive = drawing.palette_color(1.0, -1.0, 1.0, "rdbu_r")
 
     assert negative[2] > negative[0]
     assert max(zero) - min(zero) == 0
@@ -653,7 +654,7 @@ def test_waveform_tick_labels_are_thinned_until_they_do_not_overlap() -> None:
     positions = tuple(float(index * 3) for index in range(61))
     widths = tuple(42.0 for _index in positions)
 
-    indices = figure_export_module._non_overlapping_tick_indices(
+    indices = drawing.non_overlapping_tick_indices(
         positions,
         widths,
         padding=8.0,
@@ -691,7 +692,7 @@ def test_waveform_heatmap_fills_panel_with_non_square_time_cells(
     }
     image = Image.new("RGB", (620, 420), "white")
 
-    figure_export_module._draw_waveform_heatmap(
+    waveforms.draw_waveform_heatmap(
         ImageDraw.Draw(image),
         (10, 10, 610, 410),
         PlotSpec(
@@ -775,7 +776,7 @@ def test_polar_map_centers_gui_visual_angle_span_on_twelve_oclock() -> None:
         options={"total_degrees": 180.0},
     )
 
-    figure_export_module._draw_polar_map(  # type: ignore[attr-defined]
+    maps.draw_polar_map(  # type: ignore[attr-defined]
         draw,
         (10, 10, 410, 410),
         spec,
@@ -849,13 +850,13 @@ def test_timeline_frames_honor_current_polar_settings() -> None:
 
 def test_timeline_frames_share_one_gui_equivalent_color_bound(monkeypatch) -> None:
     observed_bounds: list[tuple[float, float]] = []
-    original = figure_export_module._draw_cartesian_map  # type: ignore[attr-defined]
+    original = maps.draw_cartesian_map  # type: ignore[attr-defined]
 
     def recording_draw(draw, box, spec, *, rgb):
         observed_bounds.append((spec.options["vmin"], spec.options["vmax"]))
         return original(draw, box, spec, rgb=rgb)
 
-    monkeypatch.setattr(figure_export_module, "_draw_cartesian_map", recording_draw)
+    monkeypatch.setattr(maps, "draw_cartesian_map", recording_draw)
     page = ExportPage(
         "Timeline",
         [
@@ -878,8 +879,8 @@ def test_timeline_frames_share_one_gui_equivalent_color_bound(monkeypatch) -> No
 @pytest.mark.parametrize(
     ("polar", "draw_name"),
     [
-        (False, "_draw_cartesian_map"),
-        (True, "_draw_polar_map"),
+        (False, "draw_cartesian_map"),
+        (True, "draw_polar_map"),
     ],
 )
 def test_real_shape_500_frame_timeline_is_one_quantitative_categorical_atlas(
@@ -903,8 +904,8 @@ def test_real_shape_500_frame_timeline_is_one_quantitative_categorical_atlas(
     observed_frames: list[tuple[int, int, float, float]] = []
     colorbar_units: list[str] = []
     texts: list[str] = []
-    original_draw = getattr(figure_export_module, draw_name)
-    original_colorbar = figure_export_module._draw_scalar_colorbar
+    original_draw = getattr(maps, draw_name)
+    original_colorbar = drawing.draw_scalar_colorbar
     original_text = ImageDraw.ImageDraw.text
 
     def recording_draw(draw, box, spec, *, rgb):
@@ -923,10 +924,10 @@ def test_real_shape_500_frame_timeline_is_one_quantitative_categorical_atlas(
         texts.append(str(text))
         return original_text(self, xy, text, *args, **kwargs)
 
-    monkeypatch.setattr(figure_export_module, draw_name, recording_draw)
+    monkeypatch.setattr(maps, draw_name, recording_draw)
     monkeypatch.setattr(
-        figure_export_module,
-        "_draw_scalar_colorbar",
+        drawing,
+        "draw_scalar_colorbar",
         recording_colorbar,
     )
     monkeypatch.setattr(ImageDraw.ImageDraw, "text", recording_text)
@@ -969,7 +970,7 @@ def test_timeline_selected_curve_uses_its_own_gui_axis() -> None:
     image = Image.new("RGB", (400, 240), "white")
     draw = ImageDraw.Draw(image)
 
-    figure_export_module._draw_timeline_curves(  # type: ignore[attr-defined]
+    timeline.draw_timeline_curves(  # type: ignore[attr-defined]
         draw,
         (20, 20, 380, 220),
         {
@@ -999,7 +1000,7 @@ def test_timeline_places_curves_selection_and_active_marker_on_real_times() -> N
         "active_index": 1,
     }
 
-    figure_export_module._draw_timeline_curves(  # type: ignore[attr-defined]
+    timeline.draw_timeline_curves(  # type: ignore[attr-defined]
         draw,
         (20, 20, 580, 300),
         data,
@@ -1036,7 +1037,7 @@ def test_timeline_requires_strictly_increasing_real_times() -> None:
 
 def test_timeline_uses_explicit_edges_for_a_short_final_bin() -> None:
     image = Image.new("RGB", (600, 320), "white")
-    figure_export_module._draw_timeline_curves(  # type: ignore[attr-defined]
+    timeline.draw_timeline_curves(  # type: ignore[attr-defined]
         ImageDraw.Draw(image),
         (20, 20, 580, 300),
         {
@@ -1142,7 +1143,7 @@ def test_polar_singleton_y_spans_the_legacy_seven_row_radius() -> None:
         },
     )
 
-    figure_export_module._draw_polar_map(  # type: ignore[attr-defined]
+    maps.draw_polar_map(  # type: ignore[attr-defined]
         ImageDraw.Draw(image),
         (10, 10, 410, 410),
         spec,
@@ -1196,7 +1197,7 @@ def test_polar_maps_label_angle_and_radius_coordinates_inside_panel(
     if kind is PlotKind.RGB_POLAR:
         options["show_colorbar"] = False
 
-    figure_export_module._draw_polar_map(  # type: ignore[attr-defined]
+    maps.draw_polar_map(  # type: ignore[attr-defined]
         draw,
         (10, 10, 610, 510),
         PlotSpec(kind, data, options=options),
@@ -1238,7 +1239,7 @@ def test_hd_line_export_centers_clockwise_angles_without_mirroring(
 
     monkeypatch.setattr(ImageDraw.ImageDraw, "line", recording_line)
     image = Image.new("RGB", (400, 400), "white")
-    figure_export_module._draw_line(
+    traces.draw_line(
         ImageDraw.Draw(image),
         (0, 0, 400, 400),
         PlotSpec(
@@ -1278,7 +1279,7 @@ def test_hd_polar_export_peak_and_tick_share_direction(
     image = Image.new("RGB", (400, 400), "white")
     options = {} if clockwise is None else {"clockwise": clockwise}
     angles = [0, 90, 180, 270]
-    figure_export_module._draw_polar_line(
+    traces.draw_polar_line(
         ImageDraw.Draw(image),
         (0, 0, 400, 400),
         PlotSpec(
@@ -1321,14 +1322,14 @@ def test_hd_curves_render_quantitative_axes_inside_panel(
     draw = ImageDraw.Draw(image)
     spec = PlotSpec(kind, HD_CURVE, options={"x_unit": "deg", "y_unit": "Hz"})
     if kind is PlotKind.HD_LINE:
-        figure_export_module._draw_line(  # type: ignore[attr-defined]
+        traces.draw_line(  # type: ignore[attr-defined]
             draw,
             (10, 10, 510, 410),
             spec,
         )
         required = {"x (deg)", "y (Hz)", "180", "270", "0", "90"}
     else:
-        figure_export_module._draw_polar_line(  # type: ignore[attr-defined]
+        traces.draw_polar_line(  # type: ignore[attr-defined]
             draw,
             (10, 10, 510, 410),
             spec,
@@ -1367,8 +1368,8 @@ def test_rgb_zero_is_black_and_missing_cells_are_gray_with_hatching(kind: PlotKi
     spec = PlotSpec(kind, [[(0, 0, 0), None]], options=options)
     with Image.new("RGB", (400, 300), "white") as image:
         draw_map = (
-            figure_export_module._draw_cartesian_map
-            if kind is PlotKind.RGB_CARTESIAN else figure_export_module._draw_polar_map
+            maps.draw_cartesian_map
+            if kind is PlotKind.RGB_CARTESIAN else maps.draw_polar_map
         )
         draw_map(ImageDraw.Draw(image), (0, 0, 399, 299), spec, rgb=True)
         colors = {color for _, color in image.getcolors(maxcolors=120_000)}
@@ -1381,8 +1382,8 @@ def test_rgb_byte_colors_do_not_rescale_dim_cells(kind, byte_channels, expected)
     spec = PlotSpec(kind, [[(1, 0, 0)]], options={"rgb_bytes": byte_channels})
     with Image.new("RGB", (400, 300), "white") as image:
         draw_map = (
-            figure_export_module._draw_cartesian_map
-            if kind is PlotKind.RGB_CARTESIAN else figure_export_module._draw_polar_map
+            maps.draw_cartesian_map
+            if kind is PlotKind.RGB_CARTESIAN else maps.draw_polar_map
         )
         draw_map(ImageDraw.Draw(image), (0, 0, 399, 299), spec, rgb=True)
         assert image.getpixel((200, 150)) == expected
@@ -1429,7 +1430,7 @@ def test_probe_layout_preserves_equal_physical_scale() -> None:
         options={"show_axes": False, "show_scale_bar": False},
     )
 
-    figure_export_module._draw_probe_layout(  # type: ignore[attr-defined]
+    probe.draw_probe_layout(  # type: ignore[attr-defined]
         ImageDraw.Draw(image),
         (10, 10, 590, 490),
         spec,
@@ -1474,7 +1475,7 @@ def test_probe_layout_labels_axes_and_scale_bar_in_physical_units() -> None:
             self.texts.append(str(value))
 
     draw = RecordingDraw()
-    figure_export_module._draw_probe_layout(  # type: ignore[attr-defined]
+    probe.draw_probe_layout(  # type: ignore[attr-defined]
         draw,
         (10, 10, 590, 490),
         PlotSpec(PlotKind.PROBE_LAYOUT, PROBE_POINTS),

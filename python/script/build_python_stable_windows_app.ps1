@@ -11,9 +11,9 @@ $ProgressPreference = "SilentlyContinue"
 
 $AppName = "RF Map Viewer"
 $ExecutableName = "RF Map Viewer.exe"
-$AppVersion = "1.12.7"
+$AppVersion = "1.12.8"
 # Windows VERSIONINFO components are 16-bit.
-$AppBuild = "11207"
+$AppBuild = "11208"
 $ReleaseEdition = "Full"
 $ReleaseFlavor = "full"
 $Architecture = "x64"
@@ -481,7 +481,7 @@ $StageExecutable = Join-Path $StageApp $ExecutableName
 $AddonSmoke = Join-Path $BuildRoot "addon-smoke"
 & $BuildPython (Join-Path $RepoRoot "release\build_addons.py") $AddonSmoke
 Assert-NativeSuccess "release add-on catalog generation"
-Invoke-WindowedSmoke $StageExecutable @("--self-test-addons", "`"$AddonSmoke`"") "frozen add-on install and CCG" (Join-Path $BuildRoot "addon-smoke.json")
+Invoke-WindowedSmoke $StageExecutable @("--self-test-addons", "`"$AddonSmoke`"", "`"$SmokeJson`"") "frozen add-ons and Figure Studio RF preview" (Join-Path $BuildRoot "addon-smoke.json")
 Invoke-FrozenSmoke `
     $StageExecutable `
     $SmokeJson `

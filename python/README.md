@@ -1,6 +1,6 @@
 # Python RF Map Viewers
 
-This directory contains the Python/Tk RF Map Viewer `1.12.7`, launched by
+This directory contains the Python/Tk RF Map Viewer `1.12.8`, launched by
 `rfmapping_gui.py` or the installed `rfmapping-viewer` command. The separate
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
@@ -237,16 +237,18 @@ for the active RF mode.
 Choose **Sum** for the response within one window. Choose **A − B** (press
 **-**) to compare two windows. The default comparison uses A = 80–160 ms and
 B = 0–80 ms. Each window uses the selected metric and spatial display
-settings before subtraction. Positive values indicate larger responses in A;
-negative results are shown as unavailable gray cells, while zero remains a
-valid value. The timeline and Delay / RGB views still use the full time axis.
+settings before subtraction. Red means the response was larger in A, blue
+means it was larger in B, and white means the two estimates were equal.
+Both ends of the scale use the largest absolute displayed difference.
+The timeline and Delay / RGB views still use the full time axis.
 
 Open **Display Options** with **D** to adjust the visual layout:
 
 - **X bins** and **Y bins** control how many spatial bins are drawn. Smaller
   numbers combine more neighboring source bins.
 - **Smooth** applies spatial smoothing; 0 leaves the map unsmoothed.
-- **Palette** changes the RF heatmap colors.
+- **Palette** selects the Sum map colors (default Gray). A − B uses a fixed
+  blue–white–red scale.
 - **Polar layout** displays the x dimension around a circle and the y
   dimension along its radius. Press **P** to toggle it.
 - **Polar radius** chooses which y direction is placed toward the center.
@@ -255,9 +257,8 @@ Open **Display Options** with **D** to adjust the visual layout:
 
 Rebinning and smoothing affect the displayed map and its displayed-data
 export. They do not rewrite the source counts or occupancy. A zero response
-and a location with unavailable occupancy are different: unavailable cells
-are marked separately. In A − B mode, a negative difference is also shown as
-unavailable gray.
+and a location with unavailable occupancy are different. Gray hatching marks
+cells with missing data in both Sum and A − B.
 
 ### Add head-direction and waveform companions
 
@@ -344,8 +345,11 @@ display grouping, time resolution, RF window, smoothing, orientation, palette,
 and source identity. It represents the current displayed RF result; it is not
 a replacement for the original RF map.
 
-Use **Export…** or **File → Export Figures…** (**⌘E**) to open Figure Studio and build a reusable
-multi-page figure layout:
+Install **Advanced Output** from **Utilities → Add-ons…**. **Export…** or **File → Export Figures…** (**⌘E**) opens Figure Studio with a frozen copy of the current units and display settings. Matrix CSV remains available directly from the viewer. Local development packages and alternative workspaces use the [output workspace contract](../contracts/output-workspaces.md).
+
+Advanced Output 1.1.0 uses Python API 7 for preview, shared or per-unit limits, and export. Version 1.0.1 works with both this Python viewer and the API 6 Swift viewer. Extension authors can query the RF values shown in a particular window, read its loaded companion paths, and subscribe to typed window events through the [Python add-on API](../contracts/python-addons.md).
+
+To build a multi-page figure layout:
 
 1. Choose **All** or individual units. The available unit list
    follows the active unit and Probe filters.
@@ -400,9 +404,10 @@ page-based output directories with a manifest. SVG embeds a lossless PNG.
 
 ### Install utilities
 
-Open **Utilities → Add-ons…** from Welcome or an open document. The official
-catalog loads from [research.kaicao.me](https://research.kaicao.me/static/rfmapping/addon_list.json),
-with GitHub Releases available when the static host is unreachable. Choose **Sources → Add Source…** and paste the URL
+Open **Utilities → Add-ons…** from Welcome or an open document. Python API 7
+checks the official static host for `addons-api7.json`, then GitHub Releases
+if the static index is unavailable. If GitHub is also unreachable it offers
+the [static compatibility catalog](https://research.kaicao.me/static/rfmapping/addon_list.json). Choose **Sources → Add Source…** and paste the URL
 of a catalog JSON file to browse another publisher's add-ons. The viewer saves
 valid sources in your profile. Use **Sources** to switch catalogs and **Check
 for updates** to refresh the selected one. **Remove This Source** removes the
@@ -532,9 +537,8 @@ of **⌘** on Windows. NumLock and ScrollLock do not disable viewer shortcuts.
   filter in that window.
 - **Figure export is not ready:** wait for indexed-unit caching to finish and
   confirm that at least one unit passes the active filters.
-- **A cell is gray in A − B:** the difference is negative or the source
-  occupancy does not support a value there. A zero difference is valid and is
-  displayed as zero.
+- **A cell is gray in A − B:** check whether both windows have valid estimates
+  for that location. In Hz mode the cell needs positive response exposure.
 
 ---
 
@@ -847,10 +851,11 @@ windows. In difference mode the RF controls read
 both A − B windows. Switching modes restores that mode's last used range;
 new windows start with the saved defaults, and **Reset** restores the active
 mode's defaults. All windows snap to source-bin edges and exclude their end
-edge. Each window uses the selected
-metric and spatial pooling/smoothing before subtraction; negative differences
-display as **NaN** in gray, while zero remains zero. The same result and both
-windows are included in displayed-data CSV and Figure Composer exports.
+edge. Each window uses the selected metric and spatial pooling/smoothing
+before subtraction. In Hz mode the viewer divides each window's counts by
+its own response exposure, then subtracts the two rates. Negative differences
+are blue, zero is white, and positive differences are red. The displayed-data
+CSV and Figure Composer include the signed result and both windows.
 Documents in a sync group also synchronize the subtraction mode and both RF windows. The
 zero-spike unit filter continues to use window A. RF windows do not restrict
 the timeline or alter Delay / RGB.
@@ -882,7 +887,7 @@ Opening the app without a path shows Welcome with an **Open…** button and rece
 do not contain or auto-load sample RF data.
 
 Its macOS identity is `RF Map Viewer.app`, bundle ID
-`org.local.rfmapping.viewer`, and version/build `1.12.7` / `112007`. Build it with:
+`org.local.rfmapping.viewer`, and version/build `1.12.8` / `112008`. Build it with:
 
 ```sh
 script/build_python_stable_macos_app.sh
@@ -893,17 +898,17 @@ Use **Settings → General** to turn it off or check manually. Background checks
 run at startup at most once a day. A downloaded update installs on quit or
 immediately with **Update Now**. **Skip This Version** suppresses that release.
 Windows Setup uses the normal Windows elevation prompt. Users of previous
-portable versions can move to 1.12.7 by running the installer. Both builders require Go 1.25 or later.
+portable versions can move to 1.12.8 by running the installer. Both builders require Go 1.25 or later.
 
-The Windows x64 release is a single Inno Setup installer (version 1.12.7,
-build 11207). Run the following script on a Windows build host with Python 3.14,
+The Windows x64 release is a single Inno Setup installer (version 1.12.8,
+build 11208). Run the following script on a Windows build host with Python 3.14,
 PyInstaller, and Inno Setup 6 to build and test it.
 
 ```powershell
 script/build_python_stable_windows_app.ps1
 ```
 
-The script writes `RF_Map_Viewer-python-1.12.7-full-windows-x64-build11207-setup.exe`
+The script writes `RF_Map_Viewer-python-1.12.8-full-windows-x64-build11208-setup.exe`
 under `dist/windows/`. GitHub displays the SHA-256 digest alongside the installer.
 
 Setup registers RF Map Viewer in File Explorer’s **Open with** menu for RF
@@ -931,10 +936,16 @@ code lives in `rfmapping_viewer/`:
 | --- | --- |
 | `rf_model.py`, `companions.py` | Read-only data adapters and cached display values |
 | `adn_selection.py`, `adn_annotation_window.py` | Physical-coordinate selection and NPY storage, separate from the annotation UI |
-| `display.py` | Spatial grouping, colors, timelines, and raster calculations |
+| `display.py` | Numeric response projection, spatial grouping and color scales |
+| `plot_viewmodel.py` | Display matrices, timeline frames, selections and cell readouts |
+| `spatial_canvas.py`, `timeline_canvas.py`, `probe_canvas.py`, `tuning_canvas.py`, `waveform_canvas.py` | Plot rendering and hit testing |
+| `matrix_csv.py` | Displayed matrix rows, including source-bin and response-window coordinates |
 | `settings.py`, `settings_window.py` | Validated preferences and their Tk editor |
 | `viewer_state.py` | Paired-window state and waveform worker results |
-| `figure_composer.py`, `export_inputs.py` | Figure composition, input identity, and CSV publication |
+| `figure_models.py`, `figure_rendering/` | Validated figure plans and Pillow drawing by plot type |
+| `figure_export.py` | Public export API, output formats, manifests and atomic publication |
+| `figure_composer.py`, `export_inputs.py` | Frozen figure inputs, scientific data, input identity, and CSV publication |
+| `addons/advanced_output/studio.py` | Installable Figure Studio page editor, preview and export workflow |
 | `constants.py`, `paths.py`, `tk_support.py` | Stable identity, discovery, and native integration |
 
 Data and display modules can be imported without Tk or HDF5.

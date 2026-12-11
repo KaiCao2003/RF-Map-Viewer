@@ -84,6 +84,23 @@ func strictHDTuningPayload(
 }
 
 final class HDTuningDataTests: XCTestCase {
+    func testProvenanceReadsSavedClassificationAndTiming() throws {
+        var payload = strictHDTuningPayload()
+        var metadata = try XCTUnwrap(payload["metadata"] as? [String: Any])
+        var classification = try XCTUnwrap(metadata["classification"] as? [String: Any])
+        classification["kappa_cutoff"] = 3.5
+        metadata["classification"] = classification
+        metadata["timestamp_reference"] = "sample clock"
+        payload["metadata"] = metadata
+        let source = try HDTuningData(data: JSONSerialization.data(withJSONObject: payload),
+                                      sourceURL: URL(fileURLWithPath: "/tmp/provenance-test.tc"))
+        let rows = Dictionary(uniqueKeysWithValues: source.provenance(displayedCurve: nil).map { ($0.label, $0.value) })
+        XCTAssertEqual(rows["Timestamp"], "sample clock")
+        XCTAssertEqual(rows["Class 3 κ cutoff"], "3.5")
+        XCTAssertEqual(rows["Tracking"], "100 Hz")
+        XCTAssertEqual(rows["TTL polarity"], "Active high")
+    }
+
     private let sourceURL = URL(fileURLWithPath: "/tmp/tuning_curves.tc")
 
     private func decode(_ payload: [String: Any]) throws -> HDTuningData {

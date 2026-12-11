@@ -1,5 +1,21 @@
 import SwiftUI
 
+extension RFMapPalette {
+    func color(_ value: Double?, low: Double, high: Double) -> Color {
+        switch self {
+        case .sequential(let palette):
+            return paletteColor(value, low: low, high: high, palette: palette)
+        case .difference:
+            guard let value, value.isFinite else {
+                return Color(red: 230.0 / 255, green: 232.0 / 255, blue: 235.0 / 255)
+            }
+            return gradientColor((value - low) / (high - low), stops: [
+                (0, RGB(33, 102, 172)), (0.5, RGB(255, 255, 255)), (1, RGB(178, 24, 43))
+            ])
+        }
+    }
+}
+
 func paletteColor(_ value: Double?, low: Double, high: Double, palette: RFPalette) -> Color {
     guard let value, value.isFinite else {
         return Color(red: 0.902, green: 0.910, blue: 0.922)

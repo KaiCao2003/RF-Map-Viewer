@@ -7,83 +7,60 @@ func savedRFColor(_ hex: String) -> Color {
                  blue: Double(value & 255) / 255)
 }
 
-private func overlayColor(_ cell: RFOverlayCell, settings: ViewerDisplayDefaults) -> Color {
-    savedRFColor(settings.overlayColor(membership: cell.membership, polarity: cell.polarity))
-}
-
 func savedRFStroke(polarity: RFResultPolarity, settings: ViewerDisplayDefaults, resultOnly: Bool) -> StrokeStyle {
-    StrokeStyle(lineWidth: settings.overlayWidth, dash: polarity == .inhibitory && !resultOnly ? [5, 3] : [])
+    StrokeStyle(lineWidth: settings.overlayWidth, dash: polarity == .inhibitory && (!resultOnly || settings.overlayBorderStyle == .outlines) ? [5, 3] : [])
 }
 
-/// Keep each detection on its native bin when the response display pools bins.
-func savedRFRect(_ cell: RFOverlayCell, layout: HeatmapLayout, flipY: Bool) -> CGRect? {
-    guard let column = layout.xGroups.firstIndex(where: { $0.start <= cell.x && cell.x <= $0.end }),
-          let row = layout.yGroups.firstIndex(where: { $0.start <= cell.y && cell.y <= $0.end }) else { return nil }
-    let x = layout.xGroups[column], y = layout.yGroups[row]
-    let width = layout.cellWidth / CGFloat(x.end - x.start + 1)
-    let height = layout.cellHeight / CGFloat(y.end - y.start + 1)
-    return CGRect(x: layout.x0 + CGFloat(column) * layout.cellWidth + CGFloat(cell.x - x.start) * width,
-                  y: layout.y0 + CGFloat(row) * layout.cellHeight + CGFloat(flipY ? y.end - cell.y : cell.y - y.start) * height,
-                  width: width, height: height)
-}
-
-func drawSavedRFRectangles(context: inout GraphicsContext, store: RFMappingStore, layout: HeatmapLayout, resultOnly: Bool) {
-    for cell in store.savedOverlayCells {
-        guard let rect = savedRFRect(cell, layout: layout, flipY: store.flipY) else { continue }
-        let color = overlayColor(cell, settings: store.displayDefaults)
-        if resultOnly { context.fill(Path(rect), with: .color(color)) }
-        context.stroke(Path(rect), with: .color(color),
-                       style: savedRFStroke(polarity: cell.polarity, settings: store.displayDefaults, resultOnly: resultOnly))
-        if resultOnly && cell.center2D {
-            drawSavedCenter(context: &context, at: CGPoint(x: rect.midX, y: rect.midY), triangle: false)
-        }
-        if resultOnly && cell.center1D {
-            let point = cell.oneDAxis == "y"
-                ? CGPoint(x: layout.x0 - 7, y: rect.midY)
-                : CGPoint(x: rect.midX, y: layout.y0 + layout.gridHeight + 7)
-            drawSavedCenter(context: &context, at: point, triangle: true)
+private func drawRegion(context: inout GraphicsContext, grid: NativeOverlayGrid, points: [(Int, Int)],
+                        color: Color, stroke: StrokeStyle, filled: Bool, outlines: Bool) {
+    if outlines {
+        var mask = Array(repeating: Array(repeating: false, count: grid.columns), count: grid.rows)
+        for (x, y) in points { mask[y][x] = true }
+        context.stroke(grid.contour(mask: mask), with: .color(color), style: stroke)
+    } else {
+        for (x, y) in points {
+            let path = grid.path(x: x, y: y)
+            if filled { context.fill(path, with: .color(color)) }
+            context.stroke(path, with: .color(color), style: stroke)
         }
     }
 }
 
-func drawSavedRFPolar(context: inout GraphicsContext, store: RFMappingStore, layout: PolarLayout, resultOnly: Bool) {
-    for cell in store.savedOverlayCells {
-        guard cell.x + 1 < layout.azimuthEdges.count,
-              let row = layout.yGroups.firstIndex(where: { $0.start <= cell.y && cell.y <= $0.end }),
-              let ring = layout.ringRows.firstIndex(of: row) else { continue }
-        let y = layout.yGroups[row]
-        let reverse = store.polarRadiusMode == .displayBottomInner ? !store.flipY : false
-        let yFraction = Double(reverse ? y.end - cell.y : cell.y - y.start) / Double(y.end - y.start + 1)
-        let yWidth = 1 / Double(y.end - y.start + 1)
-        let theta1 = layout.theta(at: cell.x)
-        let theta2 = layout.theta(at: cell.x + 1)
-        let inner = Double(innerBlankRows) + (Double(ring) + yFraction) * Double(layout.ringSpan)
-        let outer = inner + yWidth * Double(layout.ringSpan)
-        let path = polarCellPath(center: layout.center, scale: layout.scale, rInner: inner, rOuter: outer,
-                                 thetaStart: theta1, thetaEnd: theta2,
-                                 arcSegments: polarArcSampleCount(thetaStart: theta1, thetaEnd: theta2))
-        let color = overlayColor(cell, settings: store.displayDefaults)
-        if resultOnly { context.fill(path, with: .color(color)) }
-        context.stroke(path, with: .color(color),
-                       style: savedRFStroke(polarity: cell.polarity, settings: store.displayDefaults, resultOnly: resultOnly))
-        if resultOnly && cell.center2D {
-            let angle = (theta1 + theta2) / 2
-            let radius = (inner + outer) / 2
-            drawSavedCenter(context: &context, at: CGPoint(
-                x: layout.center.x + CGFloat(radius * cos(angle)) * layout.scale,
-                y: layout.center.y - CGFloat(radius * sin(angle)) * layout.scale
-            ), triangle: false)
+func drawRFOverlays(context: inout GraphicsContext, grid: NativeOverlayGrid, cells: [RFOverlayCell],
+                    preview: RFDetectionPreview?, settings: ViewerDisplayDefaults, resultOnly: Bool) {
+    guard grid.rows > 0, grid.columns > 0 else { return }
+    let outlines = settings.overlayBorderStyle == .outlines
+    let byPolarity = Dictionary(grouping: cells, by: \.polarity)
+    for polarity in RFResultPolarity.allCases {
+        guard let layer = byPolarity[polarity] else { continue }
+        let regions = Dictionary(grouping: layer, by: \.membership)
+        for membership in 1...3 {
+            guard let region = regions[membership] else { continue }
+            drawRegion(context: &context, grid: grid, points: region.map { ($0.x, $0.y) },
+                       color: savedRFColor(settings.overlayColor(membership: membership, polarity: polarity)),
+                       stroke: savedRFStroke(polarity: polarity, settings: settings, resultOnly: resultOnly),
+                       filled: resultOnly && !outlines, outlines: outlines)
         }
-        if resultOnly && cell.center1D {
-            let angle = cell.oneDAxis == "y" ? layout.theta(at: 0) : (theta1 + theta2) / 2
-            let radius = cell.oneDAxis == "x"
-                ? (Double(innerBlankRows) + Double(layout.yGroups.count) * Double(layout.ringSpan)) * Double(layout.scale) + 7
-                : (inner + outer) / 2 * Double(layout.scale)
-            drawSavedCenter(context: &context, at: CGPoint(
-                x: layout.center.x + CGFloat(radius * cos(angle)),
-                y: layout.center.y - CGFloat(radius * sin(angle))
-            ), triangle: true)
+        if resultOnly {
+            for cell in layer {
+                if cell.center2D { drawSavedCenter(context: &context, at: grid.center(x: cell.x, y: cell.y), triangle: false) }
+                if cell.center1D { drawSavedCenter(context: &context, at: grid.axisMarker(x: cell.x, y: cell.y, axis: cell.oneDAxis), triangle: true) }
+            }
         }
+    }
+    guard !resultOnly, let preview, preview.cells.allSatisfy({
+        (0..<grid.columns).contains($0.x) && (0..<grid.rows).contains($0.y)
+    }) else { return }
+    for (overlap, cells) in Dictionary(grouping: preview.cells, by: \.overlap) {
+        drawRegion(context: &context, grid: grid, points: cells.map { ($0.x, $0.y) },
+                   color: savedRFColor(overlap ? "#853bb3" : "#007f83"), stroke: StrokeStyle(lineWidth: 3),
+                   filled: false, outlines: outlines)
+    }
+    for cell in preview.cells where cell.center {
+        let p = grid.center(x: cell.x, y: cell.y)
+        let mark = Path(ellipseIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6))
+        context.fill(mark, with: .color(savedRFColor("#24323d")))
+        context.stroke(mark, with: .color(.white), lineWidth: 1)
     }
 }
 
@@ -125,19 +102,19 @@ struct RFOverlayLayerControls: View {
 
 struct SavedRFOverlayLegend: View {
     let settings: ViewerDisplayDefaults
-    let layers: [RFOverlayLayer]
+    let cells: [RFOverlayCell]
     let resultOnly: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(RFResultPolarity.allCases) { polarity in
-                let dimensions = layers.filter { $0.polarity == polarity }.map(\.dimension)
-                if !dimensions.isEmpty {
+                let memberships = Set(cells.lazy.filter { $0.polarity == polarity }.map(\.membership))
+                if !memberships.isEmpty {
                     Text(polarity.rawValue.capitalized).fontWeight(.semibold)
                     HStack(spacing: 10) {
-                        if dimensions.contains("2d") { entry("2D", membership: 1, polarity: polarity) }
-                        if dimensions.contains("1d") { entry("1D", membership: 2, polarity: polarity) }
-                        if dimensions.count == 2 { entry("Overlap", membership: 3, polarity: polarity) }
+                        if memberships.contains(1) { entry("2D", membership: 1, polarity: polarity) }
+                        if memberships.contains(2) { entry("1D", membership: 2, polarity: polarity) }
+                        if memberships.contains(3) { entry("Overlap", membership: 3, polarity: polarity) }
                     }
                 }
             }
@@ -146,8 +123,10 @@ struct SavedRFOverlayLegend: View {
 
     private func entry(_ label: String, membership: Int, polarity: RFResultPolarity) -> some View {
         HStack(spacing: 4) {
+            let color = savedRFColor(settings.overlayColor(membership: membership, polarity: polarity))
             Rectangle()
-                .stroke(savedRFColor(settings.overlayColor(membership: membership, polarity: polarity)),
+                .fill(resultOnly && settings.overlayBorderStyle == .bins ? color : Color.clear)
+                .stroke(color,
                         style: savedRFStroke(polarity: polarity, settings: settings, resultOnly: resultOnly))
                 .frame(width: 10, height: 10)
             Text(label)
