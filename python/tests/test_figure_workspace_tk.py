@@ -11,8 +11,11 @@ from rfmapping_viewer.figure_export import (
     DEFAULT_PAGE_SIZE, FIGURE_CANVAS_OFFSET, ExportPage, PillowFigureRenderer, PlotKind, PlotSpec,
 )
 from rfmapping_viewer.figure_layout import validate_frames
+from rfmapping_viewer.figure_output import FigureOutputSession
 from rfmapping_viewer.figure_workspace import FigurePageCanvas
+from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.tk_support import tk
+from test_gui_figure_export import _snapshot, _write_fixture
 
 
 @pytest.fixture
@@ -122,19 +125,26 @@ def test_corner_resize_snaps_to_preset_and_escape_cancels(workspace):
     assert canvas.grab_current() is None
 
 
-def test_export_uses_current_frames_and_can_preview_past_empty_pages():
+def test_export_uses_current_frames_and_can_preview_past_empty_pages(tmp_path):
+    output = FigureOutputSession(RFMappingData(_write_fixture(tmp_path)), _snapshot())
     composer = SimpleNamespace(
         pages=[
             {"name": "Unfinished", "plots": [], "frames": []},
             {"name": "RF", "plots": [PlotKind.RF_POLAR], "frames": [(0, 0, 4, 4)]},
         ],
         normalize_per_unit_var=Variable(True),
-        snapshot=SimpleNamespace(include_details=True),
+        snapshot=output.snapshot,
     )
     pages = FigureExportWindow._export_pages(composer, page_index=1)
     assert len(pages) == 1
     assert pages[0].plots[0].options["frame"] == (0, 0, 4, 4)
-    assert pages[0].plots[0].options["normalize_per_unit"] is True
+    preview = output.prepare_preview(42, pages[0])
+    assert preview.plan.unit_ids == (42,)
+    assert preview.plan.pages[0].name == "RF"
+    batch = output.prepare_export((17, 42), pages, normalize_per_unit=composer.normalize_per_unit_var.get())
+    plot = batch.pages[0].plots[0]
+    assert plot.options["frame"] == (0, 0, 4, 4)
+    assert [batch.provider(unit, plot).options["vmax"] for unit in batch.unit_ids] == [5.0, 7.0]
     with pytest.raises(ValueError, match="has no views"):
         FigureExportWindow._export_pages(composer)
 

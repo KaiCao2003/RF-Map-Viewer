@@ -15,7 +15,7 @@ import threading
 import traceback
 import webbrowser
 from collections import Counter
-from dataclasses import replace
+from dataclasses import fields as dataclass_fields, replace
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 from weakref import WeakSet
@@ -24,7 +24,7 @@ from rfmapping_viewer.adn_selection import adn_selection_path, load_adn_units, r
 from rfmapping_viewer.probe_canvas import ProbeCanvas
 from rfmapping_viewer.matrix_csv import DisplayedMatrixCSV
 from rfmapping_viewer.addons import AddonStore
-from rfmapping_viewer.addon_api import AddonRuntime, WorkspaceDocument
+from rfmapping_viewer.addon_api import AddonRuntime, WorkspaceDocument, WorkspaceEventKind
 from rfmapping_viewer.addon_document import document_snapshot
 from rfmapping_viewer.addons_window import AddonsWindow
 from rfmapping_viewer.document_tabs import GROUP_COLORS, DocumentWindow, TabGroup
@@ -84,7 +84,7 @@ from rfmapping_viewer.tuning_canvas import draw_tuning_line, draw_tuning_polar
 from rfmapping_viewer.waveform_canvas import draw_waveform_message, draw_waveform_payload
 from rfmapping_viewer.timeline_canvas import draw_response_chart, tile_at_point, timeline_atlas_image, timeline_mini_layout
 from rfmapping_viewer.plot_viewmodel import (
-    SpatialPlotViewModel, TimelineChartViewModel, TimelineSelection, source_time_window, time_group_for_ms,
+    DisplayedRFMap, RFWindow, SpatialPlotViewModel, TimelineChartViewModel, TimelineSelection, source_time_window, time_group_for_ms,
 )
 from rfmapping_viewer.display import (
     PreparedSpatialMatrix,
@@ -328,7 +328,7 @@ class ViewerApplication:
 
     def groups_changed(self):
         self.refresh_document_strips()
-        self.addon_runtime.event("groups_changed", None)
+        self.addon_runtime.event(WorkspaceEventKind.GROUPS_CHANGED, None)
         self.refresh_workspace_controls()
 
     def schedule_navigation_actions(self):
@@ -465,17 +465,17 @@ class ViewerApplication:
             return window
         viewer = self.current_viewer()
         session_dir, probe_name, unit_ids = None, "A", ()
-        source = viewer.data.path if viewer is not None and viewer._viewer_ready else self.utility_source
+        context = viewer.workspace_document.recording_context() if viewer is not None and viewer._viewer_ready else None
+        source = context.path if context is not None else self.utility_source
         if source is not None:
             session_dir = next(
                 (path for path in source.parents if _RECORDING_SESSION_RE.fullmatch(path.name)),
                 None,
             )
-            probe_name = (probe_name_for_json(source) or "ProbeA")[-1]
-        if viewer is not None and viewer._viewer_ready:
-            selected = viewer._selected_unit_id_value()
-            if selected is not None:
-                unit_ids = (selected,)
+            probe = context.probe_name if context is not None else probe_name_for_json(source)
+            probe_name = (probe or "ProbeA").removeprefix("Probe")
+        if context is not None and context.selected_unit_id is not None:
+            unit_ids = (context.selected_unit_id,)
         window = window_type(
             self.root, session_dir=session_dir, probe_name=probe_name, unit_ids=unit_ids,
         )
@@ -866,7 +866,7 @@ class RFMViewer(tk.Frame):
         record_recent_document(data.path)
         self._app_root._rfm_application.refresh_recent_documents()
         self._start_unit_cache()
-        self._workspace_documents_changed("ready")
+        self._workspace_documents_changed(WorkspaceEventKind.READY)
         self.workspace.refresh()
         self.workspace.deiconify()
         allow_macos_fullscreen_resize(self.workspace)
@@ -952,7 +952,7 @@ class RFMViewer(tk.Frame):
             selected = self._selected_unit_id_value()
             if self.settings.rf_filter_units_with_zero_bins:
                 # Previously uncached units can leave the available navigation list.
-                self._app_root._rfm_application.addon_runtime.event("units_changed", self.workspace_document)
+                self._app_root._rfm_application.addon_runtime.event(WorkspaceEventKind.UNITS_CHANGED, self.workspace_document)
             self._reconcile_unit_filter_selection()
             if selected != self._selected_unit_id_value() or self._unit_cache_waiting:
                 self._unit_cache_waiting = False
@@ -1262,7 +1262,7 @@ class RFMViewer(tk.Frame):
         if getattr(self._app_root, "_rfm_active_viewer", None) is self:
             self._app_root._rfm_active_viewer = None
         if self._viewer_ready and not self._app_root._rfm_quitting:
-            self._workspace_documents_changed("closed")
+            self._workspace_documents_changed(WorkspaceEventKind.CLOSED)
         closing_workspace = self.workspace.closing
         try:
             super().destroy()
@@ -2099,7 +2099,11 @@ class RFMViewer(tk.Frame):
         }
 
     def _addon_document(self):
-        return document_snapshot(self.data, self.probe_geometry or self.data._probe_geometry)
+        return document_snapshot(
+            self.data, self.probe_geometry or self.data._probe_geometry,
+            selected_unit_id=self._selected_unit_id_value(),
+            tuning_path=self.tuning_curve_data.path if self.tuning_curve_data is not None else None,
+        )
 
     def _refresh_file_labels(self, *, force=False):
         if not self._viewer_ready:
@@ -2693,7 +2697,7 @@ class RFMViewer(tk.Frame):
         settings_window = self._app_root._rfm_settings_window
         if settings_window is not None and settings_window.winfo_exists():
             settings_window.rf_filter_units_with_zero_bins_var.set(enabled)
-        self._app_root._rfm_application.addon_runtime.event("units_changed", None)
+        self._app_root._rfm_application.addon_runtime.event(WorkspaceEventKind.UNITS_CHANGED, None)
         for window in ready:
             window._update_all()
             window._sync_unit_combo()
@@ -3072,7 +3076,7 @@ class RFMViewer(tk.Frame):
         if hasattr(self, "unit_combo"):
             self._sync_unit_combo(unit_ids)
 
-    def _workspace_documents_changed(self, event: str) -> None:
+    def _workspace_documents_changed(self, event: WorkspaceEventKind) -> None:
         application = self._app_root._rfm_application
         application.addon_runtime.event(event, self.workspace_document)
         application.refresh_workspace_controls()
@@ -3529,7 +3533,7 @@ class RFMViewer(tk.Frame):
 
     def _publish_pairing_state_if_changed(self) -> None:
         if self._viewer_ready and not self._pair_apply_in_progress:
-            self._app_root._rfm_application.addon_runtime.event("changed", self.workspace_document)
+            self._app_root._rfm_application.addon_runtime.event(WorkspaceEventKind.CHANGED, self.workspace_document)
 
     def _show_settings(self) -> None:
         active = self._active_viewer()
@@ -3621,7 +3625,11 @@ class RFMViewer(tk.Frame):
         if self._viewer_ready:
             self._apply_document_settings(previous, settings, fields)
             if broadcast:
-                self._app_root._rfm_application.addon_runtime.event("settings", self.workspace_document, settings)
+                changed = frozenset(field.name for field in dataclass_fields(settings)
+                                    if getattr(previous, field.name) != getattr(settings, field.name))
+                self._app_root._rfm_application.addon_runtime.event(
+                    WorkspaceEventKind.SETTINGS, self.workspace_document, settings, changed_fields=changed,
+                )
         if persist and border_style_changed:
             # Other sync groups keep a snapshot for documents that join later.
             for window in self._ready_viewers():
@@ -5844,10 +5852,22 @@ class RFMViewer(tk.Frame):
         plot = _selected_spatial_plot(self, self._selected_local_unit_index(), smooth=smooth)
         return plot.response_map((source_start, source_end), self.value_mode_var.get())
 
+    def displayed_rf_map(self) -> DisplayedRFMap | None:
+        """Capture the selected local unit and its current rectangular display grid."""
+        unit_index = self._selected_local_unit_index()
+        if unit_index is None:
+            return None
+        return DisplayedRFMap.project(
+            self.data, unit_index, self._source_bins_for_time_controls(), self.value_mode_var.get(),
+            self._x_groups(), self._display_y_groups(), self._smooth_radius(), self.palette_var.get(),
+            self._rf_subtraction_range(),
+        )
+
     def _prepare_rf_plot_matrix(self):
-        plot = _selected_spatial_plot(self, self._selected_local_unit_index())
-        return plot.response_map(self._source_bins_for_time_controls(), self.value_mode_var.get(),
-                                 subtract=self._rf_subtraction_range())
+        result = self.displayed_rf_map()
+        if result is None:
+            return [], self._x_groups(), self._display_y_groups()
+        return result.values, list(result.x_groups), list(result.y_groups)
 
     def _grouped_temporal_metric_matrices(self, floor: float = 0.0, *, smooth: bool = True):
         plot = _selected_spatial_plot(self, self._selected_local_unit_index(), smooth=smooth)
@@ -5869,24 +5889,19 @@ class RFMViewer(tk.Frame):
             f"x {format_pos(self.data.x_positions[x_start])}..{format_pos(self.data.x_positions[x_end])}"
         )
 
+    def _rf_windows(self) -> tuple[RFWindow, RFWindow | None]:
+        edges = self.data.time_bin_edges
+        subtract = self._rf_subtraction_range()
+        return (RFWindow.from_bins(self._source_bins_for_time_controls(), edges),
+                RFWindow.from_bins(subtract, edges) if subtract is not None else None)
+
     def _current_matrix_label(self) -> str:
-        start_ms, end_ms = self._selected_time_bounds_ms()
-        if self._rf_subtraction_range() is not None:
-            return f"{self.value_mode_var.get()}: {self._rf_window_expression()}"
-        return f"{self.value_mode_var.get()}: {format_ms(start_ms)} to {format_ms(end_ms)} ms"
+        window, subtract = self._rf_windows()
+        return window.label(self.value_mode_var.get(), subtract)
 
     def _rf_window_expression(self) -> str:
-        start_ms, end_ms = self._selected_time_bounds_ms()
-        first = f"{format_ms(start_ms)} ms – {format_ms(end_ms)} ms"
-        subtract_range = self._rf_subtraction_range()
-        if subtract_range is None:
-            return first
-        start, end = subtract_range
-        second = (
-            f"{format_ms(self.data.time_bin_edges[start] * 1000.0)} ms – "
-            f"{format_ms(self.data.time_bin_edges[end + 1] * 1000.0)} ms"
-        )
-        return f"({first}) − ({second})"
+        window, subtract = self._rf_windows()
+        return window.expression(subtract)
 
     def _rf_sum_range_value_text(self, value: float | None) -> str:
         value_mode = self.value_mode_var.get()
@@ -5922,7 +5937,8 @@ class RFMViewer(tk.Frame):
     def _displayed_cell_readout(self, cell: CellRef):
         plot = _selected_spatial_plot(self, self.unit_idx.get())
         return plot.cell_readout(cell, self._source_bins_for_time_controls(), self._rf_subtraction_range(),
-                                 self._time_groups(), self.value_mode_var.get())
+                                 self._time_groups(), self.value_mode_var.get(),
+                                 showing_temporal_map=self._active_tab_key() == "delay")
 
     def _cell_inspector_texts(
         self,
@@ -6055,12 +6071,16 @@ class RFMViewer(tk.Frame):
             self._canvas_layouts[key] = layout
 
     def _draw_rf(self) -> None:
-        if self._active_tab_key() == "results":
-            x_groups, y_groups = self._x_groups(), self._display_y_groups()
-            prepared = ([[1.0] * len(x_groups) for _ in y_groups], x_groups, y_groups)
-        else:
-            prepared = self._prepare_rf_plot_matrix()
-        self._draw_spatial_map("rf", PreparedSpatialMatrix(*prepared), f"RF map - {self._current_matrix_label()}",
+        result_only = self._active_tab_key() == "results"
+        result = None if result_only else self.displayed_rf_map()
+        if result is not None:
+            prepared = PreparedSpatialMatrix(result.values, list(result.x_groups), list(result.y_groups))
+            self._draw_spatial_map("rf", prepared, f"RF map - {result.window.label(result.value_mode, result.subtract_window)}",
+                                   result.palette, value_mode_suffix(result.value_mode), result.bounds)
+            return
+        xs, ys = self._x_groups(), self._display_y_groups()
+        values = [[1.0] * len(xs) for _ in ys] if result_only else []
+        self._draw_spatial_map("rf", PreparedSpatialMatrix(values, xs, ys), f"RF map - {self._current_matrix_label()}",
                                rf_map_palette(self.palette_var.get(), self.rf_subtract_var.get()),
                                value_mode_suffix(self.value_mode_var.get()), None)
 
@@ -7048,7 +7068,7 @@ class RFMViewer(tk.Frame):
                 notes.append("missing: " + ", ".join(sorted(complete.missing)))
             self.status_label.configure(text="Reloaded; " + "; ".join(notes) if notes
                                         else "Reloaded current document and companions.")
-            self._workspace_documents_changed("ready")
+            self._workspace_documents_changed(WorkspaceEventKind.READY)
             return
         # Companion files are replaced together only after their full read.
         if complete is not None and candidate is self.data and not self._reload_companions_installed:
@@ -7165,7 +7185,7 @@ class RFMViewer(tk.Frame):
         self._sync_json_menu()
         self._sync_unit_combo()
         self._update_all()
-        self._workspace_documents_changed("ready")
+        self._workspace_documents_changed(WorkspaceEventKind.READY)
         self._schedule_optional_autoload()
         self._start_unit_cache()
 
@@ -7245,36 +7265,26 @@ class RFMViewer(tk.Frame):
                 parent=self,
             )
             return
-        if self._selected_local_unit_index() is None:
+        result = self.displayed_rf_map()
+        if result is None:
             messagebox.showinfo(
                 "Unit unavailable",
                 f"Cluster {self._selected_unit_id_value()} is not available in this session.",
                 parent=self,
             )
             return
-        matrix, x_groups, y_groups = self._prepare_rf_plot_matrix()
-        export_space = "displayed"
-
-        subtract = self._rf_subtraction_range()
-        value_mode = self.value_mode_var.get()
         table = DisplayedMatrixCSV(
-            data=self.data, unit_index=self.unit_idx.get(), matrix=matrix, x_groups=x_groups, y_groups=y_groups,
-            value_mode=value_mode, matrix_label=self._current_matrix_label(),
-            time_resolution_ms=self._time_group_size() * self._base_bin_ms(),
-            group_range=self._plot_range_group_indices(), time_range_ms=self._selected_time_bounds_ms(),
-            subtract_range_ms=(self.data.time_bin_edges[subtract[0]] * 1000, self.data.time_bin_edges[subtract[1] + 1] * 1000)
-                if subtract is not None else None,
-            x_bins=self._x_target_bins(), y_bins=self._y_target_bins(), smooth_radius=self._smooth_radius(),
-            flip_y=self.flip_y_var.get(), palette=rf_map_palette(self.palette_var.get(), subtract is not None),
+            data=self.data, projection=result, time_resolution_ms=self._time_group_size() * self._base_bin_ms(),
+            group_range=self._plot_range_group_indices(), flip_y=self.flip_y_var.get(),
         )
         path = filedialog.asksaveasfilename(
             parent=self,
-            title=f"Export {export_space} RF matrix",
+            title="Export displayed RF matrix",
             defaultextension=".csv",
             filetypes=(("CSV files", "*.csv"), ("All files", "*.*")),
             initialfile=(
-                f"unit_{self.unit_idx.get():03d}_cluster_{self.data.cluster_id(self.unit_idx.get())}_"
-                f"{value_mode_slug(value_mode)}_displayed.csv"
+                f"unit_{result.unit_index:03d}_cluster_{result.unit_id}_"
+                f"{value_mode_slug(result.value_mode)}_displayed.csv"
             ),
         )
         if not path:
@@ -7303,7 +7313,7 @@ class RFMViewer(tk.Frame):
         except Exception as exc:
             messagebox.showerror("Export failed", str(exc))
             return
-        messagebox.showinfo("Export complete", f"Wrote {export_space} matrix to {path}")
+        messagebox.showinfo("Export complete", f"Wrote displayed matrix to {path}")
 
 
 def run_self_test(path: Path, *, isolated: bool = False) -> None:
@@ -7486,7 +7496,8 @@ def run_workspace_addons_self_test(store: AddonStore, fixture: Path | None) -> N
             application.addons_changed()
             for item in items:
                 session = application.addon_runtime._sessions[item.id][1]
-                hooks = ["event", "navigation_units", "close"]
+                event_hook = "on_workspace_event" if item.api_version >= 7 else "event"
+                hooks = [event_hook, "navigation_units", "close"]
                 if "command" in item.contributes:
                     hooks.extend(("toolbar_action", "open_tool"))
                 for hook in hooks:

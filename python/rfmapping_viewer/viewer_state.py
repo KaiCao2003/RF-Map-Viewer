@@ -71,7 +71,8 @@ class ViewerSyncState:
     sync_overlay_layers: SyncOverlayLayers = SyncOverlayLayers()
     rf_overlay_style: str = RF_RESULT_OVERLAY_STYLES[0]
 
-    def changed_fields(self, baseline: ViewerSyncState) -> frozenset[str]:
+    def local_changed_fields(self, baseline: ViewerSyncState) -> frozenset[str]:
+        """All changed view controls, including those excluded from window sync."""
         fields: set[str] = set()
         if self.unit_id != baseline.unit_id:
             fields.add("unit")
@@ -140,7 +141,12 @@ class ViewerSyncState:
             or self.show_probe_layout != baseline.show_probe_layout
         ):
             fields.add("optional_views")
-        shared = self.sync_fields.intersection(fields)
+        if self.sync_fields != baseline.sync_fields:
+            fields.add("sync_fields")
+        return frozenset(fields)
+
+    def changed_fields(self, baseline: ViewerSyncState) -> frozenset[str]:
+        shared = self.sync_fields.intersection(self.local_changed_fields(baseline))
         if self.sync_fields != baseline.sync_fields:
             # Resend newly enabled controls even when this window didn't edit them.
             # A disable-only change must also refresh every member's baseline.

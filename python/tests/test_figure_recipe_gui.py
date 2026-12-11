@@ -12,7 +12,7 @@ from addons.advanced_output import studio as composer_module
 from addon_test_support import install_output_workspace
 from addons.advanced_output.studio import FigureExportWindow
 from rfmapping_viewer.figure_composer import FigureOutputRequest
-from rfmapping_viewer.figure_export import PlotKind, render_live_preview
+from rfmapping_viewer.figure_export import PlotKind
 from rfmapping_viewer.rf_model import RFMappingData
 from test_gui_figure_export import _snapshot, _write_fixture
 
@@ -77,9 +77,7 @@ def test_auxiliary_window_symbols_and_primary_keyboard_actions(viewer):
 
 def rendered_preview(window):
     raw = window._export_pages()
-    pages, metadata, provider = window._preview_context((42,), raw, lambda: False)
-    plan = window._preview_plan((42,), pages, metadata)
-    image = render_live_preview(plan, 42, 0, data_provider=provider)
+    image = window.output.prepare_preview(42, raw[0]).render()
     try:
         return image.tobytes()
     finally:
@@ -98,6 +96,7 @@ def test_layout_dialog_round_trip_recreates_sum_and_timeline(
         rf_subtract_source_range=subtract,
         visible_unit_ids=original.snapshot.visible_unit_ids,
     )
+    original.output = original.output.with_snapshot(original.snapshot)
     original.pages = [{"name": "RF and time", "plots": [PlotKind.RF_CARTESIAN, PlotKind.TIMELINE_CURRENT],
                        "frames": [(0, 0, 2, 2), (2, 2, 4, 4)]}]
     original._refresh_pages(select=0)
@@ -106,7 +105,7 @@ def test_layout_dialog_round_trip_recreates_sum_and_timeline(
     original.format_var.set("PNG")
     detailed_image = rendered_preview(original)
     detailed_raw = original._export_pages()
-    detailed_pages, *_ = original._freeze_context((17, 42), detailed_raw)
+    detailed_pages = original.output.prepare_export((17, 42), detailed_raw).pages
     assert all(page.include_details for page in detailed_pages)
     # Aqua delivers selection events only after the transient window is mapped.
     original.update()
@@ -114,7 +113,12 @@ def test_layout_dialog_round_trip_recreates_sum_and_timeline(
     original.figure_style_combo.current(1)
     original.figure_style_combo.event_generate("<<ComboboxSelected>>", when="tail")
     original.update()
-    clean_pages, *_ = original._freeze_context((17, 42), original._export_pages())
+    with monkeypatch.context() as cached:
+        def unexpected_recalculation(*_args, **_kwargs):
+            pytest.fail("Changing page style must reuse source hashes and scientific scales")
+        cached.setattr("rfmapping_viewer.figure_composer._hash_frozen_file", unexpected_recalculation)
+        cached.setattr("rfmapping_viewer.figure_composer.GUIFigureDataProvider.shared_rf_bounds", unexpected_recalculation)
+        clean_pages = original.output.prepare_export((17, 42), original._export_pages()).pages
     assert all(not page.include_details for page in clean_pages)
     expected_snapshot = original.snapshot
     expected_pages = original.pages
@@ -143,9 +147,8 @@ def test_layout_dialog_round_trip_recreates_sum_and_timeline(
     restored._set_preview_unit(42)
     restored.destination_var.set("previous.pdf")
     rendered_preview(restored)
-    restored._freeze_context((17, 42), restored._export_pages())
-    old_provider = restored._preview_data_provider
-    assert restored._context_cache
+    old_output = restored.output
+    old_output.prepare_export((17, 42), restored._export_pages())
     def load_source(**options):
         assert options["filetypes"] == (("All files", "*.*"),)
         return str(layout_path)
@@ -166,13 +169,10 @@ def test_layout_dialog_round_trip_recreates_sum_and_timeline(
     assert restored.format_var.get() == "PNG"
     assert not restored.normalize_per_unit_var.get()
     assert restored.destination_var.get() == ""
-    assert restored._preview_data_provider is None
-    assert restored._base_data_provider is None
-    assert restored._provenance_metadata is None
-    assert not restored._context_cache
+    assert restored.output is not old_output
     assert rendered_preview(restored) == expected_image
-    assert restored._preview_data_provider is not old_provider
-    final_pages, metadata, _provider = restored._freeze_context((17, 42), restored._export_pages())
+    batch = restored.output.prepare_export((17, 42), restored._export_pages())
+    final_pages, metadata = batch.pages, batch.metadata
     assert all(not page.include_details for page in final_pages)
     snapshot_metadata = metadata["snapshot"]
     assert snapshot_metadata["rfTimeRangeMs"] == [0.0, 200.0]

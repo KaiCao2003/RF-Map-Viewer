@@ -165,7 +165,7 @@ def test_published_index_discovers_extensions_and_preserves_legacy_packages(tmp_
     with mock.patch.object(addons, "fetch", side_effect=replies.__getitem__):
         release_tag, items = addons.catalog()
     assert release_tag == tag
-    assert items["acg"].api_version == 4
+    assert items["acg"].api_version == 7
     assert items["acg"].contributes == ("command", "workspace")
     assert items["file_labels"].contributes == ("command", "file_labels")
     assert items["window_sync"].contributes == ("command", "workspace")
@@ -193,7 +193,7 @@ def test_api3_catalog_preserves_the_previous_compatible_archive(tmp_path):
     v3 = {item["id"]: item for item in json.loads((output / "addons-v3.json").read_bytes())["addons"]}
     assert v2["window_sync"]["sha256"] == entry["sha256"]
     assert (output / v2["window_sync"]["asset"]).read_bytes() == data
-    assert v3["window_sync"]["api_version"] == 4
+    assert v3["window_sync"]["api_version"] == 7
     assert v3["window_sync"]["asset"] != v2["window_sync"]["asset"]
     assert v3["fast_switch"] == v2["fast_switch"]
     (previous / entry["asset"]).write_bytes(b"incomplete download")
@@ -265,7 +265,7 @@ def test_workspace_session_handles_commands_and_is_replaced_on_update(tmp_path):
 
     assert runtime.toolbar_actions(doc) == []
     base, _ = release_package("window_sync")
-    receipts["example"] = replace(base, id="example")
+    receipts["example"] = replace(base, id="example", api_version=4)
     runtime.refresh_providers()
     runtime.refresh_providers()
     first.event.assert_called_once_with("groups_changed", None, None)
@@ -454,6 +454,7 @@ def test_shortcut_collisions_and_native_reservations_leave_commands_available(tm
 
     base, _ = release_package("fast_switch")
     app = mock.Mock()
+    app.workspace_documents.return_value = ()
     app.addons.root = tmp_path / "addons"
     receipts = {key: replace(base, id=key, shortcut=shortcut)
                 for key, shortcut in (("first", "Primary+J"), ("second", "Primary+J"), ("native", "Primary+W"))}

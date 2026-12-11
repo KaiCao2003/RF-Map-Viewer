@@ -9,6 +9,7 @@ import pytest
 
 from addons.acg import activate_workspace, window as acg
 from gui_test_support import tk_test_root
+from rfmapping_viewer.workspace_events import WorkspaceEvent, WorkspaceEventKind as EventKind
 from rfmapping_viewer.tk_support import TK_AVAILABLE, tk
 from test_autocorrelogram import write_oe_session, write_sorter
 
@@ -42,7 +43,8 @@ def workspace(monkeypatch):
     monkeypatch.setattr(root, "report_callback_exception", callback_error)
     doc = Document()
     snapshot = SimpleNamespace(probe_name="ProbeB")
-    host = SimpleNamespace(root=root, active_workspace_document=lambda: doc, active_document=lambda: snapshot)
+    doc.recording_context = lambda: snapshot
+    host = SimpleNamespace(root=root, active_workspace_document=lambda: doc)
     session = activate_workspace(host)
     yield session, doc, snapshot
     session.close()
@@ -87,9 +89,11 @@ def test_synced_selection_discards_outdated_work_and_exports_current_unit(worksp
     window = session.open_tool()
     try:
         wait_for(root, lambda: len(calls) == 1)
+        session.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, doc, frozenset({"palette"})))
+        assert session._refresh_after is None
         for unit in (9, 11):
             # The sync add-on applies the selection to our document after this event.
-            session.event("changed", object())
+            session.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, object(), frozenset({"unit"})))
             doc.selected_unit_id = unit
             root.update_idletasks()
         assert window.save_button.instate(["disabled"])
@@ -114,7 +118,7 @@ def test_synced_selection_discards_outdated_work_and_exports_current_unit(worksp
 
     def invalidate_during_dialog(**kwargs):
         doc.visible.remove(11)
-        session.event("units_changed", None)
+        session.on_workspace_event(WorkspaceEvent(EventKind.UNITS_CHANGED, None))
         return str(stale_output)
 
     monkeypatch.setattr(acg.filedialog, "asksaveasfilename", invalidate_during_dialog)
@@ -124,7 +128,7 @@ def test_synced_selection_discards_outdated_work_and_exports_current_unit(worksp
     assert window._canvas is None
     assert window.save_button.instate(["disabled"])
     assert "available" in window.notice.cget("text")
-    session.event("closed", doc)
+    session.on_workspace_event(WorkspaceEvent(EventKind.CLOSED, doc))
     assert not window.winfo_exists()
     assert not session.windows
 
@@ -133,7 +137,6 @@ def test_choose_source_for_detached_map_and_close_during_load(workspace, monkeyp
     session, doc, snapshot = workspace
     doc.path = tmp_path / "copy.rfmap"
     snapshot.probe_name = None
-    doc.metadata_value = lambda _key: None
     compute = Mock(side_effect=FileNotFoundError("Missing spike file"))
     monkeypatch.setattr(acg, "compute_autocorrelogram", compute)
     window = session.open_tool()
@@ -154,7 +157,7 @@ def test_choose_source_for_detached_map_and_close_during_load(workspace, monkeyp
     try:
         window.refresh(force=True)
         pending = window._poll_after
-        session.event("closed", doc)
+        session.on_workspace_event(WorkspaceEvent(EventKind.CLOSED, doc))
         assert pending not in root.tk.call("after", "info")
         root.update()
     finally:

@@ -756,6 +756,14 @@ class TkViewerTests(unittest.TestCase):
         self.app.subtract_end_ms_var.set("3")
         self.app._on_range_changed()
         expected = [[-100.0, 0.0, None], [300.0, 50.0, 50.0]]
+        displayed = self.app.workspace_document.displayed_rf_map()
+        self.assertEqual((displayed.unit_id, displayed.unit_index, displayed.unit), (7, 0, "Hz"))
+        self.assertEqual(displayed.window.bounds_ms, (0, 1))
+        self.assertEqual(displayed.subtract_window.bounds_ms, (1, 3))
+        self.assertEqual(displayed.x_groups, ((0, 0), (1, 1), (2, 2)))
+        self.assertEqual(displayed.value_bounds, (-100, 300))
+        self.assertEqual(displayed.bounds, (-300, 300))
+        self.assertEqual(displayed.values, expected)
         self.assertEqual(self.app._current_matrix(), expected)
         self.assertEqual(self.app._prepare_rf_plot_matrix()[0], expected)
         self.assertIn("-100 Hz", self.app._cell_tooltip_text((0, 0, 0, 0)))
@@ -1378,10 +1386,9 @@ class TkViewerTests(unittest.TestCase):
         future = Future()
         with (
             mock.patch.object(studio_module.FigureExportWindow, "_schedule_preview"),
-            mock.patch.object(studio_module, "_export_executor") as executor,
+            mock.patch.object(export_inputs_module._export_executor(root), "submit", return_value=future),
             mock.patch.object(tk_support_module.messagebox, "showinfo") as showinfo,
         ):
-            executor.return_value.submit.return_value = future
             self.app.export_toolbar_button.invoke()
             composer = self.app._figure_export_window
             composer._select_all_units()
@@ -1401,6 +1408,9 @@ class TkViewerTests(unittest.TestCase):
             self.assertIs(self.app._figure_export_window, composer)
 
             future.set_result(SimpleNamespace(page_count=2, destination=destination))
+            self.assertEqual(export_inputs_module._active_export_jobs(root, self.app), (future,))
+            self.app._close_window()
+            self.assertTrue(self.app.winfo_exists())
             deadline = time.monotonic() + 2.0
             while composer._export_busy and time.monotonic() < deadline:
                 root.update()
@@ -1656,7 +1666,7 @@ class TkViewerTests(unittest.TestCase):
 
         studio_module = install_output_workspace(self.app)
         with mock.patch.object(
-            studio_module,
+            export_inputs_module,
             "_export_executor",
             side_effect=AssertionError("preview must not use the final-export executor"),
         ):
@@ -1664,7 +1674,7 @@ class TkViewerTests(unittest.TestCase):
             if composer._preview_after is not None:
                 composer.after_cancel(composer._preview_after)
                 composer._preview_after = None
-            composer._preview_context = freeze_until_cancelled
+            composer.output.prepare_preview = freeze_until_cancelled
             composer._start_preview(composer._preview_generation)
             self.assertTrue(started.wait(timeout=1.0))
             preview_future = composer._preview_future
@@ -1990,6 +2000,9 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(self.app._unit_combo_unit_ids, [1, 2, 3, 5, 6, 7])
 
         self.app._step_unit(1)
+        self.assertIsNone(self.app.workspace_document.displayed_rf_map())
+        self.assertEqual(self.app.workspace_document.recording_context().selected_unit_id, 2)
+        self.assertEqual(sync_two.workspace_document.displayed_rf_map().unit_id, 2)
         self.assertEqual(
             [
                 self.app._selected_unit_id,

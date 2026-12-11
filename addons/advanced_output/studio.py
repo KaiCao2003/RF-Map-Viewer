@@ -5,30 +5,17 @@ from __future__ import annotations
 import json
 import queue
 import threading
-from collections.abc import Mapping
 from concurrent.futures import Future
 from dataclasses import replace
 from pathlib import Path
-from typing import Callable, Iterable
-
-from .plot_options import resolve_pages
+from typing import Iterable
 
 from rfmapping_viewer.figure_export import (
     ExportPage,
-    ExportPlan,
     FigureFormat,
     PLOT_KIND_REGISTRY,
     PlotKind,
     PlotSpec,
-    export_figures,
-    render_live_preview,
-)
-from rfmapping_viewer.display import palette_response_range, value_mode_unit
-from rfmapping_viewer.export_inputs import (
-    _export_executor,
-    _register_export_job,
-    _submit_daemon_future,
-    _unregister_export_job,
 )
 from rfmapping_viewer.figure_layout import (
     FRAME_PRESETS,
@@ -46,11 +33,7 @@ from rfmapping_viewer.tk_support import (
     tk,
     ttk,
 )
-from rfmapping_viewer.figure_composer import (
-    GUIFigureDataProvider,
-    _figure_provenance_metadata,
-    FigureOutputRequest,
-)
+from rfmapping_viewer.figure_composer import FigureOutputRequest
 
 
 def composer_unit_selection_after_click(
@@ -122,10 +105,10 @@ class FigureExportWindow(tk.Toplevel):
 
     def __init__(self, request: FigureOutputRequest):
         super().__init__(request.parent)
-        self._app_root = request.application_root
-        self._job_owner = request.parent
+        self.output = request.output_session()
+        self.snapshot = self.output.snapshot
+        self.jobs = request.jobs
         self.data = request.data
-        self.snapshot = request.snapshot
         self.unit_ids = self.snapshot.visible_unit_ids or ()
         if not self.unit_ids:
             raise ValueError(
@@ -138,16 +121,9 @@ class FigureExportWindow(tk.Toplevel):
         self.current_unit_id = (
             selected_unit_id if selected_unit_id in self.unit_ids else self.unit_ids[0]
         )
-        self._provider_lock = threading.Lock()
-        self._preview_provider_lock = threading.Lock()
-        self._preview_data_provider: GUIFigureDataProvider | None = None
-        self._base_data_provider: GUIFigureDataProvider | None = None
-        self._provenance_metadata: dict[str, object] | None = None
-        self._context_cache: dict[tuple[object, ...], tuple[tuple[ExportPage, ...], dict[str, object], GUIFigureDataProvider]] = {}
         self.pages: list[dict[str, object]] = [
             {"name": "Page 1", "plots": [request.initial_plot_kind], "frames": list(automatic_frames(1))}
         ]
-        self._preview_photo = None
         self._preview_after: str | None = None
         self._preview_poll_after: str | None = None
         self._preview_generation = 0
@@ -158,8 +134,6 @@ class FigureExportWindow(tk.Toplevel):
         self._preview_shutdown = threading.Event()
         self._preview_cancel_events: dict[int, threading.Event] = {}
         self._export_busy = False
-        self._export_future: Future | None = None
-        self._export_poll_after: str | None = None
         self._layout_path: Path | None = None
         self.title("Figure Studio — RF Map Viewer")
         self.geometry("1120x760")
@@ -340,7 +314,7 @@ class FigureExportWindow(tk.Toplevel):
         # preview and its status text on the canvas, inside a plain container.
         self.preview_frame = tk.Frame(center, background="#eeeeee", borderwidth=0)
         self.preview_frame.grid(row=2, column=0, sticky="nsew")
-        self.page_canvas = FigurePageCanvas(self.preview_frame, on_select=self._select_plot,
+        self.page_canvas = FigurePageCanvas(self.preview_frame, on_select=lambda _index: self._on_plot_selected(),
             on_change=self._commit_frames,
             on_error=lambda text: self.preview_status.configure(text=text))
         self.page_canvas.pack(fill="both", expand=True)
@@ -412,13 +386,8 @@ class FigureExportWindow(tk.Toplevel):
         except (OSError, ValueError) as exc:
             messagebox.showerror("Cannot load layout", str(exc), parent=self)
             return "break"
-        # Keep providers paired with their captured settings while an old preview finishes.
-        with self._provider_lock, self._preview_provider_lock:
-            self.snapshot = snapshot
-            self._base_data_provider = None
-            self._preview_data_provider = None
-            self._provenance_metadata = None
-            self._context_cache.clear()
+        self.output = self.output.with_snapshot(snapshot)
+        self.snapshot = snapshot
         self.pages = pages
         self.figure_style_combo.current(0 if snapshot.include_details else 1)
         self.normalize_per_unit_var.set(normalize_per_unit)
@@ -643,13 +612,8 @@ class FigureExportWindow(tk.Toplevel):
         )
         self._on_plot_selected()
 
-    def _select_plot(self, index: int) -> None:
-        self.page_canvas.selected = index
-        self._on_plot_selected()
-
     def _on_plot_selected(self) -> None:
         index = self.page_canvas.selected
-        self.page_canvas._draw_selection()
         self.remove_plot_button.state(["disabled"] if index is None else ["!disabled"])
         self.frame_size_combo.configure(state="disabled" if index is None else "readonly")
         if index is not None:
@@ -736,18 +700,7 @@ class FigureExportWindow(tk.Toplevel):
                     tuple(
                         PlotSpec(
                             kind,
-                            options={
-                                "normalize_per_unit": (
-                                    bool(self.normalize_per_unit_var.get())
-                                    if hasattr(self, "normalize_per_unit_var")
-                                    else False
-                                ),
-                                **(
-                                    {"frame": page["frames"][plot_index]}
-                                    if "frames" in page
-                                    else {}
-                                ),
-                            },
+                            options={"frame": page["frames"][plot_index]} if "frames" in page else {},
                         )
                         for plot_index, kind in enumerate(kinds)
                     ),
@@ -756,231 +709,10 @@ class FigureExportWindow(tk.Toplevel):
             )
         return tuple(pages)
 
-    def _resolved_export_pages(
-        self,
-        raw_pages: tuple[ExportPage, ...],
-        shared_rf_scale: tuple[float, float] | None,
-        shared_waveform_limit: float | None = None,
-    ) -> tuple[ExportPage, ...]:
-        provider = self._base_data_provider
-        geometry = provider.probe_geometry if provider is not None else None
-        return resolve_pages(self.data, self.snapshot, raw_pages, shared_rf_scale, shared_waveform_limit,
-                             geometry.probe_name if geometry is not None else None)
-
-    def _verify_export_inputs(self) -> None:
-        self.data.source_identity.verify_path()
-        identities = tuple(
-            identity
-            for identity in (
-                self.data._hd_tuning_identity,
-                *self.data._probe_file_identities,
-                *self.data._waveform_file_identities,
-            )
-            if identity is not None
-        )
-        for identity in identities:
-            identity.verify_path()
-
-    def _recipe_key(
-        self,
-        unit_ids: tuple[int, ...],
-        raw_pages: tuple[ExportPage, ...],
-    ) -> tuple[object, ...]:
-        def option_key(value):
-            if isinstance(value, Mapping):
-                return tuple((name, option_key(item)) for name, item in sorted(value.items()))
-            if isinstance(value, tuple):
-                return tuple(option_key(item) for item in value)
-            return value
-
-        return (
-            unit_ids,
-            tuple(
-                (
-                    page.name,
-                    page.include_details,
-                    tuple(
-                        (plot.kind.value, plot.title, option_key(plot.options))
-                        for plot in page.plots
-                    ),
-                )
-                for page in raw_pages
-            ),
-        )
-
-    def _freeze_context(
-        self,
-        unit_ids: tuple[int, ...],
-        raw_pages: tuple[ExportPage, ...],
-        cancelled: Callable[[], bool] | None = None,
-    ) -> tuple[tuple[ExportPage, ...], dict[str, object], GUIFigureDataProvider]:
-        key = self._recipe_key(unit_ids, raw_pages)
-        with self._provider_lock:
-            if cancelled is not None and cancelled():
-                raise RuntimeError("Preview superseded by a newer recipe")
-            self._verify_export_inputs()
-            has_waveform = any(
-                plot.kind is PlotKind.WAVEFORM_LOCAL_AVERAGE
-                for page in raw_pages
-                for plot in page.plots
-            )
-            if has_waveform:
-                previous_waveform_inputs = self.data._waveform_file_identities
-                captured_waveform_inputs = self.data.capture_waveform_inputs(
-                    unit_ids
-                )
-                if captured_waveform_inputs != previous_waveform_inputs:
-                    self._provenance_metadata = None
-                self._verify_export_inputs()
-            cached = self._context_cache.get(key)
-            if cached is not None:
-                return cached
-            if self._base_data_provider is None:
-                self._base_data_provider = GUIFigureDataProvider(self.data, self.snapshot)
-            if self._provenance_metadata is None:
-                self._provenance_metadata = _figure_provenance_metadata(
-                    self.data,
-                    self.snapshot,
-                    cancelled,
-                )
-            has_rf = any(
-                plot.kind in {PlotKind.RF_CARTESIAN, PlotKind.RF_POLAR}
-                for page in raw_pages
-                for plot in page.plots
-            )
-            normalize_per_unit = bool(raw_pages[0].plots[0].options.get("normalize_per_unit", False))
-            scale = (
-                self._base_data_provider.shared_rf_bounds(unit_ids, cancelled)
-                if has_rf and not normalize_per_unit
-                else None
-            )
-            waveform_limit = (
-                self._base_data_provider.shared_waveform_amplitude_limit(
-                    unit_ids, cancelled
-                )
-                if has_waveform and not normalize_per_unit
-                else None
-            )
-            pages = (
-                self._resolved_export_pages(raw_pages, scale, waveform_limit)
-                if has_waveform
-                else self._resolved_export_pages(raw_pages, scale)
-            )
-            provider = GUIFigureDataProvider(
-                self.data,
-                self.snapshot,
-                shared_rf_scale=scale,
-                shared_waveform_limit=waveform_limit,
-                response_cache=self._base_data_provider._response_cache,
-                response_cache_lock=self._base_data_provider._response_cache_lock,
-            )
-            metadata = dict(self._provenance_metadata)
-            metadata["normalization"] = {
-                "perUnit": normalize_per_unit,
-                "scope": "each unit" if normalize_per_unit else "selected units",
-                "values": "original physical units; color limits only",
-                "rf": (
-                    "symmetric about zero at the maximum absolute difference"
-                    if metadata["snapshot"].get("rfNegativeDifference") == "preserved"
-                    else "palette range up to maximum response"
-                ),
-                "waveform": "symmetric amplitude limits",
-            }
-            if normalize_per_unit:
-                unit_scales = []
-                for unit_id in unit_ids:
-                    if cancelled is not None and cancelled():
-                        raise RuntimeError("Preview superseded by a newer recipe")
-                    scales: dict[str, object] = {"unitId": unit_id}
-                    if has_rf:
-                        unit_idx = self.data.rf_map_by_unit_id(unit_id).unit_index
-                        low, high = palette_response_range(
-                            self._base_data_provider._rf_matrix(unit_idx, polar=False),
-                            metadata["snapshot"].get("rfPalette", self.snapshot.palette),
-                        )
-                        scales["rf"] = {
-                            "vmin": low,
-                            "vmax": high,
-                            "unit": value_mode_unit(self.snapshot.value_mode),
-                        }
-                    if has_waveform:
-                        limit = self._base_data_provider.shared_waveform_amplitude_limit((unit_id,), cancelled)
-                        if limit is not None:
-                            scales["waveform"] = {"vmin": -limit, "vmax": limit, "unit": "µV"}
-                    unit_scales.append(scales)
-                metadata["perUnitScales"] = unit_scales
-            if scale is not None:
-                metadata["sharedRFScale"] = {
-                    "vmin": scale[0],
-                    "vmax": scale[1],
-                    "unit": value_mode_unit(self.snapshot.value_mode),
-                    "unitIds": list(unit_ids),
-                }
-            if waveform_limit is not None:
-                metadata["sharedWaveformScale"] = {
-                    "vmin": -waveform_limit,
-                    "vmax": waveform_limit,
-                    "unit": "µV",
-                    "unitIds": list(unit_ids),
-                    "baselineEndMs": -0.25,
-                    "channelMode": self.snapshot.waveform_channel_mode,
-                }
-            result = (pages, metadata, provider)
-            if cancelled is not None and cancelled():
-                raise RuntimeError("Preview superseded by a newer recipe")
-            self._verify_export_inputs()
-            self._context_cache[key] = result
-            return result
-
-    def _preview_context(
-        self,
-        unit_ids: tuple[int, ...],
-        raw_pages: tuple[ExportPage, ...],
-        cancelled: Callable[[], bool],
-    ) -> tuple[tuple[ExportPage, ...], dict[str, object], GUIFigureDataProvider]:
-        # Preview works only from the open dataset. Freezing and hashing every
-        # selected input is reserved for the final export.
-        with self._preview_provider_lock:
-            if cancelled():
-                raise RuntimeError("Preview superseded by a newer recipe")
-            if self._preview_data_provider is None:
-                self._preview_data_provider = GUIFigureDataProvider(self.data, self.snapshot)
-            provider = self._preview_data_provider
-            preview_pages = tuple(
-                replace(
-                    page,
-                    plots=tuple(
-                        replace(plot, options={**plot.options, "normalize_per_unit": True})
-                        for plot in page.plots
-                    ),
-                )
-                for page in raw_pages
-            )
-            pages = self._resolved_export_pages(preview_pages, None)
-        metadata = {"preview": {"unitId": unit_ids[0], "scaling": "per unit"}}
-        return pages, metadata, provider
-
-    def _preview_request(self) -> tuple[tuple[int, ...], tuple[ExportPage, ...], int, int, int]:
+    def _preview_request(self) -> tuple[int, ExportPage, int]:
         page_index = self._selected_page_index()
-        unit_ids = (self.current_unit_id,)
-        pages = self._export_pages(page_index=page_index)
-        available_width = max(480, self.preview_frame.winfo_width() - 20)
-        available_height = max(360, self.preview_frame.winfo_height() - 20)
-        return unit_ids, pages, page_index, available_width, available_height
-
-    def _preview_plan(
-        self,
-        unit_ids: tuple[int, ...],
-        pages: tuple[ExportPage, ...],
-        metadata: dict[str, object],
-    ) -> ExportPlan:
-        return ExportPlan(
-            FigureFormat.PDF,
-            unit_ids,
-            pages,
-            Path("/tmp/rfmap-live-preview.pdf"),
-            metadata=metadata,
-        )
+        page, = self._export_pages(page_index=page_index)
+        return self.current_unit_id, page, page_index
 
     def _schedule_preview(self) -> None:
         self._preview_generation += 1
@@ -1005,11 +737,11 @@ class FigureExportWindow(tk.Toplevel):
     def _start_preview(self, generation: int) -> None:
         self._preview_after = None
         try:
-            unit_ids, raw_pages, page_index, width, height = self._preview_request()
+            unit_id, page, page_index = self._preview_request()
         except Exception as exc:
             self._show_preview_error(exc)
             return
-        self.preview_status.configure(text=f"Rendering unit {unit_ids[0]}…")
+        self.preview_status.configure(text=f"Rendering unit {unit_id}…")
         cancel_event = threading.Event()
         with self._preview_futures_lock:
             self._preview_cancel_events[generation] = cancel_event
@@ -1017,27 +749,19 @@ class FigureExportWindow(tk.Toplevel):
         def cancelled() -> bool:
             return self._preview_shutdown.is_set() or cancel_event.is_set()
 
+        output = self.output
+
         def worker() -> tuple[int, int, object]:
-            pages, metadata, provider = self._preview_context(
-                unit_ids,
-                raw_pages,
-                cancelled,
-            )
+            preview = output.prepare_preview(unit_id, page, cancelled)
             if cancelled():
                 raise RuntimeError("Preview superseded by a newer recipe")
-            plan = self._preview_plan(unit_ids, pages, metadata)
-            image = render_live_preview(
-                plan,
-                unit_ids[0],
-                0,
-                data_provider=provider,
-            )
+            image = preview.render()
             if cancelled():
                 image.close()
                 raise RuntimeError("Preview superseded by a newer recipe")
-            return unit_ids[0], page_index, image
+            return unit_id, page_index, image
 
-        future = _submit_daemon_future(worker, name="rfmap-preview")
+        future = self.jobs.submit_preview(worker)
         self._preview_future = future
         with self._preview_futures_lock:
             self._preview_futures.add(future)
@@ -1085,7 +809,6 @@ class FigureExportWindow(tk.Toplevel):
                 unit_id, page_index, image = payload
                 try:
                     self.page_canvas.set_image(image)
-                    self._preview_photo = self.page_canvas._photo
                 finally:
                     image.close()
                 self.preview_status.configure(text="")
@@ -1097,7 +820,6 @@ class FigureExportWindow(tk.Toplevel):
             self._schedule_preview_poll()
 
     def _show_preview_error(self, exc: Exception) -> None:
-        self._preview_photo = None
         self.page_canvas.set_message(
             "" if not self._current_plot_kinds()
             else f"Preview unavailable\n{exc}"
@@ -1177,53 +899,25 @@ class FigureExportWindow(tk.Toplevel):
         self.export_button.state(["disabled"])
         self.export_status.configure(text="Preparing…")
 
-        def worker():
-            pages, metadata, provider = self._freeze_context(unit_ids, raw_pages)
-            plan = ExportPlan(
-                figure_format,
-                unit_ids,
-                pages,
-                destination,
-                metadata=metadata,
-            )
-            return export_figures(
-                plan,
-                data_provider=provider,
-                overwrite=overwrite,
-                before_publish=self._verify_export_inputs,
-            )
+        output = self.output
+        normalize_per_unit = self.normalize_per_unit_var.get()
 
-        future = _export_executor(self._app_root).submit(worker)
-        self._export_future = future
-        _register_export_job(self._app_root, self._job_owner, future)
+        def worker():
+            batch = output.prepare_export(unit_ids, raw_pages, normalize_per_unit=normalize_per_unit)
+            return batch.write(figure_format, destination, overwrite=overwrite)
+
+        self.jobs.submit_export(worker, on_done=self._finish_export)
         page_count = len(unit_ids) * len(raw_pages)
         self.export_status.configure(text=f"Exporting {page_count} pages…")
-        self._export_poll_after = self.after(50, self._poll_export)
 
-    def _poll_export(self) -> None:
-        self._export_poll_after = None
-        future = self._export_future
-        if future is None:
-            return
-        if not future.done():
-            self._export_poll_after = self.after(50, self._poll_export)
-            return
+    def _finish_export(self, future: Future) -> None:
+        self._export_busy = False
+        self.export_button.state(["!disabled"])
         try:
             result = future.result()
         except Exception as exc:
-            self._finish_export(error=str(exc))
-        else:
-            self._finish_export(result=result)
-
-    def _finish_export(self, *, result=None, error: str | None = None) -> None:
-        future = self._export_future
-        self._export_future = None
-        _unregister_export_job(self._app_root, future)
-        self._export_busy = False
-        self.export_button.state(["!disabled"])
-        if error is not None:
             self.export_status.configure(text="Export failed.")
-            messagebox.showerror("Export failed", error, parent=self)
+            messagebox.showerror("Export failed", str(exc), parent=self)
             return
         self.export_status.configure(
             text=f"Exported {result.page_count} pages to {result.destination}"
@@ -1246,7 +940,7 @@ class FigureExportWindow(tk.Toplevel):
 
     def destroy(self) -> None:
         if (
-            not getattr(self._app_root, "_rfm_quitting", False)
+            not self.jobs.quitting
             and self._export_busy
         ):
             messagebox.showinfo(
@@ -1272,7 +966,7 @@ class FigureExportWindow(tk.Toplevel):
                 image = payload[2]
                 if hasattr(image, "close"):
                     image.close()
-        for name in ("_preview_after", "_preview_poll_after", "_export_poll_after"):
+        for name in ("_preview_after", "_preview_poll_after"):
             callback = getattr(self, name, None)
             if callback is not None:
                 try:

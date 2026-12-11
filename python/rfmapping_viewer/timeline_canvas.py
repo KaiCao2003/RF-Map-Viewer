@@ -19,7 +19,9 @@ def draw_response_chart(canvas: tk.Canvas, width: float, chart: TimelineChartVie
                         target_width_ms: float, base_bin_ms: float) -> tuple[float, float, float, float]:
     display_bins = len(chart.bounds_ms)
     axis_start_ms, axis_end_ms = chart.bounds_ms[0][0], chart.bounds_ms[-1][1]
-    time_totals, selected_values = chart.all_positions, chart.selected_values
+    time_totals = chart.all_positions
+    selected_values = ([0.0 if v is None else v for v in chart.selected_values]
+                       if chart.selected_values is not None else None)
     time_group_centers_ms = chart.centers_ms
     timing_warning = " Negative bins may include previous-stimulus responses." if axis_start_ms < 0.0 else ""
     canvas.create_text(20, 22, anchor="w", text=f"Timeline and {display_bins} bin maps", font=("TkDefaultFont", 15, "bold"), fill="#111827")

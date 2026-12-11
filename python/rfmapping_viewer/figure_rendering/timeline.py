@@ -106,7 +106,7 @@ def draw_timeline_curves(
     selected: list[float] | None = None
     if selected_source is not None:
         selected = [
-            drawing.finite_float(value, label="selected-cell timeline value")
+            0.0 if value is None else drawing.finite_float(value, label="selected-cell timeline value")
             for value in drawing.sequence(selected_source, label="selected-cell timeline")
         ]
         if len(selected) != len(times):

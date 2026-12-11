@@ -347,6 +347,8 @@ a replacement for the original RF map.
 
 Install **Advanced Output** from **Utilities → Add-ons…**. **Export…** or **File → Export Figures…** (**⌘E**) opens Figure Studio with a frozen copy of the current units and display settings. Matrix CSV remains available directly from the viewer. Local development packages and alternative workspaces use the [output workspace contract](../contracts/output-workspaces.md).
 
+Advanced Output 1.1.0 uses Python API 7 for preview, shared or per-unit limits, and export. Version 1.0.1 works with both this Python viewer and the API 6 Swift viewer. Extension authors can query the RF values shown in a particular window, read its loaded companion paths, and subscribe to typed window events through the [Python add-on API](../contracts/python-addons.md).
+
 To build a multi-page figure layout:
 
 1. Choose **All** or individual units. The available unit list

@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 
 from addon_test_support import install_test_tools
+from rfmapping_viewer.workspace_events import WorkspaceEvent, WorkspaceEventKind as EventKind
 
 
 @pytest.fixture
@@ -101,9 +102,9 @@ def test_missing_cluster_prevents_silent_comparison_and_reload_updates_identity(
     on.selected_unit_id = 42
     assert comparison.toolbar_action(on)[1]
     off.metadata_value.side_effect = {"lum": .5}.get
-    comparison.event("ready", off)
+    comparison.on_workspace_event(WorkspaceEvent(EventKind.READY, off))
     assert not comparison.toolbar_action(on)[1]
-    comparison.event("closed", off)
+    comparison.on_workspace_event(WorkspaceEvent(EventKind.CLOSED, off))
     assert off not in comparison.identities
 
 
@@ -120,5 +121,5 @@ def test_renamed_files_respect_embedded_probe_and_shank(comparison, fields, othe
     button = comparison.toolbar_action(on)
     assert not button[1] and reason in button[2]
     off.metadata_value.side_effect = fields.get
-    comparison.event("ready", off)
+    comparison.on_workspace_event(WorkspaceEvent(EventKind.READY, off))
     assert comparison.toolbar_action(on)[1]

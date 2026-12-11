@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 import math
 import threading
 from dataclasses import dataclass, replace
@@ -28,15 +29,16 @@ from rfmapping_viewer.display import (
     rf_map_palette,
     rgb_response_color,
     smooth_matrix,
-    subtract_response_matrices,
     value_mode_unit,
 )
-from rfmapping_viewer.export_inputs import _hash_frozen_file
-from rfmapping_viewer.figure_export import PlotKind, PlotSpec, shared_scalar_scale
+from rfmapping_viewer.export_inputs import FigureOutputJobs, _hash_frozen_file
+from rfmapping_viewer.figure_export import FigureExportValidationError, PlotKind, PlotSpec
+from rfmapping_viewer.plot_viewmodel import DisplayedRFMap, RFWindow, TimelineChartViewModel
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.settings import normalize_hd_bin_count
 
 if TYPE_CHECKING:
+    from rfmapping_viewer.figure_output import FigureOutputSession
     import tkinter as tk
     from rfmapping_gui import RFMViewer
 
@@ -152,10 +154,7 @@ class GUIFigureDataProvider:
         *,
         shared_rf_scale: tuple[float, float] | None = None,
         shared_waveform_limit: float | None = None,
-        response_cache: dict[
-            tuple[object, ...], list[list[float | None]]
-        ]
-        | None = None,
+        response_cache: dict[tuple[object, ...], DisplayedRFMap] | None = None,
         response_cache_lock: threading.Lock | None = None,
     ):
         self.data = data
@@ -214,22 +213,22 @@ class GUIFigureDataProvider:
             options.setdefault("inner_blank_rows", INNER_BLANK_ROWS)
             options.setdefault("angular_edges_deg", self.data.spatial_axes.grouped_edges(self.snapshot.x_groups))
         if kind in {PlotKind.RF_CARTESIAN, PlotKind.RF_POLAR}:
-            payload = self._rf_matrix(unit_idx, polar=kind is PlotKind.RF_POLAR)
+            result = self.rf_map(unit_id)
+            payload = self._polarize_grouped(result.values, polar=kind is PlotKind.RF_POLAR)
             bounds = self.shared_rf_scale
             if options.get("normalize_per_unit", False):
-                bounds = palette_response_range(payload, self.snapshot.rf_palette)
+                bounds = result.bounds
                 options["vmin"], options["vmax"] = bounds
             if self.snapshot.rf_subtract_source_range is not None:
                 options.update(self.snapshot.rf_difference_options)
                 if bounds is None:
-                    bounds = palette_response_range(payload, self.snapshot.rf_palette)
+                    bounds = result.bounds
                 options["vmin"], options["vmax"] = bounds
-                edges = self.data.time_bin_edges
-                a_start, a_end = self.snapshot.rf_source_start, self.snapshot.rf_source_end
-                b_start, b_end = self.snapshot.rf_subtract_source_range
+                a_start, a_end = result.window.bounds_ms
+                b_start, b_end = result.subtract_window.bounds_ms
                 expression = (
-                    f"({format_ms(edges[a_start] * 1000)}–{format_ms(edges[a_end + 1] * 1000)} ms) − "
-                    f"({format_ms(edges[b_start] * 1000)}–{format_ms(edges[b_end + 1] * 1000)} ms)"
+                    f"({format_ms(a_start)}–{format_ms(a_end)} ms) − "
+                    f"({format_ms(b_start)}–{format_ms(b_end)} ms)"
                 )
                 subtitle = str(options.get("subtitle", "")).strip()
                 options["subtitle"] = f"{expression} · {subtitle}" if subtitle else expression
@@ -301,19 +300,33 @@ class GUIFigureDataProvider:
             options.setdefault("show_colorbar", True)
         return replace(template, data=payload, options=options)
 
+    def with_scales(
+        self, rf_range: tuple[float, float] | None, waveform_limit: float | None,
+    ) -> GUIFigureDataProvider:
+        """Use new export limits with the same frozen inputs and projection caches."""
+        provider = copy(self)
+        provider.shared_rf_scale = rf_range
+        provider.shared_waveform_limit = waveform_limit
+        return provider
+
     def shared_rf_bounds(
         self,
         unit_ids: Iterable[int],
         cancelled: Callable[[], bool] | None = None,
     ) -> tuple[float, float]:
-        matrices = []
+        low, high = math.inf, -math.inf
+        has_units = False
         for unit_id in unit_ids:
             if cancelled is not None and cancelled():
                 raise RuntimeError("Preview superseded by a newer recipe")
-            unit_idx = self.data.rf_map_by_unit_id(int(unit_id)).unit_index
-            matrices.append(self._rf_matrix(unit_idx, polar=False))
-        bounds = shared_scalar_scale(matrices)
-        low, high = float(bounds["vmin"]), float(bounds["vmax"])
+            has_units = True
+            bounds = self.rf_map(unit_id).value_bounds
+            if bounds is not None:
+                low, high = min(low, bounds[0]), max(high, bounds[1])
+        if not has_units:
+            raise FigureExportValidationError("shared scalar scale requires at least one matrix")
+        if low == math.inf:
+            low, high = 0.0, 1.0
         if self.snapshot.rf_subtract_source_range is not None:
             return palette_response_range([[low, high]], self.snapshot.rf_palette)
         # Colored RF plots use a zero baseline on screen as well as in exports.
@@ -366,19 +379,17 @@ class GUIFigureDataProvider:
             ring_rows = list(range(len(prepared) - 1, -1, -1))
         return [prepared[index] for index in ring_rows]
 
-    def _rf_matrix(self, unit_idx: int, *, polar: bool) -> list[list[float | None]]:
-        matrix = self._grouped_response_matrix(
-            unit_idx,
-            self.snapshot.rf_source_start,
-            self.snapshot.rf_source_end,
-            polar=polar,
+    def rf_map(self, unit_id: int) -> DisplayedRFMap:
+        """Project the frozen A/B selection for a recording's unit ID."""
+        unit_idx = self.data.rf_map_by_unit_id(unit_id).unit_index
+        return self._project_response(
+            unit_idx, (self.snapshot.rf_source_start, self.snapshot.rf_source_end),
+            self.snapshot.rf_subtract_source_range,
         )
-        if self.snapshot.rf_subtract_source_range is not None:
-            baseline = self._grouped_response_matrix(
-                unit_idx, *self.snapshot.rf_subtract_source_range, polar=polar,
-            )
-            matrix = subtract_response_matrices(matrix, baseline)
-        return matrix
+
+    def _rf_matrix(self, unit_idx: int, *, polar: bool) -> list[list[float | None]]:
+        result = self.rf_map(self.data.cluster_id(unit_idx))
+        return self._polarize_grouped(result.values, polar=polar)
 
     def _polarize_grouped(
         self,
@@ -397,58 +408,22 @@ class GUIFigureDataProvider:
             ring_rows = list(range(len(matrix) - 1, -1, -1))
         return [matrix[index] for index in ring_rows]
 
-    def _grouped_response_matrix(
-        self,
-        unit_idx: int,
-        source_start: int,
-        source_end: int,
-        *,
-        polar: bool,
-    ) -> list[list[float | None]]:
-        """Pool count/exposure observations before spatial smoothing."""
-
-        normalized = self.data._normalized_time_groups(
-            [(source_start, source_end)]
-        )[0]
-        key = (
-            int(unit_idx),
-            normalized[0],
-            normalized[1],
-            self.snapshot.value_mode,
-            tuple(self.snapshot.y_groups),
-            tuple(self.snapshot.x_groups),
-            int(self.snapshot.smooth_radius),
-            bool(polar),
-            self.snapshot.polar_radius if polar else None,
-        )
+    def _project_response(
+        self, unit_idx: int, window: AxisGroup, subtract: AxisGroup | None = None,
+    ) -> DisplayedRFMap:
+        snapshot = self.snapshot
+        key = (self.data, unit_idx, window, subtract, snapshot.value_mode, snapshot.x_groups,
+               snapshot.y_groups, snapshot.smooth_radius, snapshot.palette)
         with self._response_cache_lock:
             cached = self._response_cache.get(key)
         if cached is not None:
             return cached
-
-        if polar:
-            matrix = self._polarize_grouped(
-                self._grouped_response_matrix(
-                    unit_idx,
-                    normalized[0],
-                    normalized[1],
-                    polar=False,
-                ),
-                polar=True,
-            )
-        else:
-            frames = self.data.spatial_group_response_frames(
-                unit_idx,
-                [normalized],
-                self.snapshot.value_mode,
-                self.snapshot.y_groups,
-                self.snapshot.x_groups,
-                smooth_radius=self.snapshot.smooth_radius,
-            )
-            matrix = _nullable_array_list(frames[0])
+        result = DisplayedRFMap.project(
+            self.data, unit_idx, window, snapshot.value_mode, snapshot.x_groups, snapshot.y_groups,
+            snapshot.smooth_radius, snapshot.palette, subtract,
+        )
         with self._response_cache_lock:
-            existing = self._response_cache.setdefault(key, matrix)
-        return existing
+            return self._response_cache.setdefault(key, result)
 
     def _delay_raw(self, unit_idx: int) -> list[list[float | None]]:
         unit = self.data.rf_map(unit_idx).spike_counts
@@ -520,12 +495,8 @@ class GUIFigureDataProvider:
             return self._temporal_cache.setdefault(key, result)
 
     def _rgb_matrix(self, unit_idx: int, *, polar: bool) -> list[list[tuple[int, int, int] | None]]:
-        response = self._grouped_response_matrix(
-            unit_idx,
-            0,
-            self.data.n_bins - 1,
-            polar=polar,
-        )
+        full = self._project_response(unit_idx, (0, self.data.n_bins - 1))
+        response = self._polarize_grouped(full.values, polar=polar)
         delay, entropy = self._grouped_temporal_matrices(unit_idx, polar=polar)
         response_values = [
             float(value)
@@ -549,26 +520,6 @@ class GUIFigureDataProvider:
             for y_idx, row in enumerate(response)
         ]
 
-    def _all_positions_timeline(self, unit_idx: int) -> list[float]:
-        return self.data.all_positions_timeline_values(
-            unit_idx,
-            self.snapshot.time_groups,
-            self.snapshot.value_mode,
-        )
-
-    def _selected_timeline(self, unit_idx: int) -> list[float] | None:
-        if self.snapshot.selected_cell is None:
-            return None
-        y_start, y_end, x_start, x_end = self.snapshot.selected_cell
-        values = self.data.spatial_group_response_values(
-            unit_idx,
-            (y_start, y_end),
-            (x_start, x_end),
-            self.snapshot.time_groups,
-            self.snapshot.value_mode,
-        )
-        return [float(value) if value is not None else 0.0 for value in values]
-
     def _timeline_payload(self, unit_idx: int) -> dict[str, object]:
         frame_values = self.data.spatial_group_response_frames(
             unit_idx,
@@ -588,14 +539,9 @@ class GUIFigureDataProvider:
                 ring_rows = list(range(len(self.snapshot.y_groups) - 1, -1, -1))
             frame_values = frame_values[:, ring_rows, :]
         frames = _nullable_array_list(frame_values)
-        times = [
-            (
-                self.data.time_bin_edges[start]
-                + self.data.time_bin_edges[end + 1]
-            )
-            * 500.0
-            for start, end in self.snapshot.time_groups
-        ]
+        chart = TimelineChartViewModel.for_unit(
+            self.data, unit_idx, self.snapshot.time_groups, self.snapshot.value_mode, self.snapshot.selected_cell,
+        )
         group_count = len(self.snapshot.time_groups)
         selection_start = max(
             0,
@@ -607,21 +553,13 @@ class GUIFigureDataProvider:
             if requested_end < 0
             else max(selection_start, min(group_count - 1, int(requested_end)))
         )
-        time_edges = [
-            self.data.time_bin_edges[start] * 1000.0
-            for start, _end in self.snapshot.time_groups
-        ]
-        if self.snapshot.time_groups:
-            time_edges.append(
-                self.data.time_bin_edges[self.snapshot.time_groups[-1][1] + 1] * 1000.0
-            )
         return {
-            "times": times,
-            "time_edges": time_edges,
+            "times": chart.centers_ms,
+            "time_edges": [chart.bounds_ms[0][0], *(end for _, end in chart.bounds_ms)],
             "time_unit": "ms",
             "value_unit": value_mode_unit(self.snapshot.value_mode),
-            "totals": self._all_positions_timeline(unit_idx),
-            "selected": self._selected_timeline(unit_idx),
+            "totals": chart.all_positions,
+            "selected": chart.selected_values,
             "frames": frames,
             "selection_start_index": selection_start,
             "selection_end_index": selection_end,
@@ -748,6 +686,9 @@ def _figure_snapshot_metadata(data: RFMappingData, snapshot: FigureViewerSnapsho
         if snapshot.visible_unit_ids is None
         else snapshot.visible_unit_ids
     )
+    window = RFWindow.from_bins((snapshot.rf_source_start, snapshot.rf_source_end), data.time_bin_edges)
+    subtract = (RFWindow.from_bins(snapshot.rf_subtract_source_range, data.time_bin_edges)
+                if snapshot.rf_subtract_source_range is not None else None)
     filter_rules = []
     if snapshot.unit_filter_enabled:
         filter_rules.append("hide when zero-bin count is greater than or equal to threshold")
@@ -764,15 +705,8 @@ def _figure_snapshot_metadata(data: RFMappingData, snapshot: FigureViewerSnapsho
             list(snapshot.rf_subtract_source_range)
             if snapshot.rf_subtract_source_range is not None else None
         ),
-        "rfSubtractTimeRangeMs": (
-            [data.time_bin_edges[snapshot.rf_subtract_source_range[0]] * 1000.0,
-             data.time_bin_edges[snapshot.rf_subtract_source_range[1] + 1] * 1000.0]
-            if snapshot.rf_subtract_source_range is not None else None
-        ),
-        "rfTimeRangeMs": [
-            data.time_bin_edges[snapshot.rf_source_start] * 1000.0,
-            data.time_bin_edges[snapshot.rf_source_end + 1] * 1000.0,
-        ],
+        "rfSubtractTimeRangeMs": list(subtract.bounds_ms) if subtract else None,
+        "rfTimeRangeMs": list(window.bounds_ms),
         "timeBinEdgesMs": [edge * 1000.0 for edge in data.time_bin_edges],
         "timeGroups": [list(group) for group in snapshot.time_groups],
         "xPositions": list(data.x_positions),
@@ -865,6 +799,15 @@ class FigureOutputRequest:
     snapshot: FigureViewerSnapshot
     current_unit_id: int | None
     initial_plot_kind: PlotKind
+
+    def output_session(self) -> FigureOutputSession:
+        from rfmapping_viewer.figure_output import FigureOutputSession
+
+        return FigureOutputSession(self.data, self.snapshot)
+
+    @property
+    def jobs(self) -> FigureOutputJobs:
+        return FigureOutputJobs(self.application_root, self.parent)
 
     @classmethod
     def capture(cls, viewer: RFMViewer) -> FigureOutputRequest:

@@ -12,7 +12,7 @@ def _probe_name(value):
     return f"Probe{match[1].upper()}" if match else None
 
 
-def document_snapshot(data, geometry):
+def document_snapshot(data, geometry, *, selected_unit_id=None, tuning_path=None):
     metadata = data.metadata
     path = data.path
     probe = _probe_name(metadata.get("probe", metadata.get("probeNumber")))
@@ -55,6 +55,10 @@ def document_snapshot(data, geometry):
         file_labels = tuple(labels) if isinstance(labels, (tuple, list)) and all(
             isinstance(value, str) for value in labels) else ()
     return AddonDocument(
-        path=path, probe_name=probe, shank_ids=tuple(sorted(shanks)),
+        path=path, probe_name=probe or probe_name_for_json(path), shank_ids=tuple(sorted(shanks)),
         file_labels=file_labels, source_identity=data.source_identity,
+        selected_unit_id=selected_unit_id, tuning_path=tuning_path,
+        probe_positions_path=geometry.positions_path if geometry is not None else None,
+        probe_channels_path=geometry.channels_path if geometry is not None else None,
+        waveform_manifest_path=waveform.manifest_path if waveform is not None else None,
     )

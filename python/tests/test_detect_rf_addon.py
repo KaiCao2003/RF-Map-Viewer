@@ -4,6 +4,7 @@ import time
 from importlib import import_module
 from threading import Event
 from tkinter import filedialog
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ import pytest
 import rfmapping_gui as gui
 from addon_test_support import install_test_tools, release_package
 from gui_test_support import current_rf_payload, tk_test_root
+from rfmapping_viewer.addon_api import WorkspaceEvent, WorkspaceEventKind as EventKind
 from rfmapping_viewer.rf_model import RFMappingData
 from rfmapping_viewer.settings import ViewerSettings, save_viewer_settings
 
@@ -70,6 +72,22 @@ def test_release_package_reuses_baseline_methods_and_protects_source(tmp_path):
         assert protected.read_bytes() == original
     assert path.read_bytes() == before
     data.close()
+
+
+def test_context_follows_synced_units_after_dispatch_and_ignores_display_only_edits(tmp_path):
+    module = install_test_tools(tmp_path, "detect_rf").module("detect_rf")
+    host, source, peer, window = Mock(), object(), object(), Mock()
+    session = module.activate_workspace(host)
+    session.windows[peer] = window
+    session.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, source, frozenset({"palette"})))
+    host.root.after_idle.assert_not_called()
+    session.on_workspace_event(WorkspaceEvent(EventKind.CHANGED, source, frozenset({"unit"})))
+    session.on_workspace_event(WorkspaceEvent(EventKind.UNITS_CHANGED, None))
+    host.root.after_idle.assert_called_once()
+    window.refresh_context.assert_not_called()
+    host.root.after_idle.call_args.args[0]()
+    window.refresh_context.assert_called_once()
+    session.close()
 
 
 def test_document_command_overlay_overlap_save_and_reopen(tmp_path, monkeypatch):

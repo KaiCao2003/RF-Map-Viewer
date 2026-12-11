@@ -30,12 +30,13 @@ def test_composer_keeps_previewed_hd_input_and_hash_after_viewer_switch(viewer, 
     viewer._open_figure_exporter()
     window = viewer._figure_export_window
     raw = (ExportPage("HD", (PlotSpec(PlotKind.HD_LINE),)),)
-    _, _, preview = window._preview_context((17,), raw, lambda: False)
+    preview = window.output.prepare_preview(17, raw[0]).provider
     expected = preview(17, raw[0].plots[0]).data["rates"]
     assert expected and expected == pytest.approx([1] * len(expected))
     viewer.data.attach_hd_tuning(curves[1])
 
-    pages, manifest, export = window._freeze_context((17,), raw)
+    batch = window.output.prepare_export((17,), raw)
+    pages, manifest, export = batch.pages, batch.metadata, batch.provider
     assert export(17, pages[0].plots[0]).data["rates"] == pytest.approx(expected)
     identity, = [item for item in manifest["companions"] if item["kind"] == "headDirection"]
     assert identity["path"] == str(curves[0])

@@ -49,9 +49,7 @@ def _plot_options(kind, data, snapshot, shared_rf_scale, shared_waveform_limit):
         if shared_rf_scale is not None:
             low, high = shared_rf_scale
             options.update(vmin=low, vmax=high, value_unit=value_mode_unit(snapshot.value_mode), show_colorbar=True)
-        # Use the host's RF display policy when recording the export manifest.
-        # Older API 6 hosts provide the selected palette via the spatial axes.
-        options.update(getattr(snapshot, "rf_difference_options", {}))
+        options.update(snapshot.rf_difference_options)
         return options
     if kind in _DELAY | _RGB:
         start, end = data.time_bin_edges[0] * 1000, data.time_bin_edges[-1] * 1000

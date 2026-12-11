@@ -1,15 +1,108 @@
 """View-ready data for RF maps, time windows and the selected spatial cell."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
 import math
-from typing import Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Sequence
 
 import numpy as np
 
 from rfmapping_viewer.constants import AxisGroup, CellRef
-from rfmapping_viewer.display import _nullable_array_list, subtract_response_matrices
-from rfmapping_viewer.rf_model import RFMappingData
+from rfmapping_viewer.display import _nullable_array_list, format_ms, palette_response_range, rf_map_palette, value_mode_unit
+
+if TYPE_CHECKING:
+    from rfmapping_viewer.rf_model import RFMappingData
+
+
+@dataclass(frozen=True)
+class RFWindow:
+    """Inclusive source bin indices and their measured outer edges in milliseconds."""
+
+    bins: AxisGroup
+    bounds_ms: tuple[float, float]
+
+    @classmethod
+    def from_bins(cls, bins: AxisGroup, edges_seconds: Sequence[float]) -> RFWindow:
+        last = len(edges_seconds) - 2
+        first_bin, last_bin = (min(last, max(0, index)) for index in sorted(bins))
+        return cls((first_bin, last_bin), (1000 * edges_seconds[first_bin], 1000 * edges_seconds[last_bin + 1]))
+
+    def expression(self, subtract: RFWindow | None) -> str:
+        a_start, a_end = self.bounds_ms
+        first = f"{format_ms(a_start)} ms – {format_ms(a_end)} ms"
+        if subtract is None:
+            return first
+        b_start, b_end = subtract.bounds_ms
+        return f"({first}) − ({format_ms(b_start)} ms – {format_ms(b_end)} ms)"
+
+    def label(self, value_mode: str, subtract: RFWindow | None) -> str:
+        if subtract is not None:
+            return f"{value_mode}: {self.expression(subtract)}"
+        start, end = self.bounds_ms
+        return f"{value_mode}: {format_ms(start)} to {format_ms(end)} ms"
+
+
+@dataclass(frozen=True, eq=False)
+class DisplayedRFMap:
+    """One unit on the displayed rectangular grid, before any polar row permutation."""
+
+    source_path: Path
+    unit_id: int
+    unit_index: int
+    value_mode: str
+    palette: str
+    window: RFWindow
+    subtract_window: RFWindow | None
+    x_groups: tuple[AxisGroup, ...]
+    y_groups: tuple[AxisGroup, ...]
+    smooth_radius: int
+    _values: np.ndarray = field(repr=False)
+
+    @property
+    def values(self) -> list[list[float | None]]:
+        """Return detached rows. Missing cells are None, and sampled zeros remain zero."""
+        return _nullable_array_list(self._values)
+
+    @property
+    def unit(self) -> str:
+        return value_mode_unit(self.value_mode)
+
+    @property
+    def operation(self) -> str:
+        return "A - B" if self.subtract_window is not None else "sum"
+
+    @cached_property
+    def value_bounds(self) -> tuple[float, float] | None:
+        """Actual data extrema before display scaling; None for an entirely missing map."""
+        valid = np.isfinite(self._values)
+        low = float(self._values.min(where=valid, initial=np.inf))
+        if not math.isfinite(low):
+            return None
+        return low, float(self._values.max(where=valid, initial=-np.inf))
+
+    @property
+    def bounds(self) -> tuple[float, float]:
+        """Per-unit display limits; constant Gray maps retain the viewer's contrast stretch."""
+        return palette_response_range([self.value_bounds] if self.value_bounds is not None else [], self.palette)
+
+    @classmethod
+    def project(
+        cls, data: RFMappingData, unit_index: int, window: AxisGroup, value_mode: str,
+        x_groups: Sequence[AxisGroup], y_groups: Sequence[AxisGroup], smooth_radius: int,
+        palette: str, subtract: AxisGroup | None = None,
+    ) -> DisplayedRFMap:
+        a = RFWindow.from_bins(window, data.time_bin_edges)
+        b = RFWindow.from_bins(subtract, data.time_bin_edges) if subtract is not None else None
+        frames = data.spatial_group_response_frames(
+            unit_index, [a.bins, b.bins] if b else [a.bins], value_mode, y_groups, x_groups,
+            smooth_radius=smooth_radius,
+        )
+        values = frames[0] - frames[1] if b else frames[0]
+        values.setflags(write=False)
+        return cls(data.path, data.cluster_id(unit_index), unit_index, value_mode, rf_map_palette(palette, b is not None),
+                   a, b, tuple(x_groups), tuple(y_groups), smooth_radius, values)
 
 
 @dataclass(frozen=True)
@@ -25,15 +118,9 @@ class SpatialPlotViewModel:
     def response_map(self, window: AxisGroup, value_mode: str, subtract: AxisGroup | None = None):
         if self.unit_index is None:
             return [], self.x_groups, self.y_groups
-        windows = [window] if subtract is None else [window, subtract]
-        frames = self.data.spatial_group_response_frames(
-            self.unit_index, windows, value_mode, self.y_groups, self.x_groups, smooth_radius=self.smooth_radius,
-        )
-        if subtract is None:
-            values = _nullable_array_list(frames[0])
-        else:
-            values = subtract_response_matrices(frames[0], frames[1])
-        return values, self.x_groups, self.y_groups
+        result = DisplayedRFMap.project(self.data, self.unit_index, window, value_mode,
+                                        self.x_groups, self.y_groups, self.smooth_radius, "Gray", subtract)
+        return result.values, self.x_groups, self.y_groups
 
     def temporal_maps(self, time_groups: Sequence[AxisGroup], floor: float):
         if self.unit_index is None:
@@ -56,7 +143,7 @@ class SpatialPlotViewModel:
 
     def cell_readout(
         self, cell: CellRef, current_range: AxisGroup, subtract: AxisGroup | None,
-        time_groups: Sequence[AxisGroup], mode: str,
+        time_groups: Sequence[AxisGroup], mode: str, *, showing_temporal_map: bool = False,
     ):
         y_start, _, x_start, _ = cell
         unit = self.unit_index
@@ -76,16 +163,20 @@ class SpatialPlotViewModel:
             iy, ix = row - first_row, col - first_col
             frames = self.data.spatial_group_response_frames(unit, ranges, mode, ys, xs, smooth_radius=radius)
             values = [float(v) if math.isfinite(v) else None for v in frames[:, iy, ix]]
-            delay_map, entropy_map = self.data.spatial_group_temporal_arrays(
-                unit, y_groups, x_groups, time_groups, smooth_radius=radius,
+            # The visible Delay/RGB map and its inspector share one cached projection.
+            # Other tabs need only the neighborhood that contributes to this cell.
+            if showing_temporal_map:
+                ys, xs, iy, ix = y_groups, x_groups, row, col
+            delays, entropies = self.data.spatial_group_temporal_arrays(
+                unit, ys, xs, time_groups, smooth_radius=radius,
             )
-            delay = float(delay_map[row, col]) if math.isfinite(delay_map[row, col]) else None
-            peak_bin = None
-            if delay is not None:
+            entropy = float(entropies[iy, ix])
+            peak_bin, delay = None, None
+            if math.isfinite(delays[iy, ix]):
+                delay = float(delays[iy, ix])
                 edges = self.data.time_bin_edges
-                bounds = [(1000.0 * edges[start], 1000.0 * edges[end + 1]) for start, end in time_groups]
+                bounds = [(1000 * edges[start], 1000 * edges[end + 1]) for start, end in time_groups]
                 peak_bin = time_group_for_ms(delay, bounds)
-            entropy = float(entropy_map[row, col])
         else:
             values = self.data.spatial_group_response_values(unit, yg, xg, ranges, mode)
             metrics = self.data.spatial_group_temporal_metrics(unit, yg, xg, time_groups)
@@ -161,7 +252,7 @@ class TimelineChartViewModel:
     bounds_ms: list[tuple[float, float]]
     centers_ms: list[float]
     all_positions: list[float]
-    selected_values: list[float] | None
+    selected_values: list[float | None] | None
 
     @classmethod
     def for_unit(cls, data: RFMappingData, unit_index: int, groups: Sequence[AxisGroup],
@@ -172,6 +263,5 @@ class TimelineChartViewModel:
         selected = None
         if selected_cell is not None:
             y0, y1, x0, x1 = selected_cell
-            samples = data.spatial_group_response_values(unit_index, (y0, y1), (x0, x1), groups, value_mode)
-            selected = [float(value) if value is not None else 0.0 for value in samples]
+            selected = data.spatial_group_response_values(unit_index, (y0, y1), (x0, x1), groups, value_mode)
         return cls(bounds, [(start + end) / 2.0 for start, end in bounds], totals, selected)

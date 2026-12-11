@@ -3,6 +3,7 @@
 from dataclasses import replace
 
 from rfmapping_viewer.constants import PAIR_SYNC_ALL_FIELDS
+from rfmapping_viewer.workspace_events import WorkspaceEvent, WorkspaceEventKind as EventKind, WorkspaceToolbarAction
 
 
 class BasicWindowSync:
@@ -36,8 +37,9 @@ class BasicWindowSync:
                     first_axes = first.grid_axes
                     if any(peer.grid_axes != first_axes for peer in others):
                         warnings.append("Cell selection uses source indices; spatial coordinates differ")
-            self._toolbar = ("Stop syncing all" if self.enabled else "Sync all windows",
-                             count >= 2, " · ".join(warnings))
+            self._toolbar = WorkspaceToolbarAction(
+                "Stop syncing all" if self.enabled else "Sync all windows", count >= 2, " · ".join(warnings),
+            )
         return self._toolbar
 
     def toggle(self, source):
@@ -48,7 +50,7 @@ class BasicWindowSync:
         if len(documents) >= 2 and source in documents:
             self._state = source.capture()
             self._baselines[source] = self._state
-            self.event("ready", None)
+            self.on_workspace_event(WorkspaceEvent(EventKind.READY, None))
 
     def close(self):
         self._toolbar = None
@@ -93,8 +95,7 @@ class BasicWindowSync:
             if joining or unit_changed or not units or settings_changed:
                 self._baselines[doc] = doc.capture()
 
-    def _publish(self, source):
-        incoming = source.capture()
+    def _publish(self, source, incoming):
         fields = incoming.changed_fields(self._baselines[source])
         if not fields:
             return
@@ -112,22 +113,23 @@ class BasicWindowSync:
             else:
                 self._baselines[doc] = doc.capture()
 
-    def event(self, event, doc, value=None):
-        if event in ("ready", "closed"):
+    def on_workspace_event(self, event: WorkspaceEvent):
+        doc = event.document
+        if event.kind in (EventKind.READY, EventKind.CLOSED):
             self._toolbar = None
         if not self.enabled or self._updating:
             return
         self._updating = True
         try:
-            if event in ("ready", "closed", "units_changed"):
-                self._reconcile(doc if event == "ready" else None)
+            if event.kind in (EventKind.READY, EventKind.CLOSED, EventKind.UNITS_CHANGED):
+                self._reconcile(doc if event.kind == EventKind.READY else None)
             elif doc in self._baselines:
-                if event == "changed":
-                    self._publish(doc)
-                elif event == "settings":
+                if event.kind == EventKind.CHANGED:
+                    self._publish(doc, event.state or doc.capture())
+                elif event.kind == EventKind.SETTINGS:
                     for peer in self._baselines:
                         if peer is not doc:
-                            peer.apply_settings(value)
+                            peer.apply_settings(event.settings)
                     # Resolve the selected cluster after every file has adopted the new filter.
                     self._state = doc.capture()
                     self._reconcile(settings_changed=True)

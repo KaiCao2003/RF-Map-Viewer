@@ -28,7 +28,7 @@ OFFICIAL_CATALOG_URL = "https://research.kaicao.me/static/rfmapping/addon_list.j
 API = f"https://api.github.com/repos/{REPO}"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-ADDON_API_VERSION = 6
+ADDON_API_VERSION = 7
 # Leave existing document commands, native menu commands and text editing shortcuts to the platform.
 ADDON_SHORTCUT_KEYS = frozenset("BDGIJKLU")
 CONTRIBUTION_HOOKS = {"command": "open_tool", "file_labels": "file_labels", "workspace": "activate_workspace",
