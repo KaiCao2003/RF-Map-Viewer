@@ -183,7 +183,7 @@ def test_release_preserves_prior_window_sync_archives_for_each_desktop_api(tmp_p
     data = b"previously published package"
     entry = vars(release_package("window_sync")[0]) | {
         "version": "1.0.0", "asset": "window_sync-1.0.0.zip", "api_version": 3,
-        "sha256": hashlib.sha256(data).hexdigest(),
+        "sha256": hashlib.sha256(data).hexdigest(), "contributes": ["command", "workspace"],
     }
     (previous / "addons-v2.json").write_text(json.dumps({"schema": 2, "addons": [entry]}))
     (previous / entry["asset"]).write_bytes(data)
