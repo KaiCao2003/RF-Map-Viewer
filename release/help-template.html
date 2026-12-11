@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Use RF Map Viewer on macOS and Windows to inspect RF recordings, compare units, and export data and figures.">
+  <link rel="canonical" href="https://research.kaicao.me/rfmapping/help">
+  <title>RF Map Viewer user guide</title>
+  <style>
+    :root { color-scheme: light; font: 100%/1.65 system-ui, sans-serif; color: #222b30; background: #fff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    a { color: #125974; text-underline-offset: .16em; }
+    a:hover { color: #0b394a; }
+    :focus-visible { outline: 2px solid #125974; outline-offset: 3px; }
+    .skip { position: absolute; top: 0; left: .5rem; transform: translateY(-120%); background: white; padding: .4rem 1rem; }
+    .skip:focus { transform: none; }
+    header { border-bottom: 1px solid #dee4e5; }
+    .bar, .layout { max-width: 74rem; margin: auto; padding-inline: clamp(1rem, 4vw, 3rem); }
+    .bar { min-height: 4rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    .bar a:first-child { color: #172d36; font-weight: 700; text-decoration: none; }
+    .bar a:last-child { font-size: .9rem; }
+    .layout { display: grid; grid-template-columns: 14rem minmax(0, 46rem); gap: clamp(2rem, 6vw, 6rem); padding-block: 3rem 5rem; }
+    nav { align-self: start; }
+    .topics { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow: auto; padding: .3rem; }
+    nav h2, summary { margin: 0; font-size: 1rem; font-weight: 680; }
+    nav ul { padding: 0; margin: .75rem 0 0; list-style: none; }
+    nav a { display: block; padding-block: .25rem; color: #324e5b; font-size: .92rem; line-height: 1.45; text-decoration: none; }
+    nav a:hover, nav a:focus-visible { text-decoration: underline; }
+    .mobile-topics { display: none; }
+    main { min-width: 0; overflow-wrap: anywhere; }
+    main h1, main h2 { color: #132d36; line-height: 1.15; text-wrap: balance; }
+    main h1 { font-size: clamp(2.3rem, 5vw, 3.7rem); letter-spacing: -.045em; margin: 0 0 1.4rem; }
+    main h2 { font-size: clamp(1.5rem, 2.5vw, 2rem); margin: 2.7rem 0 1rem; border-top: 1px solid #dee4e5; padding-top: 1.6rem; scroll-margin-top: 1.5rem; }
+    main p { margin: 0 0 1rem; }
+    main ul, main ol { padding-left: 1.55rem; }
+    main li + li { margin-top: .4rem; }
+    code { font: .86em ui-monospace, monospace; background: #eff3f4; border-radius: .2rem; padding-inline: .2em; }
+    table { width: 100%; border-collapse: collapse; text-align: left; font-size: .94rem; margin: 1.2rem 0 1.5rem; }
+    th, td { padding: .62rem .7rem; border-bottom: 1px solid #dce1e3; vertical-align: top; }
+    th { color: #213b45; background: #f0f5f5; }
+    td:first-child { width: 30%; }
+    @media (max-width: 50rem) {
+      .layout { display: block; padding-block: 1.5rem 3rem; }
+      .topics { display: none; }
+      .mobile-topics { display: block; margin-bottom: 1.6rem; }
+      summary { color: #125974; cursor: pointer; min-height: 2rem; }
+      nav a { padding-block: .45rem; }
+      th, td { padding: .5rem; }
+    }
+    @media print {
+      header, nav, .skip { display: none !important; }
+      .layout { display: block; padding: 0; }
+      main h2 { break-after: avoid; }
+      tr { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body id="top">
+  <a class="skip" href="#guide">Skip to guide</a>
+  <header><div class="bar">
+    <a href="#top">RF Map Viewer</a>
+    <a href="https://github.com/KaiCao2003/RF-Map-Viewer#downloads">Downloads</a>
+  </div></header>
+  <div class="layout">
+    <nav class="topics" aria-label="Guide contents">
+      <h2>Contents</h2>
+      <ul>$navigation</ul>
+    </nav>
+    <main id="guide">
+      <h1>RF Map Viewer user guide</h1>
+      <nav class="mobile-topics" aria-label="Guide contents"><details>
+        <summary>Contents</summary>
+        <ul>$navigation</ul>
+      </details></nav>
+      $article
+    </main>
+  </div>
+</body>
+</html>

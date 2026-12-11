@@ -5,6 +5,8 @@ This directory contains the Python/Tk RF Map Viewer `1.12.8`, launched by
 Free-Moving alpha and its HDF5 Square/Bar, 3D-sphere, and exposure-QA paths have
 been retired. The offline session/EBC HTML report script remains available.
 
+Choose **Help → Support Documentation** to open the [online user guide](https://research.kaicao.me/rfmapping/help) in your browser.
+
 ## User Guide — Stable RF Map Viewer
 
 This guide is for the Python/Tk RF Map Viewer. It walks through a
@@ -26,7 +28,8 @@ custom label metadata.
 - [Read the views](#read-the-views)
 - [Set the response window and display](#set-the-response-window-and-display)
 - [Add head-direction and waveform companions](#add-head-direction-and-waveform-companions)
-- [Compare viewer windows](#compare-viewer-windows)
+- [Compare ON and OFF maps](#compare-on-and-off-maps)
+- [Sync all documents or a tab group](#sync-all-documents-or-a-tab-group)
 - [Export data and figures](#export-data-and-figures)
 - [Install utilities](#install-utilities)
 - [Autocorrelogram (ACG)](#autocorrelogram-acg)

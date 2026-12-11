@@ -158,3 +158,18 @@ The macOS and Windows builds bundle the analysis revision pinned in
 `python/requirements-detect-rf.txt`. Detect RF uses the bundled whole-map,
 bottom-two-row and Gaussian detectors. When updating the pinned revision,
 keep the source-install extra in `python/pyproject.toml` in sync.
+
+## Hosted desktop help
+
+The public [RF Map Viewer user guide](https://research.kaicao.me/rfmapping/help)
+is built from the User Guide section of `python/README.md`. On the build host
+with `markdown-it-py` installed, run the following from the repository root.
+
+```sh
+python release/build_help.py .build/hosted-help/help.html
+```
+
+Install the generated file atomically as `/var/www/rfmapping-help/help.html`
+on the research publication host. The exact Nginx route `/rfmapping/help`
+serves it as HTML. Check that the public response has the generated file’s
+SHA-256 and a `text/html` content type.

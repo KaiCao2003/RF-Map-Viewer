@@ -69,6 +69,7 @@ from rfmapping_viewer.constants import (
     RF_DIFFERENCE_PALETTE,
     RF_DOCUMENT_FILETYPES,
     STARTUP_EVENT_WAIT_MS,
+    SUPPORT_DOCUMENTATION_URL,
     TUNING_CURVE_FILETYPES,
     TUNING_PLOT_MODES,
     VALUE_MODES,
@@ -117,7 +118,6 @@ from rfmapping_viewer.paths import (
     document_kind,
     safe_mtime,
     startup_file_dialog_directory,
-    support_documentation_path,
 )
 from rfmapping_viewer.rf_dataset import is_indexed_rfmap
 from rfmapping_viewer.rf_model import RFMappingData
@@ -2841,27 +2841,17 @@ class RFMViewer(tk.Frame):
         )
 
     def _open_support_documentation(self) -> None:
-        path = support_documentation_path()
-        if path is None:
-            messagebox.showerror(
-                "Support Documentation",
-                "The local README.md could not be found in this installation.",
-                parent=self,
-            )
-            return
         try:
-            opened = webbrowser.open(path.as_uri())
+            opened = webbrowser.open(SUPPORT_DOCUMENTATION_URL)
         except (OSError, webbrowser.Error) as exc:
             messagebox.showerror(
-                "Support Documentation",
-                f"Could not open {path.name}:\n\n{exc}",
-                parent=self,
+                "Support Documentation", f"{exc}\n\n{SUPPORT_DOCUMENTATION_URL}", parent=self,
             )
             return
         if not opened:
             messagebox.showerror(
                 "Support Documentation",
-                f"Could not open the local documentation:\n\n{path}",
+                f"Open the viewer guide in your browser:\n\n{SUPPORT_DOCUMENTATION_URL}",
                 parent=self,
             )
 
