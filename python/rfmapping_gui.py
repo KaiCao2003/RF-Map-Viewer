@@ -681,6 +681,7 @@ class RFMViewer(tk.Frame):
         self._reload_companions = None
         self._reload_request = None
         self._reload_previous = None
+        self._reload_tuning_changed = False
         self._reload_loading_stage = None
         self._optional_loading_stage = None
         self._loading_progress_mode = None
@@ -3676,13 +3677,8 @@ class RFMViewer(tk.Frame):
             if "rf_overlay_layers" in fields:
                 self._sync_rf_overlay_checks()
             if tuning_session_changed:
-                with self.data._hd_tuning_lock:
-                    self.data._hd_tuning = None
-                    self.data._hd_tuning_identity = None
-                    self.data._hd_tuning_error = None
-                    # Prevent another consumer from falling back to a different
-                    # session while the exact configured session is reloaded.
-                    self.data._hd_tuning_checked = True
+                self._tuning_owner().clear_hd_tuning()
+                self._reload_tuning_changed = self._reload_active
                 self.tuning_curve_data = None
                 self._tuning_curve_error = None
                 self._tuning_curve_candidate = None
@@ -4123,7 +4119,8 @@ class RFMViewer(tk.Frame):
                     )
                 else:
                     try:
-                        self.data._publish_hd_tuning(identity, tuning_data)
+                        self._tuning_owner()._publish_hd_tuning(identity, tuning_data)
+                        self._reload_tuning_changed = self._reload_active
                     except (OSError, ValueError, RuntimeError) as exc:
                         tuning_data = None
                         current_result["tuning_error"] = str(exc)
@@ -4178,6 +4175,11 @@ class RFMViewer(tk.Frame):
             lambda: self._autoload_optional_resources_deferred(generation),
         )
 
+    def _tuning_owner(self) -> RFMappingData:
+        # The reload worker can still be writing to the progressive RF model.
+        # Keep newer user selections on the committed model until completion.
+        return self._reload_previous or self.data
+
     def _load_tuning_curve_path(
         self,
         path: Path,
@@ -4190,7 +4192,7 @@ class RFMViewer(tk.Frame):
         previous_error = self._tuning_curve_error
         previous_candidate = self._tuning_curve_candidate
         try:
-            data = self.data.attach_hd_tuning(resolved)
+            data = self._tuning_owner().attach_hd_tuning(resolved)
         except (OSError, ValueError, RuntimeError) as exc:
             if show_error:
                 self.tuning_curve_data = previous_data
@@ -4207,6 +4209,7 @@ class RFMViewer(tk.Frame):
             if redraw:
                 self._draw_tuning_curve()
             return False
+        self._reload_tuning_changed = self._reload_active
         self.tuning_curve_data = data
         self._tuning_curve_error = None
         self._tuning_curve_candidate = resolved
@@ -4236,11 +4239,8 @@ class RFMViewer(tk.Frame):
             self._load_tuning_curve_path(Path(path))
 
     def _clear_tuning_curve(self) -> None:
-        with self.data._hd_tuning_lock:
-            self.data._hd_tuning = None
-            self.data._hd_tuning_identity = None
-            self.data._hd_tuning_error = None
-            self.data._hd_tuning_checked = True
+        self._tuning_owner().clear_hd_tuning()
+        self._reload_tuning_changed = self._reload_active
         self.tuning_curve_data = None
         self._tuning_curve_error = None
         self._tuning_curve_candidate = None
@@ -6857,11 +6857,18 @@ class RFMViewer(tk.Frame):
             self.after_cancel(self._reload_after)
             self._reload_after = None
         candidate = self._reload_candidate
-        if candidate is not None and candidate is not getattr(self, "data", None):
-            candidate.close()
+        if candidate is not None:
+            if candidate is not self.data:
+                candidate.close()
+            elif self._quitting:
+                self._reload_previous.close()
+            else:
+                # A partial cache may already contain both generations of units.
+                self._install_reloaded_document(self._reload_previous)
+                self._update_all()
         self._reload_candidate = None
         self._reload_companions = None
-        self._reload_companions_installed = False
+        self._reload_tuning_changed = False
         self._reload_unit_count = 0
         self._reload_previous = None
         self._reload_active = False
@@ -6924,7 +6931,8 @@ class RFMViewer(tk.Frame):
         self.data = data
         self._refresh_file_labels()
         self.results_pane.data = data
-        previous.close()
+        if not progressive:
+            previous.close()
         self._base_bin_cache = None
         self._time_groups_cache = None
         self._timeline_preview_cache_key = None
@@ -6949,10 +6957,13 @@ class RFMViewer(tk.Frame):
     def _apply_reloaded_companions(self, result) -> None:
         request = self._reload_request
         self.data.retain_previous_companions(
-            self._reload_previous, tuning="tuning" not in result.loaded,
+            self._reload_previous, tuning=self._reload_tuning_changed or "tuning" not in result.loaded,
             probe="probe" not in result.loaded, waveform="waveform" not in result.loaded,
         )
-        if result.tuning_data is not None:
+        if self._reload_tuning_changed:
+            if self.tuning_curve_data is None:
+                self.data.clear_hd_tuning()
+        elif result.tuning_data is not None:
             self.tuning_curve_data = result.tuning_data
             self._tuning_curve_candidate = result.tuning_data.path
             self._tuning_curve_error = None
@@ -7034,16 +7045,21 @@ class RFMViewer(tk.Frame):
                 self._update_all()
         if error is not None:
             self._cancel_document_reload()
+            if self.data.unit_archive is not None and self.data.unit_archive.cache_count < self.data.n_units:
+                self._start_unit_cache()
+            else:
+                self.export_toolbar_button.state(["!disabled"])
             self.status_label.configure(text=f"Reload stopped: {error} — reload again to retry.")
-            self.export_toolbar_button.state(["disabled"] if self.data.unit_archive is not None and self.data.unit_archive.cache_count < self.data.n_units else ["!disabled"])
             return
         if ready and complete is not None:
             if candidate is not self.data:
                 self._install_reloaded_document(candidate)
+            else:
+                self._reload_previous.close()
             candidate.refresh_reloaded_units()
             candidate.release_previous_units()
-            if not self._reload_companions_installed:
-                self._apply_reloaded_companions(complete)
+            # Only commit the accompanying files once every RF unit succeeded.
+            self._apply_reloaded_companions(complete)
             self._reload_active = False
             self._reload_candidate = None
             self._reload_companions = None
@@ -7060,10 +7076,6 @@ class RFMViewer(tk.Frame):
                                         else "Reloaded current document and companions.")
             self._workspace_documents_changed(WorkspaceEventKind.READY)
             return
-        # Companion files are replaced together only after their full read.
-        if complete is not None and candidate is self.data and not self._reload_companions_installed:
-            self._apply_reloaded_companions(complete)
-            self._reload_companions_installed = True
         self._sync_loading_progress()
         if not self._quitting:
             self._reload_after = self.after(60, self._poll_document_reload)
@@ -7243,6 +7255,53 @@ class RFMViewer(tk.Frame):
         window.bind("<Destroy>", closed, add="+")
         application.watch_utility(window, addon_id=item.id)
 
+    def _check_matrix_csv_destination(self, target: Path) -> None:
+        target = target.expanduser().resolve()
+        try:
+            info = target.stat()
+        except FileNotFoundError:
+            info = None
+
+        input_paths = set()
+        input_files = set()
+        pending_paths = set()
+        for viewer in self._app_root._rfm_viewer_windows:
+            pending_paths.update(viewer._pending_open_documents)
+            if not viewer._viewer_ready:
+                if viewer.document_path is not None:
+                    pending_paths.add(viewer.document_path)
+                continue
+
+            for data in (viewer.data, viewer._reload_previous, viewer._reload_candidate):
+                if data is None:
+                    continue
+                store = data._waveform_store
+                for item in (
+                    data.source_identity, data._hd_tuning_identity,
+                    *data._probe_file_identities, *data._waveform_file_identities,
+                    *(store.loaded_input_identities if store is not None else ()),
+                ):
+                    if item is not None:
+                        input_paths.add(item.path)
+                        input_files.add((item.device, item.inode))
+            # A probe layout can already be visible while the model is loading.
+            if viewer.probe_geometry is not None:
+                pending_paths.add(viewer.probe_geometry.positions_path)
+                if viewer.probe_geometry.channels_path is not None:
+                    pending_paths.add(viewer.probe_geometry.channels_path)
+
+        # Pending Finder opens have paths but no frozen file identities yet.
+        for path in pending_paths - input_paths:
+            input_paths.add(path.resolve())
+            if info is not None:
+                try:
+                    pending = path.stat()
+                except FileNotFoundError:
+                    continue
+                input_files.add((pending.st_dev, pending.st_ino))
+        if target in input_paths or (info is not None and (info.st_dev, info.st_ino) in input_files):
+            raise ValueError("Choose a CSV destination different from the loaded recording inputs.")
+
     def _export_current_matrix(self) -> None:
         archive = self.data.unit_archive
         if self._reload_active or (archive is not None and archive.cache_count < self.data.n_units):
@@ -7281,22 +7340,7 @@ class RFMViewer(tk.Frame):
             return
         try:
             def protect_inputs() -> None:
-                target = Path(path).expanduser()
-                try:
-                    info = target.stat()
-                except FileNotFoundError:
-                    info = None
-                store = self.data._waveform_store
-                identities = (
-                    self.data.source_identity, self.data._hd_tuning_identity,
-                    *self.data._probe_file_identities, *self.data._waveform_file_identities,
-                    *(store.loaded_input_identities if store is not None else ()),
-                )
-                resolved_target = target.resolve()
-                if any(item is not None and (
-                    item.path == resolved_target or (info is not None and (item.device, item.inode) == (info.st_dev, info.st_ino))
-                ) for item in identities):
-                    raise ValueError("Choose a CSV destination different from the loaded recording inputs.")
+                self._check_matrix_csv_destination(Path(path))
 
             protect_inputs()
             _atomic_write_csv(path, table.write, before_publish=protect_inputs)

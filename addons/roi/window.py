@@ -10,11 +10,12 @@ from pathlib import Path
 from rfmapping_viewer.adn_selection import (
     load_adn_units,
     roi_name,
-    save_adn_units,
     unit_ids_in_polygon,
 )
 from rfmapping_viewer.companions import ProbeGeometry, ProbeUnitPosition
 from rfmapping_viewer.tk_support import draw_unit_tooltip, messagebox, scroll_canvas_precise, tk, ttk
+
+from .storage import save_roi_edits
 
 
 try:
@@ -392,11 +393,19 @@ class ROIAnnotationWindow(tk.Toplevel):
 
     def _save(self) -> bool:
         try:
-            save_adn_units(self.output_path, self.probe_geometry.probe_name, self.selected_ids)
+            saved = save_roi_edits(
+                self.output_path, self.probe_geometry.probe_name, self._saved_ids, self.selected_ids,
+            )
         except (OSError, ValueError) as error:
             messagebox.showerror("Save ROI", str(error), parent=self)
             return False
-        self._saved_ids = self.selected_ids.copy()
+        if saved != self.selected_ids:
+            # Undo snapshots predate the changes merged from the other editor.
+            self._history.clear()
+            self.selected_ids = saved
+            self._update_selection()
+            self._draw()
+        self._saved_ids = saved.copy()
         self.on_saved(self.selected_ids.copy())
         self.status_var.set(f"Saved {self._selection_count()} · {self.output_path}")
         return True

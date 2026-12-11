@@ -2483,6 +2483,60 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(self.app.palette_var.get(), "Gray")
         self.app.unit_combo.state(["!pressed"])
 
+    def test_matrix_csv_protects_inputs_of_open_and_loading_documents(self) -> None:
+        directory = Path(self.directory.name)
+        peer_path = directory / "peer.json"
+        peer_path.write_bytes(self.app.data.path.read_bytes())
+        peer = gui.RFMViewer(rf_model_module.RFMappingData(peer_path), master=self.app._app_root)
+        positions = directory / "positions.csv"
+        positions.write_text("unit_index,unit_id,x_um,y_um\n0,7,10,20\n", encoding="utf-8")
+        peer.data.attach_probe_geometry(positions)
+        alias = directory / "positions-alias.csv"
+        alias.hardlink_to(positions)
+
+        opening = directory / "opening.rfmap"
+        opening.write_bytes(peer_path.read_bytes())
+        loading = gui.RFMViewer(startup_path=opening, master=self.app._app_root)
+        queued = directory / "queued.tc"
+        queued.write_text('{"7": [1, 2]}', encoding="utf-8")
+        loading._open_external_companion(queued)
+
+        for path in (peer_path, positions, alias, opening, queued):
+            with self.subTest(path=path.name):
+                before = path.read_bytes()
+                with (
+                    mock.patch.object(tk_support_module.filedialog, "asksaveasfilename", return_value=str(path)),
+                    mock.patch.object(tk_support_module.messagebox, "showerror") as error,
+                    mock.patch.object(tk_support_module.messagebox, "showinfo") as info,
+                ):
+                    self.app._export_current_matrix()
+                self.assertIn("loaded recording inputs", error.call_args.args[1])
+                info.assert_not_called()
+                self.assertEqual(path.read_bytes(), before)
+
+    def test_matrix_csv_rechecks_open_inputs_before_publication(self) -> None:
+        destination = Path(self.directory.name) / "newly-attached.csv"
+        before = b"unit_index,unit_id,x_um,y_um\n0,7,10,20\n"
+        destination.write_bytes(before)
+        peer = gui.RFMViewer(rf_model_module.RFMappingData(self.app.data.path), master=self.app._app_root)
+        publish = gui._atomic_write_csv
+
+        def attach_then_publish(path, write, *, before_publish):
+            peer.data.attach_probe_geometry(destination)
+            publish(path, write, before_publish=before_publish)
+
+        with (
+            mock.patch.object(tk_support_module.filedialog, "asksaveasfilename", return_value=str(destination)),
+            mock.patch.object(gui, "_atomic_write_csv", side_effect=attach_then_publish) as staged,
+            mock.patch.object(tk_support_module.messagebox, "showerror") as error,
+            mock.patch.object(tk_support_module.messagebox, "showinfo") as info,
+        ):
+            self.app._export_current_matrix()
+        staged.assert_called_once()
+        self.assertIn("loaded recording inputs", error.call_args.args[1])
+        info.assert_not_called()
+        self.assertEqual(destination.read_bytes(), before)
+
     def test_export_records_displayed_rate_and_units(self) -> None:
         destination = Path(self.directory.name) / "rate.csv"
         original_ask = tk_support_module.filedialog.asksaveasfilename

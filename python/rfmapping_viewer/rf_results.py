@@ -219,13 +219,28 @@ def _summary(source: RFResultSource, path: Path, ids: tuple[int, ...], manifest,
             or not np.allclose(requested_time, manifest["time_range_s"], rtol=0, atol=1e-12)):
         raise ValueError("Analysis summary time range differs from the saved result")
     saved_parameters = manifest["parameters"]
-    drop_bins = parameters.get(f"drop_bins_{dimension}", parameters.get("drop_bins"))
+    detector_dimension = dimension
+    if dimension == "1d":
+        projection_key = manifest.get("projection_source_cache_key")
+        if isinstance(projection_key, str) and projection_key:
+            # The projected file keeps the source detector's parameters.
+            if parameters.get("collapse_from_2d") is False:
+                raise ValueError("Analysis summary projection mode differs from the saved 1-D result")
+            detector_dimension = "2d"
+        elif manifest.get("collapse_axis") is None and parameters.get("collapse_from_2d") is True:
+            # Legacy full-grid files can record the detector settings under
+            # either dimension. Match both values from the same run.
+            source_filter = parameters.get("drop_bins_2d", parameters.get("drop_bins"))
+            if (source_filter == saved_parameters.get("drop_bins")
+                    and parameters.get("cluster_forming_z_2d") == saved_parameters.get("cluster_forming_z")):
+                detector_dimension = "2d"
+    drop_bins = parameters.get(f"drop_bins_{detector_dimension}", parameters.get("drop_bins"))
     if drop_bins != saved_parameters.get("drop_bins"):
-        raise ValueError(f"Analysis summary drop_bins_{dimension} differs from the saved result")
+        raise ValueError(f"Analysis summary drop_bins_{detector_dimension} differs from the saved result")
     for name in ("wrap_x", "is_shuffle", "exclude_zero_bins"):
         if parameters.get(name) != saved_parameters.get(name):
             raise ValueError(f"Analysis summary {name} differs from the saved result")
-    if parameters.get(f"cluster_forming_z_{dimension}") != saved_parameters.get("cluster_forming_z"):
+    if parameters.get(f"cluster_forming_z_{detector_dimension}") != saved_parameters.get("cluster_forming_z"):
         raise ValueError("Analysis summary threshold differs from the saved result")
     if set(_ids(summary.get("kept_unit_ids"), "kept_unit_ids")) != set(ids):
         raise ValueError("Analysis summary kept units differ from the saved result")

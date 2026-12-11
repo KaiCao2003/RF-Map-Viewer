@@ -173,6 +173,35 @@ def test_summary_uses_dimension_specific_component_filter(source, dimension, rf_
     assert result.for_unit(42)[0].sum() == 1
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_projected_1d_qc_uses_source_detector_threshold_and_filter(source, legacy):
+    changes = {} if legacy else {"projection_source_cache_key": "source-2d-key"}
+    path, manifest = write_result(source, "1d", projection=legacy, manifest_changes=changes)
+    summary_path, summary = write_summary(source, path, manifest, dimension="1d", projection=True)
+    summary["parameters"].update(cluster_forming_z_2d=1., cluster_forming_z_1d=1.5,
+                                 drop_bins_2d=2, drop_bins_1d=4)
+    summary_path.write_text(json.dumps(summary))
+
+    result = load_saved_rf_result(source, dimension="1d")
+    assert result.summary_warning is None
+    assert result.unit_qc(99)["keep"] is False
+    np.testing.assert_array_equal(result.for_unit(42)[0], [0, 0, 1])
+
+
+@pytest.mark.parametrize("mismatch", ["cluster_forming_z_2d", "drop_bins_2d", "collapse_from_2d"])
+def test_projected_1d_rejects_stale_2d_settings_even_if_1d_settings_match(source, mismatch):
+    path, manifest = write_result(source, "1d", manifest_changes={"projection_source_cache_key": "source-2d-key"})
+    summary_path, summary = write_summary(source, path, manifest, dimension="1d", projection=True)
+    summary["parameters"].update(cluster_forming_z_2d=1., drop_bins_2d=2)
+    summary["parameters"][mismatch] = False if mismatch == "collapse_from_2d" else 3
+    summary_path.write_text(json.dumps(summary))
+
+    result = load_saved_rf_result(source, dimension="1d")
+    assert result.summary_warning is not None
+    assert result.unit_qc(99) is None
+    np.testing.assert_array_equal(result.for_unit(42)[0], [0, 0, 1])
+
+
 def test_recording_can_move_with_its_sidecars_and_preserve_original_provenance(source):
     path, manifest = write_result(source)
     summary_path, summary = write_summary(source, path, manifest)

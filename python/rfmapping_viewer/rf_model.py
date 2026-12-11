@@ -367,6 +367,14 @@ class RFMappingData:
             self._hd_tuning_checked = True
         return self._hd_tuning
 
+    def clear_hd_tuning(self) -> None:
+        """Prevent fallback discovery after a clear or while a chosen session loads."""
+        with self._hd_tuning_lock:
+            self._hd_tuning = None
+            self._hd_tuning_identity = None
+            self._hd_tuning_error = None
+            self._hd_tuning_checked = True
+
     def attach_hd_tuning(self, path: Path) -> TuningCurveData:
         """Atomically attach one manually selected HD document."""
 
