@@ -17,12 +17,13 @@ through versioned file contracts, principally the RF formats described in
 
 ## Component versions
 
-The Python viewer ships version 1.12.7 for macOS Apple Silicon (build 112007)
-and Windows x64 (build 11207). Swift 1.11.2 runs natively on macOS. Both
+The Python viewer ships version 1.12.8 for macOS Apple Silicon (build 112008)
+and Windows x64 (build 11208). Swift 1.11.2 runs natively on macOS. Both
 desktop viewers can check GitHub for application updates. Open **Utilities →
 Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
 and generating probe and waveform companions. Use **Sync all windows** to link
-all open RF documents. The Python viewer also offers
+all open RF documents. In the Python viewer, install **Advanced Output** to open
+Figure Studio from **File → Export Figures…**. The Python viewer also offers
 **Detect RF** to compare three detection methods on the RF map and save a unit's result,
 **Autocorrelogram (ACG)** to inspect spike timing for the selected unit,
 **Fast Switch** to switch between matching ON and OFF RF tabs,
@@ -35,8 +36,8 @@ offers cross-correlograms, ROI annotation, and companion generation through **Ad
 GitHub Actions builds the stable packages published on the
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases):
 
-- [Python 1.12.7 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.7/RF_Map_Viewer-python-1.12.7-full-macos-arm64.zip)
-- [Python 1.12.7 Windows x64 installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.7/RF_Map_Viewer-python-1.12.7-full-windows-x64-build11207-setup.exe)
+- [Python 1.12.8 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.8/RF_Map_Viewer-python-1.12.8-full-macos-arm64.zip)
+- [Python 1.12.8 Windows x64 installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.8/RF_Map_Viewer-python-1.12.8-full-windows-x64-build11208-setup.exe)
 - [Swift 1.11.2 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.11.2)
 - [Web 1.10.4 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.4)
 

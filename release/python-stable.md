@@ -1,3 +1,11 @@
+## Python 1.12.8
+
+Full edition for macOS Apple Silicon (build **112008**) and Windows x64 (build **11208**).
+
+- **RF → A − B** shows signed differences between two response windows. Blue marks a smaller response in A, white marks zero, and red marks a larger response in A. Cells without data stay missing. **Sum** defaults to grayscale and remembers your chosen palette.
+- Install **Advanced Output** from **Utilities → Add-ons…** to use Figure Studio. Open it from **File → Export Figures…** to compose, preview and export figures. The RF map, matrix CSV and Figure Studio share the same displayed RF values. Matrix CSV export is available directly in the viewer.
+- Python add-on API 7 exposes the selected document's RF map and loaded companion paths, typed workspace events, and figure preparation and export. Existing Python add-ons continue to use their declared API versions.
+
 ## Python 1.12.7
 
 Full edition for macOS Apple Silicon (build **112007**) and Windows x64 (build **11207**).
@@ -260,4 +268,4 @@ Internal Python build: **10909**.
 ### Distribution notes
 
 - The macOS archive is ad-hoc signed and is not Apple-notarized.
-- SHA-256 checksum files are included for the macOS archive and Windows packages.
+- The release includes a SHA-256 checksum file for the macOS archive. GitHub lists the SHA-256 digest alongside the Windows installer.
