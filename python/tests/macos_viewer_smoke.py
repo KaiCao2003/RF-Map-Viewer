@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import rfmapping_gui as gui
 from addon_test_support import install_test_tools
 from macos_key_events import (
-    close_window, fullscreen_state, fullscreen_transition_notifications,
+    close_window, fullscreen_state, fullscreen_transition_notifications, key_window_number,
     send_click, send_double_click, send_key,
     set_fullscreen_content_limit, toggle_fullscreen, window_number,
 )
@@ -182,7 +182,8 @@ def check_native_adn_close(app, utilities) -> None:
     states = []
     evidence = Path(__file__).resolve().parents[1] / ".test-artifacts" / "adn-close"
     evidence.mkdir(parents=True, exist_ok=True)
-    result_path = evidence / f"window-{window_number(app)}.json"
+    owner_window = window_number(app)
+    result_path = evidence / f"window-{owner_window}.json"
     with tempfile.TemporaryDirectory() as directory:
         positions = Path(directory) / "ProbeA" / "positions.csv"
         positions.parent.mkdir()
@@ -238,6 +239,8 @@ def check_native_adn_close(app, utilities) -> None:
                             assert not dialog.class_visible_vars[1].get(), "Native click did not toggle the class filter"
                         else:
                             assert app.focus_get() is target, "Native interaction did not focus the ADN text"
+                        state["owner_window"] = owner_window
+                        state["dialog_window"] = window_number(dialog)
                         if close_kind == "button":
                             button = next(
                                 control for control in controls
@@ -247,11 +250,25 @@ def check_native_adn_close(app, utilities) -> None:
                             send_click(button)
                         else:
                             close_window(dialog)
-                        settle(app)
-                        state["closed"] = not bool(dialog.winfo_exists())
-                        state["after_close_focus"] = str(app.focus_get())
+                        # Cocoa transfers the key window and Tk returns focus to the plot after idle.
+                        plot = app.canvases[app._active_tab_key()]
+                        deadline = time.monotonic() + 3
+                        while True:
+                            app.update()
+                            state["closed"] = not bool(dialog.winfo_exists())
+                            state["key_window_after_close"] = key_window_number()
+                            focus = app.focus_get()
+                            if state["closed"] and state["key_window_after_close"] == owner_window and focus is plot:
+                                break
+                            if time.monotonic() >= deadline:
+                                break
+                            time.sleep(0.01)
+                        state["after_close_focus"] = str(focus)
                         assert state["closed"], "Native close did not dismiss ADN"
-                        window_number(app)  # The owner must regain Cocoa's key window.
+                        assert state["key_window_after_close"] == owner_window, (
+                            "ADN closed but the document did not regain the native key window"
+                        )
+                        assert focus is plot, "The document regained the native key window but its plot did not regain Tk focus"
                         # No focus correction: arrows must follow the close action.
                         send_key("\uf703", 124, (1 << 21) | (1 << 23))
                         settle(app)
