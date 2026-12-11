@@ -273,6 +273,28 @@ def test_annotation_save_reloads_ids_and_updates_viewer_without_losing_other_pro
     assert reopened.unit_list.get("1.0", "end").strip() == "7, 99"
 
 
+def test_stale_roi_editor_merges_additions_and_removals_into_display_and_file(make_viewer):
+    viewer = make_viewer()
+    other = make_viewer(master=viewer._app_root)
+    save_adn_units(viewer._adn_path, "ProbeA", {7})
+    first, second = open_annotation(viewer), open_annotation(other)
+    first.selected_ids.add(8)
+    assert first._save()
+    second.selected_ids.remove(7)
+    second.selected_ids.add(99)
+    assert second._save()
+
+    assert load_adn_units(viewer._adn_path, "ProbeA") == {8, 99}
+    assert second.selected_ids == second._saved_ids == {8, 99}
+    assert second.unit_list.get("1.0", "end").strip() == "8, 99"
+    assert viewer.adn_unit_ids == other.adn_unit_ids == {8, 99}
+
+    # Saving the untouched first editor must keep the other editor's removal.
+    assert first._save()
+    assert first.selected_ids == {8, 99}
+    assert load_adn_units(viewer._adn_path, "ProbeA") == {8, 99}
+
+
 def test_annotation_zoom_and_scroll_preserve_hover_and_lasso_coordinates(make_viewer):
     dialog = open_annotation(make_viewer())
     dialog._set_zoom(4.0)

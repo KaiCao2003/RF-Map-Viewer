@@ -119,3 +119,35 @@ def test_named_roi_imports_legacy_adn_for_all_probes_and_preserves_source(tmp_pa
     for label in ["", "../data", "a/b", "a\\b", "NUL.v1", "end.", "a\x00b"]:
         with pytest.raises(ValueError):
             roi_name(label)
+
+
+def test_roi_saves_on_different_probes_cannot_overwrite_in_flight_changes(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    import pytest
+    from addons.roi import storage
+
+    target = tmp_path / "session" / "ROI_unit.npy"
+    entered, resume = Event(), Event()
+    write = storage.save_adn_units
+
+    def paused_write(path, probe, units):
+        if probe == "ProbeA":
+            entered.set()
+            assert resume.wait(10)
+        write(path, probe, units)
+
+    monkeypatch.setattr(storage, "save_adn_units", paused_write)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        first = worker.submit(storage.save_roi_edits, target, "ProbeA", set(), {1})
+        try:
+            assert entered.wait(10)
+            with pytest.raises(ValueError, match="Another editor"):
+                storage.save_roi_edits(target, "ProbeB", set(), {2})
+        finally:
+            resume.set()
+        assert first.result() == {1}
+    assert storage.save_roi_edits(target, "ProbeB", set(), {2}) == {2}
+    assert load_adn_units(target, "ProbeA") == {1}
+    assert load_adn_units(target, "ProbeB") == {2}

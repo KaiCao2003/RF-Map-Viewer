@@ -238,6 +238,95 @@ def test_indexed_reload_streams_current_first_and_keeps_old_units_until_ready(
     assert not app.reload_frame.winfo_ismapped()
 
 
+def test_late_indexed_failure_rolls_back_all_units_and_companions(tmp_path, make_app, monkeypatch):
+    _, path, arrays = write_pair(tmp_path)
+    app = make_app(path)
+    previous = app.data
+    original = {uid: previous.rf_map_by_unit_id(uid).spike_counts.astype(np.int64) for uid in previous.unit_pool}
+    tuning = tmp_path / "manual.tc"
+    tuning.write_text(json.dumps({"200": [1.] * 180}))
+    old_curve = app.tuning_curve_data = previous.attach_hd_tuning(tuning)
+    arrays["unit_200"] += 500
+    arrays["unit_3"] = arrays["unit_3"][:, :, :-1]
+    with path.open("wb") as stream:
+        np.savez_compressed(stream, **arrays)
+    candidate = RFMappingData(path, preferred_unit_id=200)
+    tuning.write_text(json.dumps({"200": [2.] * 180}))
+    replacement = candidate.attach_hd_tuning(tuning)
+    requests = paused_reload(monkeypatch, candidate)
+    app._reload_current_document()
+    wait_for(app, lambda: app.data is candidate)
+    np.testing.assert_array_equal(candidate.rf_map_by_unit_id(200).spike_counts, original[200] + 500)
+    app._reload_result_queue.put(DocumentReloadEvent(
+        requests[0][0].generation, "complete", data=candidate, tuning_data=replacement,
+        loaded=frozenset({"tuning"}),
+    ))
+    wait_for(app, lambda: app._reload_companions is not None)
+    assert app.tuning_curve_data is old_curve
+    app._set_selected_unit_id(7)
+    candidate.unit_archive.start_preload()
+    wait_for(app, lambda: not app._reload_active)
+    assert "Reload stopped" in app.status_label.cget("text")
+    assert app.data is app.results_pane.data is previous
+    assert app._selected_unit_id_value() == 7
+    assert app.tuning_curve_data is app.data.hd_tuning() is old_curve
+    for uid, expected in original.items():
+        app._set_selected_unit_id(uid)
+        app._update_all()
+        np.testing.assert_array_equal(app.data.rf_map_by_unit_id(uid).spike_counts, expected)
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+@pytest.mark.parametrize("selection", ["manual", "session", "pending_session", "clear"])
+def test_tuning_change_during_reload_wins_in_view_and_export(
+    tmp_path, make_app, monkeypatch, indexed, selection,
+):
+    json_path, archive_path, _ = write_pair(tmp_path)
+    path = archive_path if indexed else json_path
+    app = make_app(path)
+    first, second = tmp_path / "first.tc", tmp_path / "second.tc"
+    first.write_text(json.dumps({"200": [1.] * 180}))
+    second.write_text(json.dumps({"200": [2.] * 180}))
+    app.show_tuning_curve_var.set(True)
+    assert app._load_tuning_curve_path(first)
+    candidate = RFMappingData(path, preferred_unit_id=200)
+    requests = paused_reload(monkeypatch, candidate)
+    app._reload_current_document()
+    wait_for(app, lambda: app._reload_candidate is candidate)
+    assert requests[0][0].tuning_path == first
+    if selection == "manual":
+        assert app._load_tuning_curve_path(second)
+    elif selection == "clear":
+        app._clear_tuning_curve()
+    else:
+        monkeypatch.setattr(gui, "discover_tuning_curve_path", lambda path, session: second if session == 2 else first)
+        if selection == "pending_session":
+            monkeypatch.setattr(app, "_schedule_optional_autoload", lambda: None)
+        app._apply_viewer_settings(
+            replace(app.settings, tuning_curve_session=2, auto_load_tuning_curve=True, show_tuning_curve=True),
+            persist=False, broadcast=False,
+        )
+        if selection == "session":
+            wait_for(app, lambda: app.tuning_curve_data is not None)
+
+    # The original worker can finish parsing session 1 after the user changed it.
+    stale = candidate.attach_hd_tuning(first)
+    if indexed:
+        candidate.unit_archive.start_preload()
+    complete_reload(app, requests[0][0], candidate, tuning_data=stale, loaded=frozenset({"tuning"}))
+    assert app.data is candidate
+    if selection == "pending_session":
+        assert app.data.hd_tuning() is app.tuning_curve_data is None
+        gui.RFMViewer._schedule_optional_autoload(app)
+        wait_for(app, lambda: app.tuning_curve_data is not None)
+    snapshot = app.data.figure_data_snapshot()
+    assert snapshot.hd_tuning() is app.tuning_curve_data
+    if selection == "clear":
+        assert snapshot._hd_tuning_identity is app.tuning_curve_data is None
+    else:
+        assert snapshot._hd_tuning_identity.path == app.tuning_curve_data.path == second
+
+
 def test_failed_reload_preserves_document_selection_and_canvas(tmp_path, make_app):
     path, _indexed, _arrays = write_pair(tmp_path)
     app = make_app(path)
