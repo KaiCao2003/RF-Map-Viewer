@@ -1,3 +1,13 @@
+## Python 1.12.10
+
+Full edition for macOS Apple Silicon (build **112010**) and Windows x64 (build **11210**).
+
+- If an indexed RF file fails to reload partway through, the viewer restores the previous data for every unit.
+- Changing the tuning session, attaching a different tuning curve or clearing it during reload now keeps your latest choice in the viewer and in figure exports.
+- RF matrix CSV export protects recording inputs across open and loading documents.
+- RF Results uses the original 2D detection settings to verify QC summaries for projected 1D masks.
+- Update **Annotate ROI** to **1.0.2** separately in **Utilities → Add-ons…**. Saving merges changes from different windows. If another editor is writing the same ROI, your edits stay open so you can retry.
+
 ## Python 1.12.9
 
 Full edition for macOS Apple Silicon (build **112009**) and Windows x64 (build **11209**).
