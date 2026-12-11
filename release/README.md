@@ -45,8 +45,8 @@ component tag and artifact name:
 
 | Component | Release | Tag | Channel |
 | --- | --- | --- | --- |
-| Python stable (macOS Apple Silicon) | `1.12.9` | `python-v1.12.9` | stable |
-| Python stable (Windows x64) | `1.12.9` | `python-v1.12.9` | stable |
+| Python stable (macOS Apple Silicon) | `1.12.10` | `python-v1.12.10` | stable |
+| Python stable (Windows x64) | `1.12.10` | `python-v1.12.10` | stable |
 | Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
 | Web | `1.10.4` | `web-v1.10.4` | stable |
 
@@ -135,7 +135,7 @@ python3 release/verify_versions.py
 Pushing one exact component tag invokes only that component's release jobs.
 The Python stable jobs build and test the macOS arm64 archive and the Windows
 x64 installer. Each numeric Windows VERSIONINFO component fits in 16 bits.
-Version 1.12.9 uses Windows build 11209 and macOS build 112009.
+Version 1.12.10 uses Windows build 11210 and macOS build 112010.
 
 Manual workflow dispatch builds candidates without publishing a tag or GitHub
 Release. Selecting `python-stable` runs its macOS job, plus Windows when the
