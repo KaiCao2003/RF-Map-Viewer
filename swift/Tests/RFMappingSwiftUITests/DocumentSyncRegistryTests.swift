@@ -172,6 +172,8 @@ final class DocumentSyncRegistryTests: XCTestCase {
         registry.setGroupControlsEnabled(true)
         let ids = (0..<3).map { _ in UUID() }
         let stores = try (0..<3).map { _ in try store([7], name: "same-document") }
+        // Open SwiftUI windows own their stores; the registry holds weak references.
+        defer { withExtendedLifetime(stores) {} }
         registry.register(stores[0], id: ids[0])
         registry.register(stores[1], id: ids[1])
         registry.setPartners([ids[1]], for: ids[0])
