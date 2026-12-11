@@ -6,7 +6,6 @@ from unittest import mock
 import rfmapping_viewer.figure_export as figure_export_module
 import rfmapping_gui as gui
 import rfmapping_viewer.constants as constants_module
-import rfmapping_viewer.paths as paths_module
 import rfmapping_viewer.settings as settings_module
 import rfmapping_viewer.settings_window as settings_window_module
 from gui_test_support import Variable, base_payload, viewer_stub, write_payload
@@ -185,49 +184,10 @@ class MacOSLifecycleTests(unittest.TestCase):
         self.assertIn('Add :LSMultipleInstancesProhibited bool true', source)
         self.assertNotIn('Add :LSMultipleInstancesProhibited bool false', source)
 
-
-    def test_support_documentation_uses_adjacent_readme(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            module = root / "rfmapping_gui.py"
-            readme = root / "README.md"
-            module.touch()
-            readme.write_text("# RF Map Viewer\n", encoding="utf-8")
-
-            self.assertEqual(
-                paths_module.support_documentation_path(module_path=module, frozen=False),
-                readme.resolve(),
-            )
-
-    def test_frozen_support_documentation_uses_bundle_resources(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            contents = Path(directory) / "RF Map Viewer.app" / "Contents"
-            executable = contents / "MacOS" / "RF Map Viewer"
-            readme = contents / "Resources" / "README.md"
-            executable.parent.mkdir(parents=True)
-            readme.parent.mkdir(parents=True)
-            executable.touch()
-            readme.write_text("# RF Map Viewer\n", encoding="utf-8")
-
-            self.assertEqual(
-                paths_module.support_documentation_path(
-                    module_path=Path(directory) / "missing" / "rfmapping_gui.py",
-                    executable_path=executable,
-                    frozen=True,
-                ),
-                readme.resolve(),
-            )
-
-    def test_support_documentation_opens_local_file_uri(self) -> None:
-        readme = Path(tempfile.gettempdir()) / "RF Map Viewer README.md"
-        viewer = SimpleNamespace()
-        with (
-            mock.patch.object(gui, "support_documentation_path", return_value=readme),
-            mock.patch.object(gui.webbrowser, "open", return_value=True) as open_document,
-        ):
-            gui.RFMViewer._open_support_documentation(viewer)
-
-        open_document.assert_called_once_with(readme.as_uri())
+    def test_support_documentation_opens_the_hosted_guide(self) -> None:
+        with mock.patch.object(gui.webbrowser, "open", return_value=True) as open_document:
+            gui.RFMViewer._open_support_documentation(SimpleNamespace())
+        open_document.assert_called_once_with("https://research.kaicao.me/rfmapping/help")
 
     def test_settings_request_is_deferred_during_document_loading(self) -> None:
         class FakeViewer:
