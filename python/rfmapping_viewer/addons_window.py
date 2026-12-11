@@ -239,7 +239,7 @@ class AddonsWindow(tk.Toplevel):
             self.after_cancel(self._poll_id)
             self._poll_id = None
             self.busy = False
-        if source == addons.OFFICIAL_CATALOG_URL:
+        if source in addons.OFFICIAL_CATALOG_URLS:
             source, subscribe = "", False
         if source == _INSTALLED:
             self.source, self.tag, self.catalog = source, "", {}

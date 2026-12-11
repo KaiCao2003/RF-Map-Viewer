@@ -404,9 +404,10 @@ page-based output directories with a manifest. SVG embeds a lossless PNG.
 
 ### Install utilities
 
-Open **Utilities → Add-ons…** from Welcome or an open document. The official
-catalog loads from [research.kaicao.me](https://research.kaicao.me/static/rfmapping/addon_list.json),
-with GitHub Releases available when the static host is unreachable. Choose **Sources → Add Source…** and paste the URL
+Open **Utilities → Add-ons…** from Welcome or an open document. Python API 7
+checks the official static host for `addons-api7.json`, then GitHub Releases
+if the static index is unavailable. If GitHub is also unreachable it offers
+the [static compatibility catalog](https://research.kaicao.me/static/rfmapping/addon_list.json). Choose **Sources → Add Source…** and paste the URL
 of a catalog JSON file to browse another publisher's add-ons. The viewer saves
 valid sources in your profile. Use **Sources** to switch catalogs and **Check
 for updates** to refresh the selected one. **Remove This Source** removes the

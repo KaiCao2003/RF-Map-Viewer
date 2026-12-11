@@ -322,21 +322,22 @@ description, semantic version, API version, and contribution list. The
 optional `symbol` and `tint` fields control its macOS catalog presentation.
 Increment its package version whenever its code changes.
 
-The official source is
-[`research.kaicao.me/static/rfmapping/addon_list.json`](https://research.kaicao.me/static/rfmapping/addon_list.json).
-It serves the released schema 3 index and its versioned archives. The
+Python API 7 first checks `addons-api7.json` on the official static host.
+If it is unavailable the viewer reads the API 7 index on GitHub Releases. The
 `addons-vX.Y.Z` tag workflow builds each ZIP with its SHA-256 and publishes
-the release assets on GitHub. An unavailable static host sends the viewer
-to the GitHub release catalog. Both locations share the official install
+the indexes and archives together. If GitHub is also unreachable the viewer uses the
+[static compatibility catalog](https://research.kaicao.me/static/rfmapping/addon_list.json).
+Both locations share the official install
 identity, so existing installs receive updates. The desktop checks the online
 catalog when Add-ons opens and whenever the user chooses Check for Updates.
 Installing, updating, and removing providers refreshes the open documents.
 Installed packages work offline.
 
-`addons-v3.json` is the full catalog for viewer 1.12 and later.
+`addons-api7.json` is the current Python catalog. `addons-v3.json` serves
+API 4–6 viewers with matching package versions and SHA-256 digests.
 `addons-v2.json` serves API 2/3 viewers and includes the last compatible
 Window Sync archive. Viewers show a compatibility requirement for future
 API versions. The legacy `addons.json` index includes only packages marked
 `legacy_compatible` that also work with the old `open_tool(application)` host.
-All three indexes and their ZIPs are published under one add-on release tag.
+All four indexes and their ZIPs are published under one add-on release tag.
 The catalog and viewer versions advance independently.

@@ -7480,11 +7480,43 @@ def run_macos_addons_view_self_test(items: dict) -> None:
     _cli_print("Native software update prompt self-test passed")
 
 
+def run_advanced_output_self_test(viewer: RFMViewer, provider) -> None:
+    """Render the installed Figure Studio's initial RF page through the frozen viewer."""
+    from time import monotonic, sleep
+    from unittest.mock import patch
+
+    viewer._select_tab_key("rf")
+    with patch.object(messagebox, "showerror") as error_dialog:
+        viewer._open_output_workspace(provider)
+    if error_dialog.called:
+        raise RuntimeError(f"Could not open packaged Advanced Output: {error_dialog.call_args.args[1]}")
+    studio = viewer._figure_export_window
+    canvas = studio.page_canvas
+    try:
+        deadline = monotonic() + 30
+        while monotonic() < deadline:
+            studio.update()
+            for item in canvas.find_all():
+                if canvas.type(item) == "image":
+                    _cli_print("Packaged Advanced Output RF preview passed")
+                    return
+                if canvas.type(item) == "text":
+                    text = canvas.itemcget(item, "text")
+                    if text.startswith("Preview unavailable"):
+                        raise RuntimeError(text)
+            sleep(0.02)
+        raise RuntimeError("Timed out waiting for the packaged Advanced Output RF preview.")
+    finally:
+        studio.tk.call(studio.protocol("WM_DELETE_WINDOW"))
+
+
 def run_workspace_addons_self_test(store: AddonStore, fixture: Path | None) -> None:
     from unittest.mock import patch
 
-    items = [item for item in store.installed().values() if "workspace" in item.contributes]
-    if not items:
+    installed = store.installed()
+    items = [item for item in installed.values() if "workspace" in item.contributes]
+    output = installed.get("advanced_output")
+    if not items and (output is None or fixture is None):
         return
     settings_path = store.root.parent / "settings.json"
     save_viewer_settings(ViewerSettings(auto_update=False, rf_filter_units_with_zero_bins=False), settings_path)
@@ -7494,6 +7526,8 @@ def run_workspace_addons_self_test(store: AddonStore, fixture: Path | None) -> N
         application = first._app_root._rfm_application
         try:
             application.addons_changed()
+            if output is not None and fixture is not None:
+                run_advanced_output_self_test(first, output)
             for item in items:
                 session = application.addon_runtime._sessions[item.id][1]
                 event_hook = "on_workspace_event" if item.api_version >= 7 else "event"
@@ -7576,7 +7610,7 @@ def run_addon_self_test(catalog_dir: Path, fixture: Path | None = None) -> None:
     from rfmapping_viewer.addons import Addon, CONTRIBUTION_HOOKS
 
     catalog_path = next(
-        (path for filename in ("addons-v3.json", "addons-v2.json", "addons.json")
+        (path for filename in ("addons-api7.json", "addons-v3.json", "addons-v2.json", "addons.json")
          if (path := catalog_dir / filename).is_file())
     )
     catalog = json.loads(catalog_path.read_text(encoding="utf-8"))

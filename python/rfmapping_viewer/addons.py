@@ -25,6 +25,8 @@ import certifi
 
 REPO = "KaiCao2003/RF-Map-Viewer"
 OFFICIAL_CATALOG_URL = "https://research.kaicao.me/static/rfmapping/addon_list.json"
+OFFICIAL_API7_CATALOG_URL = urljoin(OFFICIAL_CATALOG_URL, "addons-api7.json")
+OFFICIAL_CATALOG_URLS = (OFFICIAL_API7_CATALOG_URL, OFFICIAL_CATALOG_URL)
 API = f"https://api.github.com/repos/{REPO}"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
@@ -104,7 +106,7 @@ class Addon:
                 and item.asset == package_asset(item.id, item.version)
                 and re.fullmatch(r"[0-9a-f]{64}", item.sha256)):
             raise ValueError("Invalid add-on release metadata.")
-        if item.source_url == OFFICIAL_CATALOG_URL:
+        if item.source_url in OFFICIAL_CATALOG_URLS:
             # Both official hosts update the same installed packages, including pre-source receipts.
             item = replace(item, source_url="")
         if not item.source_url and item.id == "file_labels" and item.api_version >= 2 and "install_message" not in value:
@@ -229,9 +231,13 @@ def catalog_from_url(url: str) -> dict[str, Addon]:
 
 def desktop_catalog() -> tuple[str, dict[str, Addon]]:
     try:
-        return "", catalog_from_url(OFFICIAL_CATALOG_URL)
+        return "", catalog_from_url(OFFICIAL_API7_CATALOG_URL)
     except OSError:
+        pass
+    try:
         return catalog()
+    except OSError:
+        return "", catalog_from_url(OFFICIAL_CATALOG_URL)
 
 
 def catalog() -> tuple[str, dict[str, Addon]]:
@@ -252,7 +258,7 @@ def catalog() -> tuple[str, dict[str, Addon]]:
             assets = {asset["name"] for asset in published_assets if asset["state"] == "uploaded"}
             # During publication the smaller compatibility index may finish uploading first.
             names = {asset["name"] for asset in published_assets}
-            catalogs = (("addons-v3.json", 3), ("addons-v2.json", 2), ("addons.json", 1))
+            catalogs = (("addons-api7.json", 3), ("addons-v3.json", 3), ("addons-v2.json", 2), ("addons.json", 1))
             catalog_name, schema = next((index for index in catalogs if index[0] in names), ("addons.json", 1))
             if catalog_name not in assets:
                 continue
@@ -299,7 +305,7 @@ class AddonStore:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sources'").fetchone():
                 return ()  # A different process is still creating the profile.
             return tuple(url for url, in db.execute(
-                "SELECT url FROM sources WHERE url != ? ORDER BY rowid", (OFFICIAL_CATALOG_URL,)
+                "SELECT url FROM sources WHERE url NOT IN (?, ?) ORDER BY rowid", OFFICIAL_CATALOG_URLS
             ))
 
     def add_source(self, url: str) -> None:
