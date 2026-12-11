@@ -1,0 +1,5 @@
+{
+  "schema": 1,
+  "workspace": "figure-studio",
+  "first_page": {"name": "Page 1", "plots": ["current-view"], "style": "Detailed"}
+}

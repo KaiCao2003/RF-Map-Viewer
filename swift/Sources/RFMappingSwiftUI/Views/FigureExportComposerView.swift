@@ -51,6 +51,10 @@ struct FigureExportComposerView: View {
                     Text(format.label).tag(format)
                 }
             }
+            Picker("Figure style", selection: $workspace.pageStyle) {
+                ForEach(FigurePageStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            Toggle("Normalize per unit", isOn: $workspace.normalizePerUnit)
             Picker("Page size", selection: $workspace.pageSize) {
                 ForEach(FigurePageSizePreset.allCases) { preset in
                     Text(preset.label).tag(preset)
@@ -134,7 +138,12 @@ struct FigureExportComposerView: View {
 
     private var unitSection: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("Units").font(.headline)
+            HStack {
+                Text("Units").font(.headline)
+                Spacer()
+                Button("Clear selection", action: workspace.clearExportSelection)
+                    .disabled(workspace.resolvedUnitIDs.isEmpty)
+            }
             Picker("Unit selection", selection: Binding(
                 get: { workspace.unitSelection.mode },
                 set: workspace.setUnitSelectionMode
@@ -217,6 +226,13 @@ struct FigureExportComposerView: View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Text("Per-unit pages").font(.headline)
+                Menu("Layout") {
+                    Button("Save Layout…") { chooseLayout(saving: true) }.keyboardShortcut("s")
+                    Button("Load Layout…") { chooseLayout(saving: false) }.keyboardShortcut("l", modifiers: [.command, .shift])
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(workspace.isExporting)
                 Spacer()
                 Button(action: workspace.addPage) { Image(systemName: "plus") }
                     .help("Add page")
@@ -224,9 +240,11 @@ struct FigureExportComposerView: View {
                     .help("Remove selected page")
                     .disabled(workspace.selectedPageIndex == nil || workspace.pages.count <= 1)
                 Button { workspace.moveSelectedPage(-1) } label: { Image(systemName: "arrow.up") }
+                    .keyboardShortcut(.upArrow, modifiers: [.option])
                     .help("Move page earlier")
                     .disabled((workspace.selectedPageIndex ?? 0) <= 0)
                 Button { workspace.moveSelectedPage(1) } label: { Image(systemName: "arrow.down") }
+                    .keyboardShortcut(.downArrow, modifiers: [.option])
                     .help("Move page later")
                     .disabled((workspace.selectedPageIndex ?? -1) >= workspace.pages.count - 1)
             }
@@ -246,7 +264,8 @@ struct FigureExportComposerView: View {
                         HStack {
                             Image(systemName: "chart.xyaxis.line")
                                 .foregroundStyle(.secondary)
-                            Text(placement.kind.label)
+                            Button(placement.kind.label) { workspace.selectedPlotID = placement.id }
+                                .buttonStyle(.plain)
                             Spacer()
                             Button { workspace.movePlot(placement.id, offset: -1) } label: {
                                 Image(systemName: "arrow.up")
@@ -268,9 +287,25 @@ struct FigureExportComposerView: View {
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 5)
-                        .background(Color(nsColor: .controlBackgroundColor))
+                        .background(workspace.selectedPlotID == placement.id ? Color.accentColor.opacity(0.14) : Color(nsColor: .controlBackgroundColor))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                     }
+                }
+                HStack {
+                    Button("Arrange", action: workspace.arrangeSelectedPage)
+                        .disabled(selectedPage.plots.isEmpty)
+                    Menu("Plot size") {
+                        ForEach(FigureGrid.presets) { preset in
+                            Button(preset.name) {
+                                guard let id = workspace.selectedPlotID, let index = selectedPage.plots.firstIndex(where: { $0.id == id }),
+                                      selectedPage.frames.indices.contains(index) else { return }
+                                let frame = selectedPage.frames[index]
+                                workspace.placePlot(id, in: FigureFrame(min(frame.column, 6 - preset.width), min(frame.row, 6 - preset.height),
+                                                                        preset.width, preset.height))
+                            }
+                        }
+                    }
+                    .disabled(!selectedPage.plots.contains { $0.id == workspace.selectedPlotID })
                 }
                 Menu {
                     ForEach(FigureExportPlotKind.allCases) { kind in
@@ -279,6 +314,7 @@ struct FigureExportComposerView: View {
                 } label: {
                     Label("Add plot to page", systemImage: "plus.square.on.square")
                 }
+                .disabled(selectedPage.plots.count >= 9)
             }
         }
     }
@@ -373,14 +409,20 @@ struct FigureExportComposerView: View {
             HStack {
                 Text("Live preview").font(.headline)
                 Spacer()
+                Button { workspace.stepPreviewUnit(-1) } label: { Image(systemName: "chevron.left") }
+                    .accessibilityLabel("Previous preview unit")
+                    .disabled(workspace.unitPool.count < 2)
                 Picker("Preview unit", selection: $workspace.previewUnitID) {
-                    ForEach(workspace.resolvedUnitIDs, id: \.self) { unitID in
+                    ForEach(workspace.unitPool, id: \.self) { unitID in
                         let index = workspace.seed.data.unitIndex(forUnitID: unitID) ?? -1
                         Text("index \(String(format: "%03d", index)) / unit ID \(unitID)").tag(unitID)
                     }
                 }
                 .frame(width: 210)
-                .disabled(workspace.resolvedUnitIDs.isEmpty)
+                .disabled(workspace.unitPool.isEmpty)
+                Button { workspace.stepPreviewUnit(1) } label: { Image(systemName: "chevron.right") }
+                    .accessibilityLabel("Next preview unit")
+                    .disabled(workspace.unitPool.count < 2)
             }
             .padding(12)
             .background(.bar)
@@ -394,7 +436,7 @@ struct FigureExportComposerView: View {
                     )
                     FigureRenderedPageView(
                         descriptor: descriptor,
-                        data: workspace.seed.data
+                        data: workspace.seed.data, editor: workspace
                     )
                     .frame(width: pageSize.width, height: pageSize.height)
                     .scaleEffect(scale)
@@ -404,7 +446,7 @@ struct FigureExportComposerView: View {
                     ContentUnavailableView {
                         Label("Preview unavailable", systemImage: "doc.richtext")
                     } description: {
-                        Text("Select at least one unit and one page.")
+                        Text("Preview requires an available unit and page.")
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -436,6 +478,19 @@ struct FigureExportComposerView: View {
                 workspace.pages[index].name = value
             }
         )
+    }
+
+    private func chooseLayout(saving: Bool) {
+        let layoutType = UTType(filenameExtension: "rfmlayout") ?? .json
+        let panel: NSSavePanel = saving ? NSSavePanel() : NSOpenPanel()
+        panel.title = saving ? "Save Figure Studio Layout" : "Load Figure Studio Layout"
+        panel.allowedContentTypes = [layoutType]
+        if saving { panel.nameFieldStringValue = workspace.baseName + ".rfmlayout" }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            if saving { try workspace.saveLayout(to: url) }
+            else { try workspace.loadLayout(from: url) }
+        } catch { workspace.errorMessage = error.localizedDescription }
     }
 
     private func chooseDestination() {

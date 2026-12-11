@@ -61,7 +61,8 @@ final class OverlayPersistenceTests: XCTestCase {
         let before = second.viewerSyncState
         first.setOverlayEnabled(false)
         let changed = first.viewerSyncState.changedFields(comparedTo: before)
-        XCTAssertTrue(changed.contains(.overlay))
+        XCTAssertTrue(changed.contains(.overlayVisibility))
+        XCTAssertFalse(changed.contains(.overlayLayers))
         second.applyViewerSyncState(first.viewerSyncState, fields: .overlay)
         XCTAssertFalse(second.overlayEnabled)
         XCTAssertEqual(second.overlayLayers, [.excitatory1D])

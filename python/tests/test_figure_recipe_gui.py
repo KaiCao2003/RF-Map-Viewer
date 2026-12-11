@@ -8,8 +8,10 @@ from pathlib import Path
 import pytest
 
 import rfmapping_gui as gui
-import rfmapping_viewer.figure_composer as composer_module
-from rfmapping_viewer.figure_composer import FigureExportWindow
+from addons.advanced_output import studio as composer_module
+from addon_test_support import install_output_workspace
+from addons.advanced_output.studio import FigureExportWindow
+from rfmapping_viewer.figure_composer import FigureOutputRequest
 from rfmapping_viewer.figure_export import PlotKind, render_live_preview
 from rfmapping_viewer.rf_model import RFMappingData
 from test_gui_figure_export import _snapshot, _write_fixture
@@ -26,6 +28,7 @@ def viewer(tmp_path, monkeypatch):
         app._optional_autoload_after = None
         app._optional_autoload_generation += 1
     app.settings = replace(app.settings, rf_filter_units_with_zero_bins=False)
+    install_output_workspace(app)
     yield app
     app._quit_application()
 
@@ -49,7 +52,7 @@ def test_auxiliary_window_symbols_and_primary_keyboard_actions(viewer):
     assert inspector._details_visible and inspector.details_button.cget("image") != before
     inspector.withdraw()
 
-    window = FigureExportWindow(viewer)
+    window = FigureExportWindow(FigureOutputRequest.capture(viewer))
     calls = []
     window.export_button.configure(command=lambda: calls.append(True))
     assert window.export_button.cget("image")

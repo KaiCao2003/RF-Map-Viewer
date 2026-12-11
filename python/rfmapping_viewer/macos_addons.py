@@ -85,6 +85,11 @@ class RFAddonActions(NSObject, protocols=[objc.protocolNamed("NSToolbarDelegate"
         self.presenter().show_options(sender)
 
     @objc.IBAction
+    def toggleOutput_(self, sender):
+        view = self.presenter()
+        view.events.submit(view.owner._toggle_output, str(sender.representedObject()))
+
+    @objc.IBAction
     def remove_(self, sender):
         self.presenter().confirm_removal(str(sender.representedObject()))
 
@@ -358,6 +363,12 @@ class NativeAddonsView:
 
     def show_options(self, sender):
         menu = A.NSMenu.alloc().initWithTitle_("")
+        item = self.installed.get(str(sender.identifier()))
+        if item is not None and "output_workspace" in item.contributes:
+            title = "Disable Output" if item.output_enabled else "Enable Output"
+            toggle = menu.addItemWithTitle_action_keyEquivalent_(title, "toggleOutput:", "")
+            toggle.setTarget_(self.actions)
+            toggle.setRepresentedObject_(sender.identifier())
         remove = menu.addItemWithTitle_action_keyEquivalent_("Remove…", "remove:", "")
         remove.setTarget_(self.actions)
         remove.setRepresentedObject_(sender.identifier())

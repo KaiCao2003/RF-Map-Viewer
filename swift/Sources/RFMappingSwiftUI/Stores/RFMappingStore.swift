@@ -108,12 +108,6 @@ final class RFMappingStore {
         let smoothRadius: Int
     }
 
-    private struct DisplayTemporalMetrics {
-        let total: [[Double]]
-        let delay: OptionalMatrix
-        let entropy: OptionalMatrix
-    }
-
     private struct TimeAxisMetadata {
         let dataID: ObjectIdentifier
         let edgesMS: [Double]
@@ -271,11 +265,26 @@ final class RFMappingStore {
     var smoothRadius = 0
     var selectedTab: PlotTab = .rf
     var displayDefaults = ViewerDisplayDefaults()
+    @ObservationIgnored var workspaceManaged = false
+    @ObservationIgnored var windowSyncScope: UUID?
+    @ObservationIgnored var sharesUnitSelection = true
+    var windowSyncActive: Bool { windowSyncScope != nil }
+    @ObservationIgnored var usesStimulusOverlay = false
+    func finishWindowSync() {
+        if usesStimulusOverlay {
+            overlayLayers = displayDefaults.overlayLayers
+            usesStimulusOverlay = false
+        }
+        windowSyncScope = nil
+    }
+
     var overlayLayers: Set<RFOverlayLayer> = []
     private(set) var overlayEnabled = true
     var resultsMode: RFOverlayMode = .twoD
     var resultsPolarity: RFResultPolarity = .excitatory
     var isShowingSettings = false
+    var legacyFileLabels: [String] = []
+    var detectedRFPreview: RFDetectionPreview?
     var inspectorRequest = 0
     var probeExpanded: Bool? = nil
     var waveformExpanded: Bool? = nil
@@ -383,13 +392,21 @@ final class RFMappingStore {
             forName: Self.filterPreferenceChanged, object: preferences, queue: .main
         ) { [weak self] notification in
             guard let enabled = notification.userInfo?["enabled"] as? Bool else { return }
-            self?.applyRFUnitQualityFilterEnabled(enabled)
+            guard let self else { return }
+            if let source = notification.userInfo?["source"] as? RFMappingStore,
+               source !== self, source.workspaceManaged && self.workspaceManaged,
+               !(self.sharesUnitSelection && self.windowSyncScope != nil && self.windowSyncScope == source.windowSyncScope) { return }
+            self.applyRFUnitQualityFilterEnabled(enabled)
         }
         displayPreferenceObserver = NotificationCenter.default.addObserver(
             forName: Self.displayPreferenceChanged, object: preferences, queue: .main
         ) { [weak self] notification in
             guard let self, let encoded = notification.userInfo?["settings"] as? Data,
                   let settings = try? JSONDecoder().decode(ViewerDisplayDefaults.self, from: encoded) else { return }
+            let source = notification.userInfo?["source"] as? RFMappingStore
+            let keepLocal = self.workspaceManaged && source?.workspaceManaged == true && source !== self
+            let previousView = keepLocal ? self.viewerSyncState : nil
+            let previousLayers = self.overlayLayers
             let activeTab = self.selectedTab
             let previousPattern = self.displayDefaults.rfResultLayoutPattern
             self.displayDefaults = settings
@@ -401,12 +418,14 @@ final class RFMappingStore {
                 self.timeResolutionMS = settings.timeResolutionMS
                 self.normalizeControls()
             }
+            if let previousView { self.applyViewerSyncState(previousView) }
+            if self.usesStimulusOverlay { self.overlayLayers = previousLayers }
             if settings.rfResultLayoutPattern != previousPattern { self.reloadSavedResults() }
         }
         overlayPreferenceObserver = NotificationCenter.default.addObserver(
             forName: Self.overlayPreferenceChanged, object: preferences, queue: .main
         ) { [weak self] notification in
-            guard let self, let enabled = notification.userInfo?["enabled"] as? Bool,
+            guard let self, !self.windowSyncActive, let enabled = notification.userInfo?["enabled"] as? Bool,
                   let layers = notification.userInfo?["layers"] as? Set<RFOverlayLayer> else { return }
             self.overlayEnabled = enabled
             self.overlayLayers = layers
@@ -663,6 +682,7 @@ final class RFMappingStore {
             tuningBins: displayDefaults.tuningBins, tuningSmoothing: displayDefaults.tuningSmoothing,
             tuningSigmaDegrees: displayDefaults.tuningSigmaDegrees,
             tuningSharedScale: displayDefaults.tuningSharedScale,
+            tuningSession: tuningSessionIndex, showWaveform: showWaveform, waveformChannels: waveformChannelMode,
             showTuning: displayDefaults.showTuning, showProbe: displayDefaults.showProbe,
             overlayLayers: overlayLayers,
             overlayEnabled: overlayEnabled
@@ -1195,6 +1215,9 @@ final class RFMappingStore {
         displayDefaults.tuningSmoothing = state.tuningSmoothing
         displayDefaults.tuningSigmaDegrees = state.tuningSigmaDegrees
         displayDefaults.tuningSharedScale = state.tuningSharedScale
+        if state.tuningSession != tuningSessionIndex { applyTuningSessionIndex(state.tuningSession, persist: false) }
+        if state.waveformChannels != waveformChannelMode { applyWaveformChannelMode(state.waveformChannels, persist: false) }
+        if state.showWaveform != showWaveform { applyShowWaveform(state.showWaveform, persist: false) }
         displayDefaults.showTuning = state.showTuning
         displayDefaults.showProbe = state.showProbe
         overlayLayers = state.overlayLayers
@@ -1326,7 +1349,7 @@ final class RFMappingStore {
     func setRFUnitQualityFilterEnabled(_ enabled: Bool) {
         applyRFUnitQualityFilterEnabled(enabled)
         NotificationCenter.default.post(
-            name: Self.filterPreferenceChanged, object: preferences, userInfo: ["enabled": enabled]
+            name: Self.filterPreferenceChanged, object: preferences, userInfo: ["enabled": enabled, "source": self]
         )
     }
 
@@ -1356,18 +1379,26 @@ final class RFMappingStore {
     }
 
     func setTuningSessionIndex(_ sessionIndex: Int) {
+        applyTuningSessionIndex(sessionIndex, persist: true)
+    }
+
+    private func applyTuningSessionIndex(_ sessionIndex: Int, persist: Bool) {
         let normalized = max(1, sessionIndex)
         guard normalized != tuningSessionIndex else { return }
         tuningSessionIndex = normalized
         tuningSourceRevision += 1
-        preferences.set(normalized, forKey: PreferenceKey.tuningSession)
+        if persist { preferences.set(normalized, forKey: PreferenceKey.tuningSession) }
         reloadDiscoveredHDTuning()
     }
 
     func setShowWaveform(_ visible: Bool) {
+        applyShowWaveform(visible, persist: true)
+    }
+
+    private func applyShowWaveform(_ visible: Bool, persist: Bool) {
         guard visible != showWaveform else { return }
         showWaveform = visible
-        preferences.set(visible, forKey: PreferenceKey.showWaveform)
+        if persist { preferences.set(visible, forKey: PreferenceKey.showWaveform) }
         if visible {
             refreshWaveformPayload()
         } else {
@@ -1379,9 +1410,13 @@ final class RFMappingStore {
     }
 
     func setWaveformChannelMode(_ mode: WaveformChannelMode) {
+        applyWaveformChannelMode(mode, persist: true)
+    }
+
+    private func applyWaveformChannelMode(_ mode: WaveformChannelMode, persist: Bool) {
         guard mode != waveformChannelMode else { return }
         waveformChannelMode = mode
-        preferences.set(mode.rawValue, forKey: PreferenceKey.waveformChannelMode)
+        if persist { preferences.set(mode.rawValue, forKey: PreferenceKey.waveformChannelMode) }
         refreshWaveformPayload()
     }
 
@@ -1419,6 +1454,15 @@ final class RFMappingStore {
             if let tuning = hdTuningURL { arguments += ["--tuning", tuning.path] }
         }
         return arguments
+    }
+
+    @MainActor
+    func refreshFileLabels() {
+        guard let data else { return }
+        let url = URL(fileURLWithPath: data.url.path)
+        guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              modified != data.sourceModificationDate else { return }
+        Task { await reloadDocument() }
     }
 
     func refreshROI() {
@@ -1493,7 +1537,8 @@ final class RFMappingStore {
         if resolvedIndex < 0 { isWaveformZoomed = false }
     }
 
-    func setHDTuningURL(_ url: URL) {
+    @discardableResult
+    func setHDTuningURL(_ url: URL) -> Bool {
         tuningSourceRevision += 1
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -1501,16 +1546,17 @@ final class RFMappingStore {
             hdTuning = try HDTuningData(url: url)
             hdTuningURL = url.standardizedFileURL
             hdTuningError = nil
+            return true
         } catch {
-            hdTuning = nil
-            hdTuningURL = url.standardizedFileURL
-            hdTuningError = error.localizedDescription
+            if hdTuning == nil { hdTuningError = error.localizedDescription }
             errorMessage = "HD tuning data could not be loaded: \(error.localizedDescription)"
+            return false
         }
     }
 
-    func setProbePositionsURL(_ url: URL) {
-        guard let data else { return }
+    @discardableResult
+    func setProbePositionsURL(_ url: URL) -> Bool {
+        guard let data else { return false }
         probeSourceRevision += 1
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
@@ -1533,10 +1579,11 @@ final class RFMappingStore {
             )
             probeGeometryError = nil
             setProbeFilteredUnitIDs(nil)
+            return true
         } catch {
-            probeGeometry = nil
-            probeGeometryError = error.localizedDescription
+            if probeGeometry == nil { probeGeometryError = error.localizedDescription }
             errorMessage = "Probe positions could not be loaded: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -1895,6 +1942,16 @@ final class RFMappingStore {
         return max(1, Int((requested / base).rounded(.toNearestOrEven)))
     }
 
+    // Only isolated export stores take their exact groups from a portable layout.
+    private var figureGroups: FigureLayoutGroups?
+
+    func applyFigureSnapshot(_ snapshot: ViewerSyncState, groups: FigureLayoutGroups?) {
+        figureGroups = groups
+        timeGroupingCache = nil
+        applyViewerSyncState(snapshot)
+        selectedCell = snapshot.selectedCell
+    }
+
     func timeGroups() -> [AxisGroup] {
         timeGrouping().groups
     }
@@ -2049,17 +2106,23 @@ final class RFMappingStore {
         // Resolution is quantized in base-bin milliseconds, but irregular
         // native bins must be grouped by their measured edges, not their count.
         let targetDurationMS = Double(size) * metadata.baseBinMS
-        var groups: [AxisGroup] = []
-        var start = 0
-        while start < data.nBins {
-            let endEdge = nearestEdgeIndex(
-                metadata.edgesMS,
-                target: metadata.edgesMS[start] + targetDurationMS,
-                lowerBound: start + 1,
-                upperBound: data.nBins
-            )
-            groups.append(AxisGroup(start: start, end: endEdge - 1))
-            start = endEdge
+        let groups: [AxisGroup]
+        if let figureGroups {
+            groups = figureGroups.time
+        } else {
+            var native: [AxisGroup] = []
+            var start = 0
+            while start < data.nBins {
+                let endEdge = nearestEdgeIndex(
+                    metadata.edgesMS,
+                    target: metadata.edgesMS[start] + targetDurationMS,
+                    lowerBound: start + 1,
+                    upperBound: data.nBins
+                )
+                native.append(AxisGroup(start: start, end: endEdge - 1))
+                start = endEdge
+            }
+            groups = native
         }
         let bounds = groups.map {
             (metadata.edgesMS[$0.start], metadata.edgesMS[$0.end + 1])
@@ -2353,7 +2416,8 @@ final class RFMappingStore {
         if let temporalMetricsCache, temporalMetricsCache.key == key {
             metrics = temporalMetricsCache.value
         } else {
-            metrics = computeDisplayTemporalMetrics(data: data)
+            let grouping = timeGrouping()
+            metrics = projection(for: data).temporalMap(groups: grouping.groups, centersMS: grouping.centers)
             temporalMetricsCache = (key, metrics)
         }
         // Delay and RGB share the count-derived metrics. Applying a response
@@ -2364,65 +2428,6 @@ final class RFMappingStore {
             }
         }
         return (delay, metrics.entropy)
-    }
-
-    private func computeDisplayTemporalMetrics(data: RFMappingData) -> DisplayTemporalMetrics {
-        let xs = xGroups()
-        let ys = displayYGroups()
-        let nativeGroups = (0..<data.nBins).map { AxisGroup(start: $0, end: $0) }
-        let native = data.spatialObservationFrames(
-            unitIndex: unitIndex, timeGroups: nativeGroups, yGroups: ys, xGroups: xs
-        ).map { observations in
-            smoothMatrix(observations.map { row in
-                row.map { value -> Double? in
-                    guard value.sourcePixelCount > 0 else { return nil }
-                    return value.count / Double(value.sourcePixelCount)
-                }
-            }, radius: smoothRadius)
-        }
-        let grouping = timeGrouping()
-        var total = Array(repeating: Array(repeating: 0.0, count: xs.count), count: ys.count)
-        var delay = Array(repeating: Array<Double?>(repeating: nil, count: xs.count), count: ys.count)
-        var entropy = Array(repeating: Array<Double?>(repeating: nil, count: xs.count), count: ys.count)
-        for y in ys.indices {
-            for x in xs.indices {
-                guard native[0][y][x] != nil else { continue }
-                let histogram = native.map { $0[y][x] ?? 0 }
-                let metrics = temporalMetrics(histogram: histogram, groups: grouping.groups)
-                total[y][x] = metrics.total
-                if let peak = metrics.peakBin {
-                    delay[y][x] = grouping.centers[peak]
-                }
-                entropy[y][x] = metrics.entropy
-            }
-        }
-        return DisplayTemporalMetrics(total: total, delay: delay, entropy: entropy)
-    }
-
-    /// Compare count rates for unequal intervals, while entropy always uses
-    /// the full native histogram. Equal rates retain the first interval.
-    private func temporalMetrics(
-        histogram: [Double],
-        groups: [AxisGroup]
-    ) -> (total: Double, peakBin: Int?, entropy: Double) {
-        let total = compensatedSum(histogram)
-        guard let data, total > 0, !groups.isEmpty else { return (total, nil, 0) }
-        let rates = groups.map {
-            compensatedSum(histogram[$0.start...$0.end])
-                / (data.timeBinEdges[$0.end + 1] - data.timeBinEdges[$0.start])
-        }
-        var peak = 0
-        for bin in rates.indices.dropFirst() where rates[bin] > rates[peak] { peak = bin }
-        let entropy: Double
-        if histogram.count > 1 {
-            entropy = -compensatedSum(histogram.filter { $0 > 0 }.map {
-                let probability = $0 / total
-                return probability * log(probability)
-            }) / log(Double(histogram.count))
-        } else {
-            entropy = 0
-        }
-        return (total, peak, entropy)
     }
 
     private func emptyHeatmapPlot() -> HeatmapPlot {
@@ -2477,52 +2482,15 @@ final class RFMappingStore {
             return cached.value
         }
 
-        let groups = timeGrouping().groups
-        let xGroups = xGroups()
-        let yGroups = displayYGroups()
-        let matrices = data.spatialObservationFrames(
-            unitIndex: unitIndex,
-            timeGroups: groups,
-            yGroups: yGroups,
-            xGroups: xGroups
-        ).map { responsePlotMatrix(observations: $0, smoothingRadius: smoothRadius) }
-        var sharedHigh = 0.0
-        for prepared in matrices {
-            for row in prepared {
-                for value in row {
-                    if let value, value.isFinite { sharedHigh = max(sharedHigh, value) }
-                }
-            }
-        }
-        let snapshot = TimelineMatrixSnapshot(
-            timeGroups: groups,
-            matrices: matrices,
-            totals: allPositionsTimelineValues(groups: groups),
-            sharedHigh: max(sharedHigh, 1.0)
-        )
+        let snapshot = projection(for: data).timeline(groups: timeGrouping().groups)
         timelineCaches.insert((key, snapshot), at: 0)
         if timelineCaches.count > 3 { timelineCaches.removeLast() }
         return snapshot
     }
 
     func allPositionsTimelineValues() -> [Double] {
-        allPositionsTimelineValues(groups: timeGrouping().groups)
-    }
-
-    private func allPositionsTimelineValues(groups: [AxisGroup]) -> [Double] {
         guard let data, hasSelectedUnit else { return [] }
-        if valueMode == .spikeCount {
-            let totals = data.metrics(for: unitIndex).binTotals
-            return groups.map { compensatedSum(totals[$0.start...$0.end]) }
-        }
-        guard let presentations = data.stimulusPresentationCounts else { return [] }
-        let totalPresentations = compensatedSum(presentations.enumerated().flatMap { y, row in
-            row.enumerated().compactMap { x, count in data.occupancyTimeSeconds[y][x] > 0 ? count : nil }
-        })
-        guard totalPresentations > 0 else { return Array(repeating: 0, count: groups.count) }
-        return zip(data.countWindows(unitIndex: unitIndex, timeGroups: groups), groups).map { frame, group in
-            compensatedSum(frame.joined()) / (totalPresentations * data.timeSpanSeconds(start: group.start, end: group.end))
-        }
+        return projection(for: data).allPositionsTimelineValues(groups: timeGroups())
     }
 
     func timeGroupedHist(_ hist: [Double]) -> [Double] {
@@ -2534,11 +2502,13 @@ final class RFMappingStore {
     }
 
     func xGroups() -> [AxisGroup] {
+        if let figureGroups { return figureGroups.x }
         guard let data else { return [] }
         return axisGroupsForTarget(sourceCount: data.nX, targetCount: xBins)
     }
 
     func displayYGroups() -> [AxisGroup] {
+        if let figureGroups { return figureGroups.y }
         guard let data else { return [] }
         var groups = axisGroupsForTarget(sourceCount: data.nY, targetCount: yBins)
         if flipY { groups.reverse() }
@@ -2550,90 +2520,16 @@ final class RFMappingStore {
         sourceEnd: Int,
         smooth: Bool
     ) -> (OptionalMatrix, [AxisGroup], [AxisGroup]) {
-        let xGroups = xGroups()
-        let yGroups = displayYGroups()
-        let matrix = responsePlotMatrix(
-            sourceStart: sourceStart,
-            sourceEnd: sourceEnd,
-            yGroups: yGroups,
-            xGroups: xGroups,
-            smoothingRadius: smooth ? smoothRadius : 0
-        )
-        return (matrix, xGroups, yGroups)
+        guard let data, hasSelectedUnit else { return ([], xGroups(), displayYGroups()) }
+        let projection = projection(for: data)
+        let matrix = projection.responseMatrix(sourceStart: sourceStart, sourceEnd: sourceEnd,
+                                               smoothingRadius: smooth ? smoothRadius : 0)
+        return (matrix, projection.xGroups, projection.yGroups)
     }
 
-    /// Pool counts and presentation-based response exposure before normalization.
-    private func responsePlotMatrix(
-        sourceStart: Int,
-        sourceEnd: Int,
-        yGroups: [AxisGroup],
-        xGroups: [AxisGroup],
-        smoothingRadius: Int
-    ) -> OptionalMatrix {
-        guard let data, hasSelectedUnit, !xGroups.isEmpty, !yGroups.isEmpty else {
-            return []
-        }
-        let observations = yGroups.map { yGroup in
-            xGroups.map { xGroup in
-                data.spatialObservations(
-                    unitIndex: unitIndex,
-                    yGroup: yGroup,
-                    xGroup: xGroup,
-                    start: sourceStart,
-                    end: sourceEnd
-                )
-            }
-        }
-        return responsePlotMatrix(observations: observations, smoothingRadius: smoothingRadius)
-    }
-
-    private func responsePlotMatrix(
-        observations: [[RFSpatialObservations]],
-        smoothingRadius: Int
-    ) -> OptionalMatrix {
-        let valid = observations.map { row in
-            row.map {
-                $0.sourcePixelCount > 0 && $0.occupancyTimeSeconds > 0
-                    && (valueMode == .spikeCount || ($0.responseExposureSeconds ?? 0) > 0)
-            }
-        }
-
-        if valueMode == .spikeCount {
-            var matrix: OptionalMatrix = observations.map { row in
-                row.map { value in
-                    guard value.sourcePixelCount > 0 else { return nil }
-                    return value.count / Double(value.sourcePixelCount)
-                }
-            }
-            matrix = smoothMatrix(matrix, radius: smoothingRadius)
-            return matrix.enumerated().map { yIndex, row in
-                row.enumerated().map { xIndex, value in
-                    valid[yIndex][xIndex] ? value : nil
-                }
-            }
-        }
-
-        var pooledCounts: OptionalMatrix = observations.map { row in
-            row.map { value in value.sourcePixelCount > 0 && (value.responseExposureSeconds ?? 0) > 0 ? value.count : nil }
-        }
-        var pooledExposure: OptionalMatrix = observations.map { row in
-            row.map { value in
-                value.sourcePixelCount > 0 && (value.responseExposureSeconds ?? 0) > 0 ? value.responseExposureSeconds : nil
-            }
-        }
-        pooledCounts = smoothMatrix(pooledCounts, radius: smoothingRadius)
-        pooledExposure = smoothMatrix(pooledExposure, radius: smoothingRadius)
-        return pooledCounts.enumerated().map { yIndex, row in
-            row.enumerated().map { xIndex, count in
-                guard valid[yIndex][xIndex],
-                      let count,
-                      let exposure = pooledExposure[yIndex][xIndex],
-                      exposure > 0 else {
-                    return nil
-                }
-                return count / exposure
-            }
-        }
+    private func projection(for data: RFMappingData) -> RFResponseProjection {
+        RFResponseProjection(data: data, unitIndex: unitIndex, xGroups: xGroups(), yGroups: displayYGroups(),
+                             valueMode: valueMode, smoothRadius: smoothRadius)
     }
 
     func preparePlotMatrix(_ matrix: OptionalMatrix, smooth: Bool = true) -> (OptionalMatrix, [AxisGroup], [AxisGroup]) {
@@ -2807,7 +2703,7 @@ final class RFMappingStore {
         let displayValues = groupResponseValues(cell)
         let groups = timeGrouping().groups
         let countHist = groupHist(cell)
-        let temporal = temporalMetrics(histogram: countHist, groups: groups)
+        let temporal = RFResponseProjection.temporalMetrics(histogram: countHist, groups: groups, edges: data.timeBinEdges)
         let peakBin = temporal.peakBin
         let peakValue = peakBin.flatMap { displayValues[$0] }
 
@@ -2850,69 +2746,10 @@ final class RFMappingStore {
 
     func exportCSV() -> String {
         guard let data, hasSelectedUnit else { return "" }
-        let plot = currentHeatmapPlot()
-        let matrix = plot.matrix
-        let xGroups = plot.xGroups
-        let yGroups = plot.yGroups
-        let displayRange = plotDisplayRangeIndices()
-        let timeBounds = plotTimeBoundsMS()
-        let header = [
-            "unit_index", "cluster_id", "y_index_0based", "y_index_matlab", "y_position",
-            "x_index_0based", "x_index_matlab", "x_position", "value", "value_mode",
-            "value_unit", "occupancy_time_sec_min", "occupancy_time_sec_max", "mode",
-            "display_y_index_0based", "source_y_start_0based", "source_y_end_0based",
-            "source_y_start_matlab", "source_y_end_matlab", "y_position_start", "y_position_end",
-            "display_x_index_0based", "source_x_start_0based", "source_x_end_0based",
-            "source_x_start_matlab", "source_x_end_matlab", "x_position_start", "x_position_end",
-            "export_space", "time_resolution_ms", "rf_range_start_group_0based",
-            "rf_range_end_group_0based", "rf_range_start_ms", "rf_range_end_ms",
-            "display_x_bins", "display_y_bins", "smooth_radius", "flip_y", "palette", "source_json",
-            "rf_subtract_enabled", "rf_subtract_start_ms", "rf_subtract_end_ms"
-        ]
-        var rows = [csvRow(header)]
-        for (displayY, yGroup) in yGroups.enumerated() {
-            for (displayX, xGroup) in xGroups.enumerated() {
-                var occupancyValues: [Double] = []
-                for yIndex in yGroup.start...yGroup.end {
-                    for xIndex in xGroup.start...xGroup.end {
-                        occupancyValues.append(data.occupancyTimeSeconds[yIndex][xIndex])
-                    }
-                }
-                let value: String
-                if matrix.indices.contains(displayY), matrix[displayY].indices.contains(displayX),
-                   let matrixValue = matrix[displayY][displayX] {
-                    value = String(matrixValue)
-                } else {
-                    value = ""
-                }
-                let occupancyMinimum = occupancyValues.min().map { String($0) } ?? ""
-                let occupancyMaximum = occupancyValues.max().map { String($0) } ?? ""
-                var fields = [
-                    String(unitIndex), String(data.clusterID(for: unitIndex)),
-                    String(yGroup.start), String(yGroup.start + 1),
-                    String((data.yPositions[yGroup.start] + data.yPositions[yGroup.end]) / 2.0),
-                    String(xGroup.start), String(xGroup.start + 1),
-                    String((data.xPositions[xGroup.start] + data.xPositions[xGroup.end]) / 2.0),
-                    value, valueMode.rawValue, valueMode.unit,
-                    occupancyMinimum, occupancyMaximum,
-                    currentMatrixLabel(), String(displayY), String(yGroup.start), String(yGroup.end),
-                    String(yGroup.start + 1), String(yGroup.end + 1),
-                    String(data.yPositions[yGroup.start]), String(data.yPositions[yGroup.end])
-                ]
-                fields += [
-                    String(displayX), String(xGroup.start), String(xGroup.end),
-                    String(xGroup.start + 1), String(xGroup.end + 1),
-                    String(data.xPositions[xGroup.start]), String(data.xPositions[xGroup.end]),
-                    "displayed", formatMS(Double(timeGroupSize()) * baseBinMS()),
-                    String(displayRange.start), String(displayRange.end),
-                    String(timeBounds.0), String(timeBounds.1), String(xBins), String(yBins),
-                    String(smoothRadius), flipY ? "True" : "False", palette.rawValue, data.url.path,
-                    rfSubtractEnabled ? "True" : "False", String(subtractRangeStartMS), String(subtractRangeEndMS)
-                ]
-                rows.append(csvRow(fields))
-            }
-        }
-        return rows.joined(separator: "\r\n") + "\r\n"
+        return DisplayedMatrixCSV(data: data, unitIndex: unitIndex, plot: currentHeatmapPlot(),
+                                  display: viewerSyncState, matrixLabel: currentMatrixLabel(),
+                                  timeResolutionMS: Double(timeGroupSize()) * baseBinMS(),
+                                  displayRange: plotDisplayRangeIndices(), timeBounds: plotTimeBoundsMS()).text()
     }
 
     func cyclePalette() {
@@ -2995,13 +2832,13 @@ final class RFMappingStore {
         displayDefaults.spatialFormat = spatialPlotFormat
         displayDefaults.polarRadius = polarRadiusMode
         displayDefaults.delayRGBMode = delayRGBMode
-        displayDefaults.overlayLayers = overlayLayers
+        if !usesStimulusOverlay { displayDefaults.overlayLayers = overlayLayers }
         displayDefaults.overlayEnabled = overlayEnabled
         displayDefaults.tuningBins = HDTuningData.normalizedDisplayBinCount(displayDefaults.tuningBins)
         if let encoded = try? JSONEncoder().encode(displayDefaults) {
             preferences.set(encoded, forKey: "rfmapping.displayDefaults")
             NotificationCenter.default.post(name: Self.displayPreferenceChanged, object: preferences,
-                                            userInfo: ["settings": encoded])
+                                            userInfo: ["settings": encoded, "source": self])
         }
         saveTimingDefaults()
         reloadSavedResults()
@@ -3037,18 +2874,19 @@ final class RFMappingStore {
     }
 
     private func persistOverlaySelection() {
-        displayDefaults.overlayLayers = overlayLayers
+        if !usesStimulusOverlay { displayDefaults.overlayLayers = overlayLayers }
         displayDefaults.overlayEnabled = overlayEnabled
         // Persist just this automatic preference in the saved settings so
         // editing overlays does not also save unrelated current controls.
         var saved = preferences.data(forKey: "rfmapping.displayDefaults").flatMap {
             try? JSONDecoder().decode(ViewerDisplayDefaults.self, from: $0)
         } ?? ViewerDisplayDefaults()
-        saved.overlayLayers = overlayLayers
+        if !usesStimulusOverlay { saved.overlayLayers = overlayLayers }
         saved.overlayEnabled = overlayEnabled
         if let encoded = try? JSONEncoder().encode(saved) {
             preferences.set(encoded, forKey: "rfmapping.displayDefaults")
         }
+        guard !windowSyncActive else { return }
         NotificationCenter.default.post(name: Self.overlayPreferenceChanged, object: preferences,
                                         userInfo: ["enabled": overlayEnabled, "layers": overlayLayers])
     }
@@ -3076,11 +2914,24 @@ final class RFMappingStore {
 
     var savedResultStatus: String {
         guard let unitID = selectedUnitID else { return "No unit selected" }
-        let missing = activeResultLayers.filter {
-            savedResults[$0.resultKey]?.forUnit(unitID) == nil
-        }.map(\.title)
-        if !missing.isEmpty { return missing.joined(separator: "/") + " unavailable · see Inspector" }
-        if !activeResultLayers.isEmpty && savedOverlayCells.isEmpty { return savedResultInterval + " · No detected bins" }
+        var missing: [String] = [], untestable: [String] = []
+        var anyDetection = false
+        for layer in activeResultLayers {
+            guard let result = savedResults[layer.resultKey], let unit = result.forUnit(unitID) else {
+                missing.append(layer.title)
+                continue
+            }
+            if unit.mask.contains(where: { $0.contains(true) }) {
+                anyDetection = true
+            } else if result.unitQC(unitID)?["keep"] != .bool(false), result.untestableGreyUnits.contains(unitID) {
+                untestable.append(layer.title)
+            }
+        }
+        var notices: [String] = []
+        if !missing.isEmpty { notices.append(missing.joined(separator: "/") + " unavailable · see Inspector") }
+        if !untestable.isEmpty { notices.append(untestable.joined(separator: "/") + " — Not testable (grey SD = 0)") }
+        if !notices.isEmpty { return notices.joined(separator: " · ") }
+        if !activeResultLayers.isEmpty && !anyDetection { return savedResultInterval + " · No detected bins" }
         return savedResultInterval
     }
 
@@ -3142,14 +2993,5 @@ final class RFMappingStore {
         return HeatmapPlot(matrix: y.map { _ in x.map { _ in Optional(0.0) } }, xGroups: x, yGroups: y, low: 0, high: 1)
     }
 
-    private func csvRow(_ fields: [String]) -> String {
-        fields.map(csvEscape).joined(separator: ",")
-    }
 
-    private func csvEscape(_ value: String) -> String {
-        if value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r") {
-            return "\"\(value.replacingOccurrences(of: "\"", with: "\"\""))\""
-        }
-        return value
-    }
 }

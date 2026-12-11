@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
-from rfmapping_viewer.constants import AxisGroup
+from rfmapping_viewer.constants import AxisGroup, CellRef, INNER_BLANK_ROWS
 
 
 def centered_edges(columns: int, span: float) -> tuple[float, ...]:
@@ -132,3 +132,82 @@ def spatial_axes(path: Path, metadata: Mapping, x_positions: Sequence[float]) ->
     # Export layout follows the established coordinate convention. Synced overlays
     # also recognize an explicit stimulus geometry in custom-named documents.
     return SpatialAxes(x_unit, y_unit, edges, known_rf and not is_bar, stimulus_shape)
+
+
+def polar_cell_points(
+    cx: float,
+    cy: float,
+    scale: float,
+    r_inner: float,
+    r_outer: float,
+    theta_start: float,
+    theta_end: float,
+) -> list[float]:
+    n_arc = 16
+    points: list[tuple[float, float]] = []
+    for i in range(n_arc):
+        t = theta_start + (theta_end - theta_start) * i / (n_arc - 1)
+        points.append((cx + r_outer * scale * math.cos(t), cy - r_outer * scale * math.sin(t)))
+    for i in range(n_arc - 1, -1, -1):
+        t = theta_start + (theta_end - theta_start) * i / (n_arc - 1)
+        points.append((cx + r_inner * scale * math.cos(t), cy - r_inner * scale * math.sin(t)))
+    flat: list[float] = []
+    for x, y in points:
+        flat.extend((x, y))
+    return flat
+
+
+def rectangular_cell_at(layout: dict, x: float, y: float, x_groups, y_groups) -> CellRef | None:
+    x0 = layout["x0"]
+    y0 = layout["y0"]
+    cell_x = layout["cell"]
+    cell_y = layout.get("cell_y", cell_x)
+    grid_w = layout["grid_w"]
+    grid_h = layout["grid_h"]
+    if not (x0 <= x < x0 + grid_w and y0 <= y < y0 + grid_h):
+        return None
+    group_idx = int((x - x0) // cell_x)
+    display_y = int((y - y0) // cell_y)
+    if not (0 <= group_idx < len(x_groups) and 0 <= display_y < len(y_groups)):
+        return None
+    y_start, y_end = y_groups[display_y]
+    x_start, x_end = x_groups[group_idx]
+    return y_start, y_end, x_start, x_end
+
+
+def polar_cell_at(
+    layout: dict[str, object],
+    event_x: float,
+    event_y: float,
+    x_groups: list[AxisGroup], y_groups: list[AxisGroup],
+) -> tuple[int, CellRef] | None:
+    cx = layout["cx"]
+    cy = layout["cy"]
+    scale = layout["scale"]
+    edges = layout["angular_edges_deg"]
+    if not edges:
+        return None
+    ring_rows = layout.get("ring_rows")
+    if not isinstance(ring_rows, list):
+        ring_rows = list(range(len(y_groups) - 1, -1, -1))
+    dx = (event_x - cx) / scale
+    dy = (cy - event_y) / scale
+    radius = math.hypot(dx, dy)
+    ring_span = max(float(layout.get("ring_span", 1.0)), 1e-9)
+    if not (
+        INNER_BLANK_ROWS
+        <= radius
+        < INNER_BLANK_ROWS + len(y_groups) * ring_span
+    ):
+        return None
+    ring_idx = int(math.floor((radius - INNER_BLANK_ROWS) / ring_span))
+    if not (0 <= ring_idx < len(ring_rows)):
+        return None
+    display_row = int(ring_rows[ring_idx])
+    theta_deg = math.degrees(math.atan2(dy, dx))
+    col = angular_column(edges, 90 - theta_deg)
+    if col is None:
+        return None
+    y_start, y_end = y_groups[display_row]
+    x_start, x_end = x_groups[col]
+    return ring_idx, (y_start, y_end, x_start, x_end)

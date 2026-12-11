@@ -32,10 +32,11 @@ from rfmapping_viewer.figure_export import (
 )
 from rfmapping_viewer.figure_composer import (
     GUIFigureDataProvider,
-    FigureExportWindow,
     FigureViewerSnapshot,
-    composer_unit_checkbox_hit,
-    composer_unit_selection_after_click,
+)
+from addons.advanced_output.plot_options import resolve_pages
+from addons.advanced_output.studio import (
+    FigureExportWindow, composer_unit_checkbox_hit, composer_unit_selection_after_click,
 )
 from rfmapping_viewer.constants import (
     POLAR_RADIUS_MODES,
@@ -217,13 +218,12 @@ def test_rf_figure_axes_follow_source_geometry(tmp_path, filename, metadata, exp
 def test_poster_cartesian_ticks_match_native_row_groups(tmp_path, groups, expected_y):
     data = RFMappingData(_write_fixture(tmp_path))
     snapshot = replace(_snapshot(), y_groups=groups, x_unit="°", y_unit="°", square_stimulus=True)
-    composer = SimpleNamespace(snapshot=snapshot, data=data)
     plots = tuple(PlotSpec(kind) for kind in (
         PlotKind.RF_CARTESIAN, PlotKind.DELAY_CARTESIAN, PlotKind.RGB_CARTESIAN,
         PlotKind.RF_POLAR, PlotKind.TIMELINE_CURRENT,
     ))
-    detailed, clean = FigureExportWindow._resolved_export_pages(
-        composer, (ExportPage("Detailed", plots), ExportPage("Poster", plots, include_details=False)), None,
+    detailed, clean = resolve_pages(
+        data, snapshot, (ExportPage("Detailed", plots), ExportPage("Poster", plots, include_details=False)), None,
     )
     for raw, poster in zip(detailed.plots[:3], clean.plots[:3]):
         assert "x_label" not in raw.options and "y_label" not in raw.options
@@ -1238,7 +1238,7 @@ def test_gui_shared_rf_scale_is_selection_scoped_and_frozen_in_plot_options(
         data=data,
     )
     raw = FigureExportWindow._export_pages(composer)
-    resolved = FigureExportWindow._resolved_export_pages(composer, raw, scale_both)
+    resolved = resolve_pages(data, composer.snapshot, raw, scale_both)
     assert all(plot.options["vmin"] == 0.0 for plot in resolved[0].plots)
     assert all(plot.options["vmax"] == 7.0 for plot in resolved[0].plots)
     assert all(plot.options["value_unit"] == "spikes" for plot in resolved[0].plots)
@@ -1315,12 +1315,7 @@ def test_gui_shared_waveform_scale_is_selection_scoped_and_resolved_in_options(
         data=data,
     )
     raw = FigureExportWindow._export_pages(composer)
-    resolved = FigureExportWindow._resolved_export_pages(
-        composer,
-        raw,
-        None,
-        limit_both,
-    )
+    resolved = resolve_pages(data, snapshot, raw, shared_waveform_limit=limit_both)
     resolved_plot = resolved[0].plots[0]
 
     assert resolved_plot.title == "Local average waveform"
@@ -1362,8 +1357,7 @@ def test_polar_export_labels_follow_provider_rows_for_both_radius_modes_and_flip
                 y_groups=y_groups,
                 polar_radius=radius_mode,
             )
-            composer = SimpleNamespace(snapshot=snapshot, data=data)
-            resolved = FigureExportWindow._resolved_export_pages(composer, raw, None)
+            resolved = resolve_pages(data, snapshot, raw)
             resolved_plot = resolved[0].plots[0]
             provider = GUIFigureDataProvider(data, snapshot)
             cartesian = provider(17, PlotSpec(PlotKind.RF_CARTESIAN))

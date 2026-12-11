@@ -13,11 +13,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from rfmapping_viewer.tuning_canvas import draw_tuning_line, draw_tuning_polar
+
 import rfmapping_gui as gui
 import rfmapping_viewer.companions as companions_module
 import rfmapping_viewer.constants as constants_module
 import rfmapping_viewer.export_inputs as export_inputs_module
 import rfmapping_viewer.figure_composer as figure_composer_module
+from addon_test_support import install_output_workspace
+from addons.advanced_output import studio as studio_module
 import rfmapping_viewer.rf_model as rf_model_module
 import rfmapping_viewer.settings as settings_module
 import rfmapping_viewer.settings_window as settings_window_module
@@ -749,10 +753,13 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(figure_composer_module.GUIFigureDataProvider(self.app.data, snapshot)._rf_matrix(0, polar=False), expected)
         for polar in (False, True):
             self.app.polar_layout_var.set(polar)
-            with mock.patch.object(self.app, "_draw_missing_hatch") as hatch:
-                self.app._draw_rf()
-                hatch.assert_not_called()
+            self.app._draw_rf()
             canvas = self.app.canvases["rf"]
+            for item in canvas.find_all():
+                if canvas.type(item) == "line":
+                    self.assertNotEqual(canvas.itemcget(item, "fill"), "#a9abb1")
+                elif canvas.type(item) == "polygon":
+                    self.assertNotEqual(canvas.itemcget(item, "stipple"), "gray25")
             self.assertIn("NaN", [canvas.itemcget(item, "text") for item in canvas.find_all() if canvas.type(item) == "text"])
         destination = Path(self.directory.name) / "difference.csv"
         with mock.patch.object(tk_support_module.filedialog, "asksaveasfilename", return_value=str(destination)), mock.patch.object(tk_support_module.messagebox, "showinfo"):
@@ -1028,7 +1035,7 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(self.app._unit_navigation_ids(), [20])
         self.assertEqual(self.app._selected_unit_id_value(), 20)
 
-        composer = figure_composer_module.FigureExportWindow(self.app)
+        composer = studio_module.FigureExportWindow(figure_composer_module.FigureOutputRequest.capture(self.app))
         self.addCleanup(composer._close)
         self.assertEqual(composer.unit_ids, (20,))
         self.assertEqual(composer.unit_list.size(), 1)
@@ -1267,7 +1274,7 @@ class TkViewerTests(unittest.TestCase):
             curves={unit: tuple(float(i % 30) for i in range(180)) for unit in (7, 8)},
         )
         self.app.data.hd_tuning = lambda _session=None: tuning
-        composer = figure_composer_module.FigureExportWindow(self.app)
+        composer = studio_module.FigureExportWindow(figure_composer_module.FigureOutputRequest.capture(self.app))
         self.addCleanup(lambda: composer.winfo_exists() and composer.destroy())
         callback_errors = []
         self.app._app_root.report_callback_exception = lambda *exc: callback_errors.append(exc)
@@ -1310,11 +1317,12 @@ class TkViewerTests(unittest.TestCase):
         finish_preview()
 
     def test_figure_composer_reopens_after_native_and_direct_close(self) -> None:
+        studio_module = install_output_workspace(self.app)
         root = self.app._app_root
         callback_errors = []
         previous = None
         with (
-            mock.patch.object(figure_composer_module.FigureExportWindow, "_schedule_preview"),
+            mock.patch.object(studio_module.FigureExportWindow, "_schedule_preview"),
             mock.patch.object(root, "report_callback_exception", side_effect=lambda *exc: callback_errors.append(exc)),
         ):
             for iteration in range(4):
@@ -1339,11 +1347,12 @@ class TkViewerTests(unittest.TestCase):
                 previous = composer
 
     def test_figure_composer_reopens_after_export_close_guard_finishes(self) -> None:
+        studio_module = install_output_workspace(self.app)
         root = self.app._app_root
         future = Future()
         with (
-            mock.patch.object(figure_composer_module.FigureExportWindow, "_schedule_preview"),
-            mock.patch.object(figure_composer_module, "_export_executor") as executor,
+            mock.patch.object(studio_module.FigureExportWindow, "_schedule_preview"),
+            mock.patch.object(studio_module, "_export_executor") as executor,
             mock.patch.object(tk_support_module.messagebox, "showinfo") as showinfo,
         ):
             executor.return_value.submit.return_value = future
@@ -1379,8 +1388,8 @@ class TkViewerTests(unittest.TestCase):
             self.assertTrue(replacement.winfo_exists())
 
     def test_figure_composer_keeps_layout_controls_visible_at_minimum_size(self) -> None:
-        with mock.patch.object(figure_composer_module.FigureExportWindow, "_schedule_preview"):
-            composer = figure_composer_module.FigureExportWindow(self.app)
+        with mock.patch.object(studio_module.FigureExportWindow, "_schedule_preview"):
+            composer = studio_module.FigureExportWindow(figure_composer_module.FigureOutputRequest.capture(self.app))
         self.addCleanup(lambda: composer.winfo_exists() and composer.destroy())
         composer.maxsize(1050, 680)
         composer.geometry("1050x680")
@@ -1393,8 +1402,8 @@ class TkViewerTests(unittest.TestCase):
             self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(), bottom)
 
     def test_figure_composer_keyboard_selection_updates_export_and_preview(self) -> None:
-        with mock.patch.object(figure_composer_module.FigureExportWindow, "_schedule_preview") as preview:
-            composer = figure_composer_module.FigureExportWindow(self.app)
+        with mock.patch.object(studio_module.FigureExportWindow, "_schedule_preview") as preview:
+            composer = studio_module.FigureExportWindow(figure_composer_module.FigureOutputRequest.capture(self.app))
             self.addCleanup(lambda: composer.winfo_exists() and composer.destroy())
             composer.unit_list.focus_force()
             self.app.update()
@@ -1416,8 +1425,8 @@ class TkViewerTests(unittest.TestCase):
             self.assertEqual(preview.call_count, 3)
 
     def test_figure_composer_mouse_selection_takes_focus_and_preserves_ranges(self) -> None:
-        with mock.patch.object(figure_composer_module.FigureExportWindow, "_schedule_preview"):
-            composer = figure_composer_module.FigureExportWindow(self.app)
+        with mock.patch.object(studio_module.FigureExportWindow, "_schedule_preview"):
+            composer = studio_module.FigureExportWindow(figure_composer_module.FigureOutputRequest.capture(self.app))
             self.addCleanup(lambda: composer.winfo_exists() and composer.destroy())
             composer.preview_unit_combo.focus_force()
             self.app.update()
@@ -1437,6 +1446,7 @@ class TkViewerTests(unittest.TestCase):
             self.assertEqual(composer.current_unit_id, 8)
 
     def test_compact_waveform_settings_and_unit_selection_drive_live_canvas(self) -> None:
+        studio_module = install_output_workspace(self.app)
         self.app._toggle_tuning_collapsed()
         hidden_settings = replace(
             self.app.settings,
@@ -1572,7 +1582,7 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(self.app._selected_unit_id_value(), 8)
         self.assertEqual(self.app.waveform_payload["unit_id"], 8)
 
-        with mock.patch.object(figure_composer_module.FigureExportWindow, "_schedule_preview"):
+        with mock.patch.object(studio_module.FigureExportWindow, "_schedule_preview"):
             self.app.export_toolbar_button.invoke()
         composer = self.app._figure_export_window
         self.addCleanup(lambda: composer.winfo_exists() and composer.destroy())
@@ -1618,12 +1628,13 @@ class TkViewerTests(unittest.TestCase):
             cancellation_observed.set()
             raise RuntimeError("Preview superseded by a newer recipe")
 
+        studio_module = install_output_workspace(self.app)
         with mock.patch.object(
-            figure_composer_module,
+            studio_module,
             "_export_executor",
             side_effect=AssertionError("preview must not use the final-export executor"),
         ):
-            composer = figure_composer_module.FigureExportWindow(self.app)
+            composer = studio_module.FigureExportWindow(figure_composer_module.FigureOutputRequest.capture(self.app))
             if composer._preview_after is not None:
                 composer.after_cancel(composer._preview_after)
                 composer._preview_after = None
@@ -2880,7 +2891,7 @@ class TkViewerTests(unittest.TestCase):
         angles = tuple(index * 12.0 for index in range(30))
 
         self.app.tuning_curve_canvas.delete("all")
-        self.app._draw_tuning_polar(angles, rates, 7, max(rates))
+        draw_tuning_polar(self.app.tuning_curve_canvas, angles, rates, 7, max(rates))
 
         item_types = [
             self.app.tuning_curve_canvas.type(item)
@@ -2897,7 +2908,7 @@ class TkViewerTests(unittest.TestCase):
 
     def test_tuning_line_axis_starts_at_zero_and_ends_at_displayed_peak(self) -> None:
         self.app.tuning_curve_canvas.delete("all")
-        self.app._draw_tuning_line((0.0, 180.0, 360.0), (8.0, 12.0, 10.0), 7)
+        draw_tuning_line(self.app.tuning_curve_canvas, (0.0, 180.0, 360.0), (8.0, 12.0, 10.0), 7)
         labels = [
             self.app.tuning_curve_canvas.itemcget(item, "text")
             for item in self.app.tuning_curve_canvas.find_all()
@@ -2947,7 +2958,7 @@ class TkViewerTests(unittest.TestCase):
             rates = tuple(float(value == angle) for value in angles)
             with self.subTest(angle=angle, mode="line"):
                 canvas.delete("all")
-                self.app._draw_tuning_line(angles, rates, 7)
+                draw_tuning_line(self.app.tuning_curve_canvas, angles, rates, 7)
                 curve = next(
                     item for item in canvas.find_all()
                     if canvas.type(item) == "line"
@@ -2961,7 +2972,7 @@ class TkViewerTests(unittest.TestCase):
 
             with self.subTest(angle=angle, mode="polar"):
                 canvas.delete("all")
-                self.app._draw_tuning_polar(angles, rates, 7)
+                draw_tuning_polar(self.app.tuning_curve_canvas, angles, rates, 7)
                 curve = next(
                     item for item in canvas.find_all()
                     if canvas.type(item) == "line"
@@ -3257,7 +3268,7 @@ class TkViewerTests(unittest.TestCase):
                 companions_module.ProbeChannel(1, 10.0, 100.0, 0),
             ),
         )
-        self.app._probe_static_signature = None
+        self.app.probe_plot.invalidate()
         self.app._draw_probe_canvas()
         static_before = tuple(self.app.probe_canvas.find_withtag("probe-static"))
 
@@ -3298,13 +3309,13 @@ class TkViewerTests(unittest.TestCase):
     def test_probe_drag_shows_live_rectangle_until_region_is_applied(self) -> None:
         self._prepare_probe_interaction()
         canvas = self.app.probe_canvas
-        start = self.app._probe_to_canvas(70.0, 70.0)
-        end = self.app._probe_to_canvas(-5.0, -5.0)
+        start = self.app.probe_plot.projection.pixels(70.0, 70.0)
+        end = self.app.probe_plot.projection.pixels(-5.0, -5.0)
         assert start is not None and end is not None
         start_x, start_y = (round(value) for value in start)
         end_x, end_y = (round(value) for value in end)
-        start_probe = self.app._canvas_to_probe(start_x, start_y)
-        end_probe = self.app._canvas_to_probe(end_x, end_y)
+        start_probe = self.app.probe_plot.projection.microns(start_x, start_y)
+        end_probe = self.app.probe_plot.projection.microns(end_x, end_y)
         assert start_probe is not None and end_probe is not None
         expected_region = companions_module.SpatialRegion.from_corners(
             *start_probe, *end_probe
@@ -3325,7 +3336,7 @@ class TkViewerTests(unittest.TestCase):
         self.assertEqual(canvas.coords(preview[0]), expected_coords)
 
         # A companion redraw while holding the mouse must keep the preview.
-        self.app._probe_static_signature = None
+        self.app.probe_plot.invalidate()
         self.app._draw_probe_canvas()
         preview = canvas.find_withtag("probe-drag-preview")
         self.assertEqual(len(preview), 1)
@@ -3340,7 +3351,7 @@ class TkViewerTests(unittest.TestCase):
     def test_probe_drag_returning_near_start_stays_a_region_gesture(self) -> None:
         self._prepare_probe_interaction()
         canvas = self.app.probe_canvas
-        point = self.app._probe_to_canvas(75.0, 75.0)
+        point = self.app.probe_plot.projection.pixels(75.0, 75.0)
         assert point is not None
         x, y = (round(value) for value in point)
 
@@ -3358,7 +3369,7 @@ class TkViewerTests(unittest.TestCase):
         self._prepare_probe_interaction()
         canvas = self.app.probe_canvas
         # This is closest to unit 8 but well outside the old channel hit radius.
-        point = self.app._probe_to_canvas(210.0, 210.0)
+        point = self.app.probe_plot.projection.pixels(210.0, 210.0)
         assert point is not None
         x, y = (round(value) for value in point)
 
@@ -3386,7 +3397,7 @@ class TkViewerTests(unittest.TestCase):
                     companions_module.SpatialRegion.from_corners(-10, -10, 10, 10)
                 )
                 self.assertEqual(self.app._unit_navigation_ids(), [7])
-                point = self.app._probe_to_canvas(coordinate, coordinate)
+                point = self.app.probe_plot.projection.pixels(coordinate, coordinate)
                 assert point is not None
                 x, y = (round(value) for value in point)
                 canvas.event_generate("<ButtonPress-1>", x=x, y=y)
@@ -3412,7 +3423,7 @@ class TkViewerTests(unittest.TestCase):
         ):
             self.app._draw_probe_canvas()
             self.assertEqual(self.app._local_quality_visible_unit_ids(), [7])
-            point = self.app._probe_to_canvas(300.0, 300.0)
+            point = self.app.probe_plot.projection.pixels(300.0, 300.0)
             assert point is not None
             x, y = (round(value) for value in point)
             canvas.event_generate("<ButtonPress-1>", x=x, y=y)
@@ -3436,7 +3447,7 @@ class TkViewerTests(unittest.TestCase):
             channels=(companions_module.ProbeChannel(0, 0.0, 0.0, 0),),
         )
         self.app._set_selected_unit_id(8)
-        self.app._probe_static_signature = None
+        self.app.probe_plot.invalidate()
         self.app._draw_probe_canvas()
 
         selection = self.app.probe_canvas.find_withtag("probe-selection")
@@ -3478,7 +3489,7 @@ class TkViewerTests(unittest.TestCase):
             channels=(),
         )
         self.app._set_selected_unit_id(8)
-        self.app._probe_static_signature = None
+        self.app.probe_plot.invalidate()
 
         self.app._draw_probe_canvas()
 
@@ -3677,7 +3688,7 @@ class TkViewerTests(unittest.TestCase):
         diagnostic = (
             f"canvas={(canvas.winfo_width(), canvas.winfo_height())} "
             f"static_bbox={canvas.bbox('probe-static')} button_geometry={button.winfo_geometry()} "
-            f"button_state={button.state()} signature={self.app._probe_static_signature}"
+            f"button_state={button.state()}"
         )
         self.assertTrue(self.app.sidebar_panel.winfo_ismapped())
         self.assertTrue(self.app.probe_canvas.winfo_ismapped())
@@ -3940,7 +3951,7 @@ class TkViewerTests(unittest.TestCase):
             "askopenfilename",
             return_value="",
         ) as picker:
-            self.app._on_probe_press(event)
+            self.app.probe_plot.press(event)
             self.app._on_probe_release(event)
 
         picker.assert_called_once()

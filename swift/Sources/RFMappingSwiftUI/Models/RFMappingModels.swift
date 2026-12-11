@@ -198,6 +198,7 @@ struct ViewerDisplayDefaults: Codable, Equatable {
     var overlayLayers: Set<RFOverlayLayer> = []
     var overlayEnabled = true
     var rfResultLayoutPattern = SavedRFResult.defaultLayoutPattern
+    var overlayBorderStyle = RFOverlayBorderStyle.bins
     var overlayWidth = 2.0
     var overlay2DColor = "#34c759"
     var overlay1DColor = "#ffcc00"
@@ -221,7 +222,7 @@ struct ViewerDisplayDefaults: Codable, Equatable {
         case polarRadius, delayRGBMode, showProbe, showProbeUnitInfo, showTuning
         case autoLoadProbe, autoLoadTuning, tuningStyle, tuningLayout, tuningBins
         case tuningSmoothing, tuningSigmaDegrees, tuningSharedScale, overlayLayers, overlayEnabled, overlayWidth
-        case rfResultLayoutPattern
+        case rfResultLayoutPattern, overlayBorderStyle
         case overlay2DColor, overlay1DColor, overlayIntersectionColor, overlayInhibitory2DColor, overlayInhibitory1DColor
         case overlayInhibitoryIntersectionColor
     }
@@ -260,6 +261,7 @@ struct ViewerDisplayDefaults: Codable, Equatable {
         overlayLayers = try values.decodeIfPresent(Set<RFOverlayLayer>.self, forKey: .overlayLayers) ?? overlayLayers
         overlayEnabled = try values.decodeIfPresent(Bool.self, forKey: .overlayEnabled) ?? overlayEnabled
         rfResultLayoutPattern = try values.decodeIfPresent(String.self, forKey: .rfResultLayoutPattern) ?? rfResultLayoutPattern
+        overlayBorderStyle = try values.decodeIfPresent(RFOverlayBorderStyle.self, forKey: .overlayBorderStyle) ?? .bins
         overlayWidth = try values.decodeIfPresent(Double.self, forKey: .overlayWidth) ?? overlayWidth
         overlay2DColor = try values.decodeIfPresent(String.self, forKey: .overlay2DColor) ?? overlay2DColor
         overlay1DColor = try values.decodeIfPresent(String.self, forKey: .overlay1DColor) ?? overlay1DColor

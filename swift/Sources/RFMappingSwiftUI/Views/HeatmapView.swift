@@ -34,7 +34,9 @@ struct HeatmapView: View {
                         resultOnly: kind == .results
                     )
                     if kind != .delay {
-                        drawSavedRFRectangles(context: &context, store: store, layout: layout, resultOnly: kind == .results)
+                        drawRFOverlays(context: &context, grid: NativeOverlayGrid(layout: layout, flipY: store.flipY),
+                                       cells: store.savedOverlayCells, preview: store.detectedRFPreview,
+                                       settings: store.displayDefaults, resultOnly: kind == .results)
                     }
                 }
                 RectangularPlotInteractionLayer(store: store, layout: layout, size: size)

@@ -56,7 +56,7 @@ def test_rf_waveform_and_selected_position_display_without_tc(
             assert len(viewer.waveform_canvas.find_all()) > 20
             assert viewer.probe_geometry.positions_path == sessions[1]["positions"]
             assert viewer.probe_canvas.find_withtag("probe-selection")
-            assert [point[2].unit_id for point in viewer._probe_hit_points] == [41]
+            assert [point[2].unit_id for point in viewer.probe_plot.hit_points] == [41]
             if tuning_state == "missing_unit":
                 assert viewer.tuning_curve_data.rates_for(41) is None
                 assert any(

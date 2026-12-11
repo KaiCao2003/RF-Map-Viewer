@@ -1,0 +1,38 @@
+{
+  "format": "rfmapping.figure-layout",
+  "version": 1,
+  "axes": {
+    "time_bin_edges": [-0.1, -0.05, 0, 0.05, 0.1, 0.15, 0.2],
+    "x_positions": [-90, 0, 90, 180],
+    "y_positions": [-30, 0, 30]
+  },
+  "snapshot": {
+    "value_mode": "Mean firing rate (Hz)",
+    "rf_source_start": 2,
+    "rf_source_end": 5,
+    "rf_subtract_source_range": [0, 1],
+    "time_groups": [[0, 1], [2, 3], [4, 5]],
+    "x_groups": [[0, 1], [2, 3]],
+    "y_groups": [[2, 2], [0, 1]],
+    "smooth_radius": 2,
+    "palette": "Inferno",
+    "polar_radius": "MATLAB row 1 inner",
+    "timeline_polar": true,
+    "selected_cell": [0, 1, 2, 3],
+    "total_degrees": 360,
+    "timeline_range_start": 1,
+    "timeline_range_end": 2,
+    "timeline_active_bin": 2,
+    "hd_display_bins": 60,
+    "hd_smoothing": false,
+    "hd_smooth_sigma": 2.5,
+    "waveform_channel_mode": "same_shank"
+  },
+  "pages": [
+    {"name": "RF and timeline", "plots": ["rf.polar", "timeline.current"], "frames": [[4, 0, 2, 4], [0, 2, 4, 4]]},
+    {"name": "Next page", "plots": [], "frames": []}
+  ],
+  "normalize_per_unit": false,
+  "include_details": true,
+  "output_format": "svg"
+}

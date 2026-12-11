@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
-import rfmapping_viewer.figure_composer as composer_module
-import rfmapping_viewer.figure_export as renderer
+from addons.advanced_output import studio as composer_module
+from rfmapping_viewer.figure_rendering import drawing, traces
 from rfmapping_viewer.constants import VALUE_MODE_RATE
 from rfmapping_viewer.figure_composer import GUIFigureDataProvider
 from rfmapping_viewer.figure_export import (
@@ -125,8 +125,8 @@ def test_sparse_hd_curve_exports_multiple_units(tmp_path):
 
 
 @pytest.mark.parametrize("kind,draw_plot", [
-    (PlotKind.HD_LINE, renderer._draw_line),
-    (PlotKind.HD_POLAR, renderer._draw_polar_line),
+    (PlotKind.HD_LINE, traces.draw_line),
+    (PlotKind.HD_POLAR, traces.draw_polar_line),
 ])
 def test_hd_gaps_have_no_interpolated_line_and_empty_curve_is_labeled(kind, draw_plot, monkeypatch):
     options = {"show_axes": False, "color": "#ff0044"}
@@ -140,7 +140,7 @@ def test_hd_gaps_have_no_interpolated_line_and_empty_curve_is_labeled(kind, draw
         assert not ink[85:115, 85:115].any()
 
         labels = []
-        monkeypatch.setattr(renderer, "_draw_unavailable", lambda _draw, _box, message: labels.append(message))
+        monkeypatch.setattr(drawing, "draw_unavailable", lambda _draw, _box, message: labels.append(message))
         empty = replace(plot, data={"angles_deg": [0, 90], "rates": [None, float("nan")]})
         draw_plot(draw, (0, 0, 200, 200), empty)
         assert labels == ["No sampled HD directions"]

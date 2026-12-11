@@ -58,7 +58,9 @@ def build_addons(source: Path, output: Path, previous: Path | None = None) -> No
                     raise ValueError(f"Compatibility archive digest mismatch for {asset}")
                 (output / asset).write_bytes(content)
                 entry = fallback
-            v2.append(entry)
+            # Older catalogs have no output-workspace entry point.
+            if "output_workspace" not in entry.get("contributes", ()):
+                v2.append(entry)
         indexes.append(("addons-v2.json", 2, v2))
     for name, schema, items in indexes:
         (output / name).write_text(json.dumps({"schema": schema, "addons": items}, indent=2) + "\n")

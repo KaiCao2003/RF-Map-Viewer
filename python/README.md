@@ -344,8 +344,9 @@ display grouping, time resolution, RF window, smoothing, orientation, palette,
 and source identity. It represents the current displayed RF result; it is not
 a replacement for the original RF map.
 
-Use **Export…** or **File → Export Figures…** (**⌘E**) to open Figure Studio and build a reusable
-multi-page figure layout:
+Install **Advanced Output** from **Utilities → Add-ons…**. **Export…** or **File → Export Figures…** (**⌘E**) opens Figure Studio with a frozen copy of the current units and display settings. Matrix CSV remains available directly from the viewer. Local development packages and alternative workspaces use the [output workspace contract](../contracts/output-workspaces.md).
+
+To build a multi-page figure layout:
 
 1. Choose **All** or individual units. The available unit list
    follows the active unit and Probe filters.
@@ -931,10 +932,16 @@ code lives in `rfmapping_viewer/`:
 | --- | --- |
 | `rf_model.py`, `companions.py` | Read-only data adapters and cached display values |
 | `adn_selection.py`, `adn_annotation_window.py` | Physical-coordinate selection and NPY storage, separate from the annotation UI |
-| `display.py` | Spatial grouping, colors, timelines, and raster calculations |
+| `display.py` | Numeric response projection, spatial grouping and color scales |
+| `plot_viewmodel.py` | Display matrices, timeline frames, selections and cell readouts |
+| `spatial_canvas.py`, `timeline_canvas.py`, `probe_canvas.py`, `tuning_canvas.py`, `waveform_canvas.py` | Plot rendering and hit testing |
+| `matrix_csv.py` | Displayed matrix rows, including source-bin and response-window coordinates |
 | `settings.py`, `settings_window.py` | Validated preferences and their Tk editor |
 | `viewer_state.py` | Paired-window state and waveform worker results |
-| `figure_composer.py`, `export_inputs.py` | Figure composition, input identity, and CSV publication |
+| `figure_models.py`, `figure_rendering/` | Validated figure plans and Pillow drawing by plot type |
+| `figure_export.py` | Public export API, output formats, manifests and atomic publication |
+| `figure_composer.py`, `export_inputs.py` | Frozen figure inputs, scientific data, input identity, and CSV publication |
+| `addons/advanced_output/studio.py` | Installable Figure Studio page editor, preview and export workflow |
 | `constants.py`, `paths.py`, `tk_support.py` | Stable identity, discovery, and native integration |
 
 Data and display modules can be imported without Tk or HDF5.

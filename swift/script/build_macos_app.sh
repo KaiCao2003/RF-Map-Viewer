@@ -172,6 +172,20 @@ cat >"$INFO_PLIST" <<PLIST
         <string>public.json</string>
       </array>
     </dict>
+    <dict>
+      <key>CFBundleTypeExtensions</key><array><string>tc</string></array>
+      <key>CFBundleTypeName</key><string>RF Tuning Curve</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>org.local.rfmapping.tc</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeExtensions</key><array><string>probe</string></array>
+      <key>CFBundleTypeName</key><string>RF Probe Positions</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>org.local.rfmapping.probe</string></array>
+    </dict>
   </array>
   <key>UTExportedTypeDeclarations</key>
   <array>
@@ -269,6 +283,8 @@ verify_plist_value CFBundleDocumentTypes:0:LSItemContentTypes:0 org.local.rfmapp
 verify_plist_value CFBundleDocumentTypes:0:LSItemContentTypes:1 public.json
 verify_plist_value CFBundleDocumentTypes:0:CFBundleTypeExtensions:0 rfmap
 verify_plist_value CFBundleDocumentTypes:0:CFBundleTypeExtensions:1 json
+verify_plist_value CFBundleDocumentTypes:1:LSItemContentTypes:0 org.local.rfmapping.tc
+verify_plist_value CFBundleDocumentTypes:2:LSItemContentTypes:0 org.local.rfmapping.probe
 verify_plist_value UTExportedTypeDeclarations:0:UTTypeIdentifier org.local.rfmapping.rfmap
 verify_plist_value UTExportedTypeDeclarations:0:UTTypeTagSpecification:public.filename-extension:0 rfmap
 verify_plist_value UTExportedTypeDeclarations:1:UTTypeIdentifier org.local.rfmapping.tc

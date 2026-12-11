@@ -15,12 +15,11 @@ to a loaded RF map in the figure composer so recorded unit IDs can be matched.
 
 ## Optional utilities
 
-Open **Utilities → Manage Add-ons…** to see the GitHub catalog, install an
-individual utility, check for newer versions, or remove an installed utility.
-Fresh installations have no utilities selected. Swift and Python for macOS share
-the installed add-ons. The viewer checks published GitHub tags for the latest stable catalog and compatible runtime. Downloaded tools run using the full Python viewer runtime.
-If needed, Swift shows the download size and offers to install that runtime in Application Support.
-The selected utility then runs offline.
+Open **Utilities → Manage Add-ons…** to install, update or remove an extension. **Sources** lists the official catalog, subscriptions and installed packages. **Open Local Catalog…** installs packages from an offline release folder containing a schema 3 catalog and the corresponding ZIPs. Swift and Python for macOS share the same receipts, packages and remote subscriptions.
+
+Install **Advanced Output** for Figure Studio. **File → Export Figures…** captures the selected RF document’s data, unit filters, companion files and display settings before opening the native composer. Additional installed output providers can supply their own initial figures and page style. The built-in matrix CSV export is available independently. See the [output workspace contract](../contracts/output-workspaces.md).
+
+The native viewer opens Python-based utilities using the full Python viewer runtime. If a compatible runtime is missing, Swift shows the download size and asks before installing it in Application Support. The selected utility then runs offline. For document-linked ACG and live Detect RF, install a matching Python build that declares native utility-context support. Development builds can sit beside the Swift app as `RF Map Viewer.app`. The native viewer can also use a compatible registered app or an explicitly chosen local build.
 
 ### ROI selection
 

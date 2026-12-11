@@ -161,3 +161,45 @@ def test_document_command_overlay_overlap_save_and_reopen(tmp_path, monkeypatch)
     finally:
         if not app._app_root._rfm_quitting:
             app._quit_application()
+
+
+def test_native_window_publishes_only_current_selection_and_clears_overlay(tmp_path, monkeypatch):
+    from rfmapping_viewer.native_detection import NativeDetectionWindow
+
+    tk_test_root()
+    path = make_source(tmp_path)
+    settings = tmp_path / "settings.json"
+    save_viewer_settings(ViewerSettings(auto_update=False), settings)
+    monkeypatch.setattr(gui, "viewer_settings_path", lambda: settings)
+    monkeypatch.setattr(gui, "record_recent_document", lambda path: None)
+    monkeypatch.setattr(gui, "list_recent_documents", lambda: [])
+    app = gui.RFMViewer(gui.RFMappingData(path))
+    try:
+        bridge = NativeDetectionWindow(app, tmp_path)
+        app.update()
+        host = app._app_root._rfm_application
+        host.addons.install(*release_package("detect_rf"))
+        host.addons_changed()
+        monkeypatch.setattr(gui.messagebox, "showerror", lambda title, message, **kwargs: pytest.fail(message))
+        selection = {"revision": "first", "unitID": 13, "startMS": 0, "endMS": 150, "subtraction": False}
+        selection_file = tmp_path / "selection.json"
+        selection_file.write_text(json.dumps(selection))
+        bridge.open()
+        app.update()
+        assert bridge.window.winfo_viewable()
+        assert not app.workspace.winfo_viewable()
+        doc = app.workspace_document
+        mask = np.zeros((app.data.n_y, app.data.n_x), dtype=bool)
+        mask[0, 0] = True
+        doc.set_rf_overlay(doc.rf_selection(), mask, mask, mask)
+        preview = json.loads((tmp_path / "preview.json").read_text())
+        assert preview["revision"] == "first" and preview["unitID"] == 13
+        assert preview["cells"] == [{"y": 0, "x": 0, "overlap": True, "center": True}]
+        doc.clear_rf_overlay()
+        assert json.loads((tmp_path / "preview.json").read_text())["unitID"] is None
+        selection_file.write_text(json.dumps({**selection, "revision": "second", "unitID": 72}))
+        bridge.read_selection()
+        assert doc.rf_selection().unit_id == 72
+        assert bridge.window.selection.unit_id == 72
+    finally:
+        app.destroy()

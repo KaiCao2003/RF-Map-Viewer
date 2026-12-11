@@ -7,6 +7,7 @@ struct SavedRFResultStatistics: Equatable, Sendable {
     var sdHz: Double?
     var thresholdHz: Double?
     var threshold: String?
+    var zeroGreySD = false
     var candidateThreshold = false
     var surroundDecay: Double?
     var origin = "computed"
@@ -17,6 +18,7 @@ struct SavedRFResultStatistics: Equatable, Sendable {
     var basisKey = ""
 
     var thresholdText: String? {
+        if zeroGreySD { return "Undefined (grey baseline SD = 0)" }
         guard let threshold else { return nil }
         guard let thresholdHz else { return threshold }
         let hz = String(format: "%.6g Hz", thresholdHz)
@@ -33,12 +35,15 @@ struct SavedRFResultStatistics: Equatable, Sendable {
     var detailsText: String {
         let label = candidateThreshold ? "Saved candidate threshold rule" : "Saved threshold rule"
         var lines = [label + ": " + (thresholdText ?? "unavailable (no valid saved SD multiplier)")]
+        if zeroGreySD, let threshold {
+            lines.append("Configured threshold: " + threshold + ". The grey-baseline z-score requires a positive SD.")
+        }
         if let surroundDecay {
             lines.append(String(format: "Saved surround decay: %.6g × SD (one-step seed neighbors)", surroundDecay))
         }
         lines.append(meanSDText)
         if error == nil {
-            lines.append("Baseline: \(scope); \(processingLabel).")
+            lines.append("Baseline: " + [scope, processingLabel].filter { !$0.isEmpty }.joined(separator: " · ") + ".")
             if origin == "saved" {
                 lines.append("Mean/SD read from the saved baseline for this unit; not recomputed from the current RF source.")
             } else {
@@ -73,25 +78,20 @@ struct SavedRFResultStatistics: Equatable, Sendable {
         do {
             guard result.unitIDs.contains(unitID) else { throw failure("unit is absent from this saved result") }
             if hasSaved, let baseline {
-                guard result.manifest["response_units"] == .string("Hz") else {
-                    throw failure("saved baseline statistics do not identify Hz units")
-                }
-                guard let ids = integers(baseline["unit_ids"]), !ids.isEmpty,
-                      Set(ids).count == ids.count,
-                      let means = numbers(baseline["mean_hz"]), let sds = numbers(baseline["sd_hz"]),
-                      ids.count == means.count, ids.count == sds.count else {
-                    throw failure("saved mean/SD arrays are not aligned with unique baseline unit IDs")
-                }
-                guard sds.allSatisfy({ $0 >= 0 }) else { throw failure("saved SD values must be nonnegative") }
+                let (ids, means, sds) = try savedBaselineArrays(in: baseline, units: result.manifest["response_units"])
                 guard let index = ids.firstIndex(of: unitID) else { throw failure("unit has no saved baseline mean/SD") }
                 statistics.meanHz = means[index]
                 statistics.sdHz = sds[index]
-                statistics.scope = baseline["mean_scope"] == .string("bottom_two_rows")
-                    && baseline["sd_scope"] == .string("bottom_two_rows")
-                    ? "last two stored rows (all columns)" : "saved baseline"
-                if baseline["response_stage"] == .string("after_gui_smoothing1") {
-                    statistics.processingLabel = "Smoothing 1"
+                statistics.zeroGreySD = result.untestableGreyUnits.contains(unitID)
+                switch (baseline["mean_scope"], baseline["sd_scope"]) {
+                case (.string("initial_grey"), .string("initial_grey")):
+                    statistics.scope = "initial grey screen"
+                case (.string("bottom_two_rows"), .string("bottom_two_rows")):
+                    statistics.scope = "last two stored rows (all columns)"
+                default:
+                    statistics.scope = "saved baseline"
                 }
+                statistics.processingLabel = baseline["response_stage"] == .string("after_gui_smoothing1") ? "Smoothing 1" : ""
                 if let count = integer(baseline["bin_count"]), count > 0 { statistics.binCount = count }
             } else {
                 let (values, scope) = try baselineValues(result: result, source: source, unitID: unitID)
@@ -101,7 +101,7 @@ struct SavedRFResultStatistics: Equatable, Sendable {
                 statistics.scope = scope
                 statistics.binCount = values.count
             }
-            if let multiplier, hasDirection, let mean = statistics.meanHz, let sd = statistics.sdHz {
+            if !statistics.zeroGreySD, let multiplier, hasDirection, let mean = statistics.meanHz, let sd = statistics.sdHz {
                 statistics.thresholdHz = mean + (inhibitory ? -1 : 1) * multiplier * sd
             }
             statistics.basisKey = try statisticsBasis(result: result, unitID: unitID, origin: statistics.origin)
@@ -109,6 +109,29 @@ struct SavedRFResultStatistics: Equatable, Sendable {
             statistics.error = error.localizedDescription
         }
         return statistics
+    }
+
+    /// Only the nonshuffle initial-grey z detectors require a positive per-unit SD.
+    static func untestableGreyUnits(in manifest: [String: RFMapJSONValue]) -> Set<Int> {
+        guard let parameters = object(manifest["parameters"]), parameters["reference"] == .string("grey"),
+              parameters["is_shuffle"] == .bool(false),
+              let algorithm = string(manifest["detector_algorithm"]),
+              ["initial-grey-firing-rate-z-v1", "gui-smoothing1-initial-grey-firing-rate-z-v1"].contains(algorithm),
+              let baseline = object(manifest["baseline"]),
+              let (ids, _, sds) = try? savedBaselineArrays(in: baseline, units: manifest["response_units"]) else { return [] }
+        return Set(zip(ids, sds).compactMap { id, sd in sd == 0 ? id : nil })
+    }
+
+    private static func savedBaselineArrays(in baseline: [String: RFMapJSONValue], units: RFMapJSONValue?) throws
+        -> ([Int], [Double], [Double]) {
+        guard units == .string("Hz") else { throw failure("saved baseline statistics do not identify Hz units") }
+        guard let ids = integers(baseline["unit_ids"]), !ids.isEmpty, Set(ids).count == ids.count,
+              let means = numbers(baseline["mean_hz"]), let sds = numbers(baseline["sd_hz"]),
+              ids.count == means.count, ids.count == sds.count else {
+            throw failure("saved mean/SD arrays are not aligned with unique baseline unit IDs")
+        }
+        guard sds.allSatisfy({ $0 >= 0 }) else { throw failure("saved SD values must be nonnegative") }
+        return (ids, means, sds)
     }
 
     private static func baselineValues(result: SavedRFResult, source: RFMappingData?, unitID: Int) throws -> ([Double], String) {

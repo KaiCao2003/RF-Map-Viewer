@@ -14,6 +14,10 @@ struct ProbeSidebarSection: View {
             HStack {
                 Text("Probe").font(.headline)
                 Spacer()
+                if store.probeGeometry != nil {
+                    Button("Choose…", action: chooseProbePositions).controlSize(.small)
+                        .help("Replace the attached probe positions")
+                }
                 Button("Clear") { store.setProbeFilteredUnitIDs(nil) }
                     .controlSize(.small)
                     .disabled(store.probeFilteredUnitIDs == nil)
@@ -101,6 +105,10 @@ struct ProbeSidebarSection: View {
                 Button("Choose Probe Positions…", action: chooseProbePositions)
                     .controlSize(.small)
             }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard urls.count == 1, let url = urls.first, url.isFileURL, RFMappingFileTypes.isProbeURL(url) else { return false }
+            return store.setProbePositionsURL(url)
         }
         .onChange(of: store.data?.url) { _, _ in
             hoveredUnit = nil
@@ -508,6 +516,7 @@ struct WaveformHeatmapCanvas: View {
 
 struct HDTuningCompanionView: View {
     @Bindable var store: RFMappingStore
+    @State private var showsProvenance = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -522,6 +531,21 @@ struct HDTuningCompanionView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if let data = store.hdTuning {
+                    Button { showsProvenance.toggle() } label: { Image(systemName: "info.circle") }
+                        .help("Tuning curve provenance")
+                        .accessibilityLabel("Tuning curve provenance")
+                        .popover(isPresented: $showsProvenance) {
+                            ScrollView {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Tuning curve provenance").font(.headline)
+                                    ForEach(data.provenance(displayedCurve: store.selectedHDTuningCurve)) { row in
+                                        LabeledContent(row.label, value: row.value)
+                                    }
+                                }.padding().textSelection(.enabled)
+                            }.frame(width: 420, height: 360)
+                        }
+                }
                 Button { store.tuningExpanded = false } label: { Image(systemName: "sidebar.right") }
                     .help("Fold HD tuning curve")
                 Button("Choose…", action: chooseHDTuning)
@@ -559,6 +583,10 @@ struct HDTuningCompanionView: View {
             }
         }
         .background(Color(nsColor: .controlBackgroundColor))
+        .dropDestination(for: URL.self) { urls, _ in
+            guard urls.count == 1, let url = urls.first, url.isFileURL, RFMappingFileTypes.isTuningCurveURL(url) else { return false }
+            return store.setHDTuningURL(url)
+        }
     }
 
     private func drawHDTuning(context: inout GraphicsContext, size: CGSize, curve: ProcessedHDCurve) {

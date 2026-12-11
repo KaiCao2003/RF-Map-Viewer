@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ViewerSettingsView: View {
     @Bindable var store: RFMappingStore
+    @State private var syncSettings = DocumentSyncRegistry.shared.settings
+    @AppStorage("rfmapping.openInTabs") private var openInTabs = false
     @ObservedObject private var updates = DesktopUpdates.shared
     @Environment(\.dismiss) private var dismiss
 
@@ -11,6 +13,7 @@ struct ViewerSettingsView: View {
             TabView {
                 general.tabItem { Text("General") }
                 rf.tabItem { Text("RF Map") }
+                WindowSyncSettingsView(settings: $syncSettings).tabItem { Text("Sync") }
                 waveform.tabItem { Text("Waveform") }
                 tuning.tabItem { Text("Tuning Curve") }
             }
@@ -22,6 +25,7 @@ struct ViewerSettingsView: View {
                 Spacer()
                 Button("Save Defaults") {
                     store.normalizeControls()
+                    DocumentSyncRegistry.shared.save(syncSettings, from: store)
                     store.saveDisplayDefaults()
                     dismiss()
                 }
@@ -35,6 +39,10 @@ struct ViewerSettingsView: View {
 
     private var general: some View {
         Form {
+            Picker("Open RF maps in", selection: $openInTabs) {
+                Text("Window").tag(false)
+                Text("Tab").tag(true)
+            }
             if updates.available {
                 Section("Software updates") {
                     Toggle("Auto Update", isOn: $updates.enabled)
@@ -90,6 +98,9 @@ struct ViewerSettingsView: View {
             }
             Section("Saved RF overlay") {
                 RFOverlayLayerControls(store: store)
+                Picker("Border style", selection: $store.displayDefaults.overlayBorderStyle) {
+                    ForEach(RFOverlayBorderStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
                 TextField("Border width (pt)", value: $store.displayDefaults.overlayWidth, format: .number)
                 TextField("Excitatory 2D color (#RRGGBB)", text: $store.displayDefaults.overlay2DColor)
                 TextField("Excitatory 1D color (#RRGGBB)", text: $store.displayDefaults.overlay1DColor)

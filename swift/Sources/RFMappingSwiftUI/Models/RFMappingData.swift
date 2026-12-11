@@ -280,6 +280,7 @@ final class RFMappingData: @unchecked Sendable {
     }
 
     let url: URL
+    let sourceModificationDate: Date?
     /// Source-indexed slots. An empty unit is unavailable, never a zero RF map.
     private(set) var counts: [[[[Double]]]]
     let size: (Int, Int, Int, Int)
@@ -366,6 +367,7 @@ final class RFMappingData: @unchecked Sendable {
     }
 
     private init(jsonData: Data, archive: IndexedRFArchive?, url: URL) throws {
+        sourceModificationDate = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         self.url = url.standardizedFileURL
         if archive == nil {
             var digest = SHA256()

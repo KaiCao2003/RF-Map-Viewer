@@ -14,7 +14,7 @@ from gui_test_support import base_payload, current_rf_payload, write_payload
 class RFMappingReloadCompanionTests(unittest.TestCase):
     def test_retained_companions_keep_loaded_objects_and_original_export_identities(self) -> None:
         from test_gui_figure_export import _write_waveform_fixture
-        from rfmapping_viewer.figure_composer import FigureExportWindow
+        from addons.advanced_output.studio import FigureExportWindow
 
         directory, fixture_path = write_payload(base_payload())
         self.addCleanup(directory.cleanup)

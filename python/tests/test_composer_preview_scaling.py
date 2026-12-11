@@ -8,7 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 import rfmapping_viewer.figure_composer as composer_module
-from rfmapping_viewer.figure_composer import FigureExportWindow, GUIFigureDataProvider
+from addons.advanced_output.studio import FigureExportWindow
+from rfmapping_viewer.figure_composer import GUIFigureDataProvider
 from rfmapping_viewer.figure_export import ExportPage, PlotKind, PlotSpec, render_live_preview
 from rfmapping_viewer.rf_model import RFMappingData
 from test_gui_figure_export import _snapshot, _write_fixture, _write_waveform_fixture

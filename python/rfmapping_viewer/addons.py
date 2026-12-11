@@ -28,10 +28,11 @@ OFFICIAL_CATALOG_URL = "https://research.kaicao.me/static/rfmapping/addon_list.j
 API = f"https://api.github.com/repos/{REPO}"
 DOWNLOAD = f"https://github.com/{REPO}/releases/download"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-ADDON_API_VERSION = 5
+ADDON_API_VERSION = 6
 # Leave existing document commands, native menu commands and text editing shortcuts to the platform.
 ADDON_SHORTCUT_KEYS = frozenset("BDGIJKLU")
-CONTRIBUTION_HOOKS = {"command": "open_tool", "file_labels": "file_labels", "workspace": "activate_workspace"}
+CONTRIBUTION_HOOKS = {"command": "open_tool", "file_labels": "file_labels", "workspace": "activate_workspace",
+                      "output_workspace": "open_output"}
 MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024
 MAX_UNPACKED_BYTES = 256 * 1024 * 1024
 
@@ -76,6 +77,7 @@ class Addon:
     install_message: str = ""
     source_url: str = ""  # Receipts without an origin came from the official catalog.
     download_url: str = ""
+    output_enabled: bool = True
 
     @classmethod
     def parse(cls, value: dict) -> Addon:
@@ -90,13 +92,14 @@ class Addon:
             symbol=value.get("symbol", cls.symbol), tint=value.get("tint", cls.tint),
             api_version=value.get("api_version", 0), contributes=tuple(contributes), shortcut=value.get("shortcut"),
             install_message=value.get("install_message", ""), source_url=value.get("source_url", ""),
-            download_url=value.get("download_url", ""),
+            download_url=value.get("download_url", ""), output_enabled=value.get("output_enabled", True),
         )
         if not (all(isinstance(v, str) for v in (
                     item.id, item.name, item.description, item.version, item.asset,
                     item.sha256, item.symbol, item.tint, item.install_message, item.source_url, item.download_url))
                 and item.name.strip()
                 and (item.shortcut is None or isinstance(item.shortcut, str))
+                and type(item.output_enabled) is bool
                 and type(item.api_version) is int and item.api_version >= 0
                 and item.asset == package_asset(item.id, item.version)
                 and re.fullmatch(r"[0-9a-f]{64}", item.sha256)):
@@ -125,6 +128,8 @@ class Addon:
             return False
         if self.api_version == 0:
             return self.contributes == ("command",)
+        if "output_workspace" in self.contributes and self.api_version < 6:
+            return False
         if "workspace" in self.contributes and self.api_version < 3:
             return False
         return self.api_version <= ADDON_API_VERSION and all(name in CONTRIBUTION_HOOKS for name in self.contributes)
@@ -316,6 +321,29 @@ class AddonStore:
                 continue
         return result
 
+    def install_local(self, catalog: Path, key: str) -> Addon:
+        """Install a release-format ZIP next to its schema 3 index, without network access."""
+        catalog = catalog.expanduser().resolve()
+        payload = json.loads(catalog.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or payload.get("schema") != 3 or not isinstance(payload.get("addons"), list):
+            raise ValueError("Expected a schema 3 add-on catalog.")
+        entries = {}
+        for entry in payload["addons"]:
+            item = Addon.parse(dict(entry, source_url=catalog.as_uri(), download_url=""))
+            if item.id in entries:
+                raise ValueError(f"Duplicate add-on ID in catalog: {item.id}")
+            entries[item.id] = item
+        if key not in entries:
+            raise ValueError(f"The catalog has no add-on named {key}.")
+        item = entries[key]
+        archive = catalog.parent / item.asset
+        with archive.open("rb") as file:
+            content = file.read(MAX_DOWNLOAD_BYTES + 1)
+        if len(content) > MAX_DOWNLOAD_BYTES:
+            raise ValueError("Add-on archive exceeds 64 MiB.")
+        self.install(item, content)
+        return item
+
     def install(self, item: Addon, content: bytes) -> None:
         if not item.compatible:
             raise ValueError(item.compatibility_message)
@@ -332,7 +360,6 @@ class AddonStore:
                 if archive.testzip() is not None:
                     raise ValueError("Corrupt file in add-on archive.")
             receipt = Path(scratch) / "installed.json"
-            receipt.write_text(json.dumps(asdict(item)), encoding="utf-8")
             with self._profile_transaction():
                 current = self.installed().get(item.id)
                 if current is not None:
@@ -341,7 +368,19 @@ class AddonStore:
                     if (current.version_parts > item.version_parts
                             or (current.version == item.version and current.sha256 != item.sha256)):
                         raise ValueError(f"Replacing {item.id} requires a newer package version.")
+                receipt.write_text(json.dumps(asdict(replace(item, output_enabled=current.output_enabled if current else True))),
+                                   encoding="utf-8")
                 os.replace(package, directory / item.asset)
+                os.replace(receipt, directory / receipt.name)
+
+    def set_output_enabled(self, item: Addon, enabled: bool) -> None:
+        with self._profile_transaction():
+            if self.installed().get(item.id) != item or "output_workspace" not in item.contributes:
+                raise ValueError("The output workspace changed. Refresh Add-ons.")
+            directory = self.root / item.id
+            with tempfile.TemporaryDirectory(dir=directory) as scratch:
+                receipt = Path(scratch) / "installed.json"
+                receipt.write_text(json.dumps(asdict(replace(item, output_enabled=enabled))), encoding="utf-8")
                 os.replace(receipt, directory / receipt.name)
 
     def remove(self, item: Addon) -> None:

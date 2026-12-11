@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from rfmapping_viewer import figure_export
+from rfmapping_viewer.figure_rendering import drawing
 
 
 @pytest.mark.parametrize("bold", [False, True])
 def test_export_font_renders_scientific_label_symbols(bold):
-    font = figure_export._font(22, bold=bold)
+    font = drawing.load_font(22, bold=bold)
     missing = font.getmask("\uffff")
     missing_glyph = (missing.size, bytes(missing))
     for symbol in ("\u2013", "\u00b5", "\u00b0", "\u2212", "\u00d7"):
@@ -25,5 +25,5 @@ def test_export_font_finds_windows_arial_when_other_fonts_are_absent(monkeypatch
             return windows_font
         raise OSError("Font is not installed")
 
-    monkeypatch.setattr(figure_export.ImageFont, "truetype", load_font)
-    assert figure_export._font(22, bold=bold) is windows_font
+    monkeypatch.setattr(drawing.ImageFont, "truetype", load_font)
+    assert drawing.load_font(22, bold=bold) is windows_font

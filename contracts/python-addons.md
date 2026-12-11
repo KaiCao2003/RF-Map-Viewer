@@ -3,13 +3,14 @@
 An add-on declares its API version and contributions in its publisher's JSON catalog.
 API versions 1 and 2 support commands and file labels. API 3 also supports
 extensions that operate on open documents. API 4 adds shared tab groups,
-view activation and keyboard commands. API 5 adds native RF snapshots and overlays.
+view activation and keyboard commands. API 5 adds native RF snapshots and overlays. API 6 adds output workspaces that receive frozen figure inputs.
 
 | Contribution | Function in the package's `__init__.py` | When the host calls it |
 | --- | --- | --- |
 | `command` | `open_tool(host)`, or `session.open_tool()` for a workspace extension | The user invokes the add-on. Return a Tk Toplevel for the viewer to manage, or `None`. |
 | `file_labels` | `file_labels(host, document)` | The viewer needs display labels for an open RF document. Return a tuple or list of strings. |
 | `workspace` | `activate_workspace(host)` | The viewer activates an installed extension. Return a session object implementing the hooks below. Requires API 3. |
+| `output_workspace` | `open_output(request)` | A user opens this provider from Export Figures. Return a Tk Toplevel. Requires API 6. |
 
 For example, a menu command alone uses `"api_version": 1, "contributes": ["command"]`.
 File Labels combines `command` and `file_labels` in API 2. Fast Switch uses
@@ -23,6 +24,8 @@ The menu, shortcut and toolbar button call the same session's `open_tool()`.
 | Synchronize views or customize unit navigation and toolbar actions | 3 | `activate_workspace(host)`, `host.workspace_documents()`, `document.capture()`, `document.apply()`, session events |
 | Compare grouped tabs or bind a keyboard command | 4 | `document.group_documents()`, `document.metadata_value()`, `document.activate()`, `host.set_document_group()`, `shortcut` |
 | Analyze a unit's RF counts and preview a mask | 5 | `document.rf_selection()`, `document.rf_detection_input()`, `document.set_rf_overlay()`, `document.clear_rf_overlay()` |
+
+See the [output workspace contract](output-workspaces.md) for Figure Studio, native page recipes and local installation.
 
 The viewer runs installed Python packages with the desktop user's file access.
 The contribution list specifies which functions the viewer calls. File Labels

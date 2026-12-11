@@ -73,16 +73,6 @@ struct RGBMapView: View {
     }
 }
 
-struct RGBPlot {
-    let total: OptionalMatrix
-    let delay: OptionalMatrix
-    let entropy: OptionalMatrix
-    let reference: HeatmapPlot
-    let maxTotal: Double
-    let minDelay: Double
-    let delaySpan: Double
-}
-
 private func drawRGB(
     context: inout GraphicsContext,
     store: RFMappingStore,

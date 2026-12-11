@@ -73,6 +73,7 @@ enum FigureExportPlotKind: String, CaseIterable, Codable, Identifiable, Hashable
 struct FigurePlotPlacement: Identifiable, Equatable, Codable, Sendable {
     let id: UUID
     var kind: FigureExportPlotKind
+    var frame: FigureFrame? = nil
 
     init(id: UUID = UUID(), kind: FigureExportPlotKind) {
         self.id = id
@@ -84,6 +85,15 @@ struct FigurePageTemplate: Identifiable, Equatable, Codable, Sendable {
     let id: UUID
     var name: String
     var plots: [FigurePlotPlacement]
+
+    var frames: [FigureFrame] {
+        let automatic = FigureGrid.automatic(plots.count)
+        return zip(plots, automatic).map { $0.frame ?? $1 }
+    }
+
+    mutating func setFrames(_ frames: [FigureFrame]) {
+        for index in plots.indices { plots[index].frame = frames[index] }
+    }
 
     init(
         id: UUID = UUID(),
@@ -174,7 +184,15 @@ struct FigureUnitSelection: Equatable, Sendable {
     }
 }
 
+enum FigurePageStyle: String, CaseIterable, Codable, Sendable {
+    case detailed = "Detailed"
+    case presentation = "Slides / poster"
+}
+
 struct FigureExportConfiguration: Sendable {
+    var pageStyle: FigurePageStyle
+    var normalizePerUnit: Bool
+    var layoutGroups: FigureLayoutGroups?
     var format: FigureExportFormat
     var pageSize: FigurePageSizePreset
     var baseName: String
@@ -198,7 +216,10 @@ struct FigureExportConfiguration: Sendable {
         viewerSnapshot: ViewerSyncState,
         unitQualityFilter: RFUnitQualityFilterSnapshot? = nil,
         adnFilter: ADNFilterSnapshot? = nil,
-        outputScale: CGFloat = 2
+        outputScale: CGFloat = 2,
+        pageStyle: FigurePageStyle = .detailed,
+        normalizePerUnit: Bool = false,
+        layoutGroups: FigureLayoutGroups? = nil
     ) {
         self.format = format
         self.pageSize = pageSize
@@ -210,6 +231,9 @@ struct FigureExportConfiguration: Sendable {
         self.viewerSnapshot = viewerSnapshot
         self.unitQualityFilter = unitQualityFilter
         self.adnFilter = adnFilter
+        self.pageStyle = pageStyle
+        self.normalizePerUnit = normalizePerUnit
+        self.layoutGroups = layoutGroups
         self.outputScale = outputScale
     }
 
@@ -231,6 +255,7 @@ enum FigureExportValidationCode: String, Codable, Hashable, Sendable {
     case duplicateUnits
     case noPages
     case emptyPage
+    case invalidFrames
     case blankPageName
     case duplicatePageName
     case invalidBaseName
@@ -274,6 +299,9 @@ enum FigureExportValidation {
             ))
         }
         for page in configuration.pages {
+            if page.plots.contains(where: { $0.frame != nil }) && (page.plots.count > 9 || (try? FigureGrid.validate(page.frames)) == nil) {
+                issues.append(.init(code: .invalidFrames, message: "Each page supports nine non-overlapping plots in a 6 × 6 grid.", pageID: page.id))
+            }
             if page.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 issues.append(.init(
                     code: .blankPageName,

@@ -128,7 +128,10 @@ class WorkspaceDocument:
             if overlap.shape != shape or np.any(overlap & ~mask):
                 raise ValueError("Overlap must be contained in the selected RF.")
             flags[overlap] = 2
-        self._viewer._rf_detection_overlay = selection, flags, np.argwhere(center)
+        centers = np.argwhere(center)
+        self._viewer._rf_detection_overlay = selection, flags, centers
+        if bridge := getattr(self._viewer, "native_detection", None):
+            bridge.publish(selection, flags, centers)
         if self._viewer._active_tab_key() != "rf":
             self._viewer._select_tab_key("rf")
         self._viewer._schedule_redraw()
@@ -136,6 +139,8 @@ class WorkspaceDocument:
     def clear_rf_overlay(self):
         if self._viewer._rf_detection_overlay is not None:
             self._viewer._rf_detection_overlay = None
+            if bridge := getattr(self._viewer, "native_detection", None):
+                bridge.publish()
             if self._ready:
                 self._viewer._schedule_redraw()
 
@@ -371,6 +376,17 @@ class AddonRuntime:
             self.application.active_workspace_document, self.application.refresh_workspace_controls,
             self.application.set_document_group, self.application.leave_document_group,
         )
+
+    def output_providers(self) -> tuple[Addon, ...]:
+        return tuple(sorted((item for item in self.store.installed().values()
+                             if item.compatible and item.output_enabled and "output_workspace" in item.contributes),
+                            key=lambda item: item.name.casefold()))
+
+    def open_output(self, provider: Addon, request):
+        current = self.store.installed().get(provider.id)
+        if current != provider or not provider.compatible or not provider.output_enabled or "output_workspace" not in provider.contributes:
+            raise ValueError("This output workspace changed. Choose Export Figures again.")
+        return self.store.load_module(provider).open_output(request)
 
     def open_command(self, key: str, *, workspace_action: bool = False):
         if workspace_action:

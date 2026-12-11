@@ -134,7 +134,7 @@ def test_saved_adn_without_current_rf_units_is_an_empty_view(make_viewer):
 
 def test_probe_hover_reports_unit_id_and_physical_coordinates(make_viewer):
     viewer = make_viewer()
-    point = viewer._probe_to_canvas(7.5, 120.0)
+    point = viewer.probe_plot.projection.pixels(7.5, 120.0)
     assert point is not None
     viewer._on_probe_motion(SimpleNamespace(x=point[0], y=point[1]))
     texts = [
@@ -153,7 +153,7 @@ def test_probe_hover_reports_unit_id_and_physical_coordinates(make_viewer):
 def test_only_adn_hides_non_adn_probe_hover_target(make_viewer):
     viewer = make_viewer()
     select_adn(viewer, [7])
-    point = viewer._probe_to_canvas(300.0, 300.0)
+    point = viewer.probe_plot.projection.pixels(300.0, 300.0)
     assert point is not None
     viewer._on_probe_motion(SimpleNamespace(x=point[0], y=point[1]))
     assert viewer.probe_canvas.find_withtag("hover") == ()

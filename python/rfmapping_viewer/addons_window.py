@@ -84,6 +84,7 @@ class AddonsWindow(tk.Toplevel):
         self.install.pack(side="right")
         self.remove = ttk.Button(buttons, text="Uninstall", command=lambda: self._remove(self.list.selection()[0]))
         self.remove.pack(side="right", padx=6)
+        self.toggle_output = ttk.Button(buttons, command=lambda: self._toggle_output(self.list.selection()[0]))
         buttons.update_idletasks()
         self.minsize(max(420, buttons.winfo_reqwidth() + 24), 285)
 
@@ -184,6 +185,12 @@ class AddonsWindow(tk.Toplevel):
             and (not current or item.update_available(current)) else "disabled")
         self.remove.configure(state="normal" if current and not self.busy
                               and current.source_url == self.items[key].source_url else "disabled")
+        if current and "output_workspace" in current.contributes and current.source_url == self.items[key].source_url:
+            self.toggle_output.configure(text="Disable Output" if current.output_enabled else "Enable Output",
+                                         state="disabled" if self.busy else "normal")
+            self.toggle_output.pack(side="right")
+        else:
+            self.toggle_output.pack_forget()
         self.refresh.configure(text="Refresh" if self.source == _INSTALLED else "Check for updates",
                                state="disabled" if self.busy else "normal")
         self.sources_button.configure(state="disabled" if self.installing else "normal")
@@ -280,6 +287,18 @@ class AddonsWindow(tk.Toplevel):
             if self.on_change:
                 self.on_change()
         self._job(f"Downloading {item.name}…", lambda: self.store.install(item, addons.fetch(url)), installed)
+
+    def _toggle_output(self, key):
+        item = self.installed.get(key)
+        if self.busy or item is None:
+            return
+        try:
+            self.store.set_output_enabled(item, not item.output_enabled)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            self.status.set(str(exc))
+        else:
+            self.status.set(f"{item.name} {'disabled' if item.output_enabled else 'enabled'}.")
+        self._populate()
 
     def _remove(self, key):
         if self.busy or key not in self.installed or key not in self.items:

@@ -896,6 +896,30 @@ final class FigureExportTests: XCTestCase {
         XCTAssertEqual(workspace.selectedPageIndex, 1)
     }
 
+    func testPreviewNavigatesEligibleUnitsIndependentlyOfOutputSelection() throws {
+        let data = try makeData(unitIDs: [22, 11, 90])
+        let workspace = FigureExportWorkspace(seed: FigureExportSeed(
+            data: data, unitPool: [22, 90], viewerSnapshot: snapshot(), currentUnitID: 22,
+            discoversMissingCompanions: false
+        ))
+        workspace.stepPreviewUnit(-1)
+        XCTAssertEqual(workspace.previewDescriptor?.unitID, 90)
+        XCTAssertEqual(workspace.resolvedUnitIDs, [22])
+        workspace.clearExportSelection()
+        XCTAssertEqual(workspace.resolvedUnitIDs, [])
+        XCTAssertEqual(workspace.previewDescriptor?.unitID, 90)
+        XCTAssertTrue(workspace.validationIssues.contains { $0.code == .noUnits })
+        workspace.stepPreviewUnit(1)
+        XCTAssertEqual(workspace.previewDescriptor?.unitID, 22)
+        XCTAssertEqual(workspace.resolvedUnitIDs, [])
+        workspace.selectCustomUnit(at: 1)
+        XCTAssertEqual(workspace.previewDescriptor?.unitID, 90)
+        XCTAssertEqual(workspace.resolvedUnitIDs, [90])
+        workspace.setUnitSelectionMode(.all)
+        XCTAssertEqual(workspace.previewDescriptor?.unitID, 90)
+        XCTAssertEqual(workspace.resolvedUnitIDs, [22, 90])
+    }
+
     func testFinderStyleCustomUnitRowsUseAnchorModifiersAndSourceOrder() throws {
         let data = try makeData(unitIDs: [22, 11, 90, 7, 55, 31])
         let workspace = FigureExportWorkspace(seed: FigureExportSeed(

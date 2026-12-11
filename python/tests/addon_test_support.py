@@ -30,6 +30,14 @@ def install_test_tools(profile, *keys):
     return store
 
 
+def install_output_workspace(viewer):
+    from importlib import import_module
+
+    store = viewer._app_root._rfm_application.addons
+    store.install(*release_package("advanced_output"))
+    return import_module(store.module("advanced_output").__name__ + ".studio")
+
+
 def install_window_sync(viewer):
     application = viewer._app_root._rfm_application
     if "window_sync" not in application.addons.installed():

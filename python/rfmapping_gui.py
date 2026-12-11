@@ -21,6 +21,8 @@ from typing import Callable, Mapping, Sequence
 from weakref import WeakSet
 import numpy as np
 from rfmapping_viewer.adn_selection import adn_selection_path, load_adn_units, remembered_roi, remember_roi
+from rfmapping_viewer.probe_canvas import ProbeCanvas
+from rfmapping_viewer.matrix_csv import DisplayedMatrixCSV
 from rfmapping_viewer.addons import AddonStore
 from rfmapping_viewer.addon_api import AddonRuntime, WorkspaceDocument
 from rfmapping_viewer.addon_document import document_snapshot
@@ -38,14 +40,11 @@ from rfmapping_viewer.figure_export import (
 
 from rfmapping_viewer.companions import (
     ProbeGeometry,
-    ProbeUnitPosition,
     SpatialRegion,
     TuningCurveData,
-    center_tuning_curve_on_zero,
     discover_probe_geometry,
     discover_probe_geometry_paths,
     discover_tuning_curve_path,
-    head_direction_unit_vector,
     load_probe_geometry,
     probe_name_for_json,
     processed_tuning_curve,
@@ -65,12 +64,9 @@ from rfmapping_viewer.constants import (
     INNER_BLANK_ROWS,
     PAIR_SYNC_ALL_FIELDS,
     PALETTES,
-    POLAR_PAD_ROWS,
     POLAR_RADIUS_MODES,
     PROBE_POSITION_FILETYPES,
     RF_DOCUMENT_FILETYPES,
-    SINGLETON_Y_REFERENCE_COLUMNS,
-    SINGLETON_Y_REFERENCE_ROWS,
     STARTUP_EVENT_WAIT_MS,
     TUNING_CURVE_FILETYPES,
     TUNING_PLOT_MODES,
@@ -81,39 +77,30 @@ from rfmapping_viewer.constants import (
     WAVEFORM_CHANNEL_MODE_LABELS,
     _RECORDING_SESSION_RE,
 )
-from rfmapping_viewer.spatial_geometry import angular_column
+from rfmapping_viewer.spatial_geometry import polar_cell_at, polar_cell_points, rectangular_cell_at
+from rfmapping_viewer.spatial_canvas import SpatialMapCanvas
+from rfmapping_viewer.tuning_canvas import draw_tuning_line, draw_tuning_polar
+from rfmapping_viewer.waveform_canvas import draw_waveform_message, draw_waveform_payload
+from rfmapping_viewer.timeline_canvas import draw_response_chart, tile_at_point, timeline_atlas_image, timeline_mini_layout
+from rfmapping_viewer.plot_viewmodel import (
+    SpatialPlotViewModel, TimelineChartViewModel, TimelineSelection, source_time_window, time_group_for_ms,
+)
 from rfmapping_viewer.display import (
     PreparedSpatialMatrix,
-    _nullable_array_list,
     axis_groups_for_target,
-    delay_color,
     display_group_index_for_source_bin,
     format_ms,
     format_pos,
     format_response_value,
-    hex_color,
-    matrix_atlas_ppm_data,
-    nonnegative_response_range,
-    palette_color,
-    palette_response_range,
     physical_time_groups,
-    polar_matrix_atlas_ppm_data,
     polar_ring_span,
-    reduce_matrix_xy,
-    rgb_response_color,
-    smooth_matrix,
-    spatial_grid_dimensions,
     subtract_response_matrices,
     timeline_bin_index,
-    timeline_chart_points,
-    timeline_position_fraction,
-    timeline_response_high,
     timeline_scroll_offset,
     timeline_scroll_progress,
     value_mode_slug,
     value_mode_suffix,
     value_mode_unit,
-    waveform_color,
 )
 from rfmapping_viewer.export_inputs import (
     FrozenFileIdentity,
@@ -121,7 +108,7 @@ from rfmapping_viewer.export_inputs import (
     _atomic_write_csv,
     _shutdown_export_executor,
 )
-from rfmapping_viewer.figure_composer import FigureExportWindow
+from rfmapping_viewer.figure_composer import FigureOutputRequest
 from rfmapping_viewer.paths import (
     _resolve_existing_file,
     discover_json_files,
@@ -132,7 +119,7 @@ from rfmapping_viewer.paths import (
 )
 from rfmapping_viewer.rf_dataset import is_indexed_rfmap
 from rfmapping_viewer.rf_model import RFMappingData
-from rfmapping_viewer.rf_result_overlay import draw_rf_contours
+from rfmapping_viewer.overlay_canvas import OverlayCanvas
 from rfmapping_viewer.document_reload import ReloadRequest, reload_document
 from rfmapping_viewer.rf_results_view import RFResultsPane
 from rfmapping_viewer.recent_documents import (
@@ -156,7 +143,6 @@ from rfmapping_viewer.updates import DesktopUpdates
 from rfmapping_viewer.tk_support import (
     TK_AVAILABLE,
     allow_macos_fullscreen_resize,
-    draw_unit_tooltip,
     filedialog,
     messagebox,
     scroll_canvas_precise,
@@ -611,6 +597,13 @@ class ViewerApplication:
         self.root.destroy()
 
 
+def _selected_spatial_plot(viewer: RFMViewer, unit_index: int | None, *, smooth: bool = True) -> SpatialPlotViewModel:
+    return SpatialPlotViewModel(
+        viewer.data, unit_index, viewer._x_groups(), viewer._display_y_groups(),
+        viewer._smooth_radius() if smooth else 0,
+    )
+
+
 class RFMViewer(tk.Frame):
     def __init__(
         self,
@@ -720,7 +713,7 @@ class RFMViewer(tk.Frame):
         self._optional_redraw_dirty: set[str] = set()
         self._pending_open_documents: list[Path] = []
         self._show_settings_when_ready = False
-        self._figure_export_window: FigureExportWindow | None = None
+        self._figure_export_window: tk.Toplevel | None = None
         self._base_bin_cache: tuple[Sequence[float], float] | None = None
         self._time_groups_cache: tuple[
             Sequence[float], str, tuple[AxisGroup, ...]
@@ -835,7 +828,6 @@ class RFMViewer(tk.Frame):
         self._tuning_curve_candidate: Path | None = None
         self._tuning_processed_cache: tuple[object, ...] | None = None
         self._tuning_scale_cache: tuple[object, ...] | None = None
-        self._probe_static_signature: tuple[object, ...] | None = None
         self.waveform_payload: Mapping[str, object] | None = None
         self._waveform_payload_key: tuple[int, str] | None = None
         self._waveform_loading_key: tuple[int, str] | None = None
@@ -847,12 +839,6 @@ class RFMViewer(tk.Frame):
         self.roi_name = remembered_roi(data.path, self._app_root._rfm_settings_path.with_name("roi-name.json"))
         self._adn_path = adn_selection_path(data.path, self.roi_name)
         self._adn_window = None
-        self._probe_drag_start: tuple[float, float] | None = None
-        self._probe_drag_end: tuple[float, float] | None = None
-        self._probe_press_canvas: tuple[float, float] | None = None
-        self._probe_drag_moved = False
-        self._probe_canvas_transform: tuple[float, float, float, float] | None = None
-        self._probe_hit_points: list[tuple[float, float, ProbeUnitPosition]] = []
         self.probe_collapsed_var = tk.BooleanVar(self, value=True)
         self.tuning_collapsed_var = tk.BooleanVar(self, value=True)
         self._sidebar_auto_visibility = True
@@ -1572,6 +1558,7 @@ class RFMViewer(tk.Frame):
             text="Open…",
             command=self._attach_probe_geometry,
         )
+        self.probe_plot = ProbeCanvas(self.probe_canvas, self.probe_attach_button)
         self.spatial_status_label = ttk.Label(
             self.probe_section,
             text="",
@@ -2520,8 +2507,8 @@ class RFMViewer(tk.Frame):
         self.probe_canvas.bind(
             "<Configure>", lambda _event: self._schedule_optional_redraw("probe")
         )
-        self.probe_canvas.bind("<ButtonPress-1>", self._on_probe_press)
-        self.probe_canvas.bind("<B1-Motion>", self._on_probe_drag)
+        self.probe_canvas.bind("<ButtonPress-1>", self.probe_plot.press)
+        self.probe_canvas.bind("<B1-Motion>", self.probe_plot.drag)
         self.probe_canvas.bind("<ButtonRelease-1>", self._on_probe_release)
         self.probe_canvas.bind("<Motion>", self._on_probe_motion)
         self.probe_canvas.bind("<Leave>", lambda _event: self.probe_canvas.delete("hover"))
@@ -3123,6 +3110,25 @@ class RFMViewer(tk.Frame):
         self.workspace.select(self, focus=False)
         return self._app_root._rfm_application.open_addon(key, workspace_action=True)
 
+    def apply_utility_context(self) -> None:
+        """Restore the native caller's unit and primary RF window before opening a workspace utility."""
+        unit = os.environ.get("RF_MAPPING_UTILITY_UNIT_ID")
+        start = os.environ.get("RF_MAPPING_UTILITY_START_MS")
+        end = os.environ.get("RF_MAPPING_UTILITY_END_MS")
+        if unit is None and start is None and end is None:
+            return
+        if start is not None and end is not None:
+            subtract = os.environ.get("RF_MAPPING_UTILITY_SUBTRACT") == "1"
+            self.rf_subtract_var.set(subtract)
+            self._rf_controls_subtract = subtract
+            self.range_start_ms_var.set(start)
+            self.range_end_ms_var.set(end)
+            self._normalize_control_values()
+        if unit is None:
+            self._update_all()
+        else:
+            self._set_workspace_unit(int(unit))
+
     def _set_workspace_unit(self, unit_id: int, *, unavailable: bool = False) -> None:
         if self.spatial_region is not None and unit_id not in self._unit_navigation_ids():
             self.spatial_region = None
@@ -3208,17 +3214,8 @@ class RFMViewer(tk.Frame):
         )
 
     def _time_group_index_for_ms(self, time_ms: float) -> int:
-        groups = self._time_groups()
-        bounds = [self._time_group_bounds_ms(index) for index in range(len(groups))]
-        for index, (start_ms, end_ms) in enumerate(bounds):
-            if start_ms <= time_ms < end_ms or (
-                index == len(bounds) - 1 and time_ms == end_ms
-            ):
-                return index
-        return min(
-            range(len(bounds)),
-            key=lambda index: abs((bounds[index][0] + bounds[index][1]) / 2.0 - time_ms),
-        )
+        bounds = [self._time_group_bounds_ms(index) for index in range(len(self._time_groups()))]
+        return time_group_for_ms(time_ms, bounds)
 
     def _time_group_range_for_ms(self, start_ms: float, end_ms: float) -> AxisGroup:
         if start_ms > end_ms:
@@ -3413,7 +3410,6 @@ class RFMViewer(tk.Frame):
                     and self.settings.auto_load_probe_layout
                 ):
                     self.probe_geometry = discover_probe_geometry(self.data.path)
-                    self._probe_static_signature = None
                 if (
                     state.show_tuning_curve
                     and self.tuning_curve_data is None
@@ -3918,7 +3914,6 @@ class RFMViewer(tk.Frame):
     def _autoload_optional_resources(self, *, redraw: bool = True) -> None:
         if self.show_probe_layout_var.get() and self.settings.auto_load_probe_layout:
             self.probe_geometry = self.data.probe_geometry()
-            self._probe_static_signature = None
             self._refresh_file_labels()
         if self.show_tuning_curve_var.get() and self.settings.auto_load_tuning_curve:
             candidate = discover_tuning_curve_path(
@@ -4096,7 +4091,6 @@ class RFMViewer(tk.Frame):
                     current_result["probe_error"] = str(exc)
                 else:
                     self.probe_geometry = geometry
-                    self._probe_static_signature = None
                     self._refresh_file_labels()
             if current_result.get("probe_error"):
                 self.status_label.configure(text=f"Probe: {current_result['probe_error']}")
@@ -4273,7 +4267,6 @@ class RFMViewer(tk.Frame):
                 self._draw_probe_canvas()
             return False
         self.probe_geometry = geometry
-        self._probe_static_signature = None
         self.spatial_region = None
         self._sidebar_auto_visibility = True
         self._sync_sidebar_companions()
@@ -4357,7 +4350,6 @@ class RFMViewer(tk.Frame):
         if not self.show_probe_layout_var.get():
             self.spatial_region = None
             self.probe_geometry = None
-            self._probe_static_signature = None
 
         if not self.show_tuning_curve_var.get():
             self.tuning_curve_data = None
@@ -4683,244 +4675,9 @@ class RFMViewer(tk.Frame):
             return
 
         if self._effective_tuning_plot_mode() == "Polar":
-            self._draw_tuning_polar(angles_deg, rates, cluster_id, scale_high)
+            draw_tuning_polar(canvas, angles_deg, rates, cluster_id, scale_high)
         else:
-            self._draw_tuning_line(angles_deg, rates, cluster_id, scale_high)
-
-    def _draw_tuning_line(
-        self,
-        angles_deg: Sequence[float],
-        rates: Sequence[float],
-        cluster_id: int,
-        scale_high: float | None = None,
-    ) -> None:
-        canvas = self.tuning_curve_canvas
-        width = max(canvas.winfo_width(), 280)
-        height = max(canvas.winfo_height(), 220)
-        left, right, top, bottom = 54.0, width - 16.0, 18.0, height - 44.0
-        plot_width = max(1.0, right - left)
-        plot_height = max(1.0, bottom - top)
-        current_high = tuning_rate_peak(rates)
-        high = max(
-            current_high,
-            float(scale_high) if scale_high is not None else current_high,
-        )
-        denominator = high if high > 1e-12 else 1.0
-        centered_angles, centered_rates = center_tuning_curve_on_zero(
-            angles_deg,
-            rates,
-        )
-        canvas.create_line(left, top, left, bottom, right, bottom, fill="#98a2b3")
-        for angle, label in zip(
-            (-180, -90, 0, 90, 180),
-            ("180", "270", "0", "90", "180"),
-        ):
-            x = left + plot_width * (angle + 180.0) / 360.0
-            canvas.create_line(x, bottom, x, bottom + 4, fill="#98a2b3")
-            canvas.create_text(x, bottom + 16, text=label, fill="#667085", font=("TkDefaultFont", 10))
-        tick_fractions = (0.0, 0.5, 1.0) if high > 1e-12 else (0.0,)
-        for fraction in tick_fractions:
-            y = bottom - plot_height * fraction
-            if fraction:
-                canvas.create_line(left, y, right, y, fill="#eaecf0", dash=(3, 3))
-            canvas.create_text(
-                left - 7,
-                y,
-                anchor="e",
-                text=f"{high * fraction:.3g}",
-                fill="#667085",
-                font=("TkDefaultFont", 10),
-            )
-        segments: list[list[float]] = []
-        points: list[float] = []
-        for angle, rate in zip(centered_angles, centered_rates):
-            if not math.isfinite(float(rate)):
-                if points:
-                    segments.append(points)
-                    points = []
-                continue
-            normalized = max(0.0, float(rate)) / denominator
-            points.extend(
-                (
-                    left + plot_width * (float(angle) + 180.0) / 360.0,
-                    bottom - plot_height * normalized,
-                )
-            )
-        if points:
-            segments.append(points)
-        for points in segments:
-            if len(points) >= 4:
-                canvas.create_line(*points, fill="#1570ef", width=2, joinstyle="round")
-            elif len(points) == 2:
-                x, y = points
-                canvas.create_oval(
-                    x - 3,
-                    y - 3,
-                    x + 3,
-                    y + 3,
-                    fill="#1570ef",
-                    outline="",
-                )
-        canvas.create_text(
-            (left + right) / 2,
-            height - 10,
-            text="Head direction (deg)",
-            fill="#475467",
-            font=("TkDefaultFont", 10),
-        )
-        canvas.create_text(
-            12,
-            (top + bottom) / 2,
-            text="Hz",
-            angle=90,
-            fill="#475467",
-            font=("TkDefaultFont", 10),
-        )
-
-    def _draw_tuning_polar(
-        self,
-        angles_deg: Sequence[float],
-        rates: Sequence[float],
-        cluster_id: int,
-        scale_high: float | None = None,
-    ) -> None:
-        canvas = self.tuning_curve_canvas
-        width = max(canvas.winfo_width(), 280)
-        height = max(canvas.winfo_height(), 220)
-        center_x = width / 2.0
-        center_y = height / 2.0 + 8.0
-        radius = max(30.0, min(width, height) / 2.0 - 40.0)
-        current_high = tuning_rate_peak(rates)
-        radial_high = max(
-            current_high,
-            float(scale_high) if scale_high is not None else current_high,
-        )
-        denominator = radial_high if radial_high > 1e-12 else 1.0
-        canvas.create_oval(
-            center_x - radius,
-            center_y - radius,
-            center_x + radius,
-            center_y + radius,
-            outline="#c7c9ce",
-        )
-        for angle, label in ((0, "0°"), (90, "90°"), (180, "180°"), (270, "270°")):
-            vector_x, vector_y = head_direction_unit_vector(angle)
-            canvas.create_line(
-                center_x,
-                center_y,
-                center_x + vector_x * radius,
-                center_y + vector_y * radius,
-                fill="#eaecf0",
-            )
-            canvas.create_text(
-                center_x + vector_x * (radius + 15),
-                center_y + vector_y * (radius + 15),
-                text=label,
-                fill="#667085",
-                font=("TkDefaultFont", 10),
-            )
-
-        # A single labelled radial axis states the scale without implying
-        # that decorative rings are measured contours.
-        scale_x, scale_y = head_direction_unit_vector(315.0)
-        normal_x, normal_y = -scale_y, scale_x
-        canvas.create_line(
-            center_x,
-            center_y,
-            center_x + scale_x * radius,
-            center_y + scale_y * radius,
-            fill="#d2d3d7",
-        )
-        tick_fractions = (0.0, 0.5, 1.0) if radial_high > 1e-12 else (0.0,)
-        for fraction in tick_fractions:
-            tick_x = center_x + scale_x * radius * fraction
-            tick_y = center_y + scale_y * radius * fraction
-            canvas.create_line(
-                tick_x - normal_x * 3,
-                tick_y - normal_y * 3,
-                tick_x + normal_x * 3,
-                tick_y + normal_y * 3,
-                fill="#8e8e93",
-            )
-            canvas.create_text(
-                tick_x + normal_x * 8,
-                tick_y + normal_y * 8,
-                anchor="w",
-                text=f"{radial_high * fraction:.3g} Hz",
-                fill="#6e6e73",
-                font=("TkDefaultFont", 10),
-            )
-        points: list[tuple[float, float] | None] = []
-        for angle, rate in zip(angles_deg, rates):
-            if not math.isfinite(float(rate)):
-                points.append(None)
-                continue
-            vector_x, vector_y = head_direction_unit_vector(angle)
-            scaled = radius * max(0.0, float(rate)) / denominator
-            points.append((center_x + vector_x * scaled, center_y + vector_y * scaled))
-        finite_points = [point for point in points if point is not None]
-        if radial_high <= 1e-12 and finite_points:
-            canvas.create_oval(
-                center_x - 3,
-                center_y - 3,
-                center_x + 3,
-                center_y + 3,
-                fill="#1570ef",
-                outline="",
-            )
-        elif len(finite_points) >= 3 and len(finite_points) == len(points):
-            flattened = [coordinate for point in finite_points for coordinate in point]
-            canvas.create_line(
-                *flattened,
-                *finite_points[0],
-                fill="#1570ef",
-                width=2,
-                joinstyle="round",
-            )
-        elif len(finite_points) <= 2:
-            for x, y in finite_points:
-                canvas.create_oval(
-                    x - 3,
-                    y - 3,
-                    x + 3,
-                    y + 3,
-                    fill="#1570ef",
-                    outline="",
-                )
-        else:
-            segments: list[list[tuple[float, float]]] = []
-            segment: list[tuple[float, float]] = []
-            for point in points:
-                if point is None:
-                    if segment:
-                        segments.append(segment)
-                        segment = []
-                else:
-                    segment.append(point)
-            if segment:
-                segments.append(segment)
-            if points[0] is not None and points[-1] is not None and len(segments) > 1:
-                segments[0] = segments[-1] + segments[0]
-                segments.pop()
-            for segment in segments:
-                flattened = [coordinate for point in segment for coordinate in point]
-                if len(segment) >= 2:
-                    canvas.create_line(
-                        *flattened,
-                        fill="#1570ef",
-                        width=2,
-                        joinstyle="round",
-                    )
-                else:
-                    x, y = segment[0]
-                    canvas.create_oval(
-                        x - 3,
-                        y - 3,
-                        x + 3,
-                        y + 3,
-                        fill="#1570ef",
-                        outline="",
-                    )
+            draw_tuning_line(canvas, angles_deg, rates, cluster_id, scale_high)
 
     def _infer_attached_channels_path(self, positions_path: Path) -> Path | None:
         sibling = positions_path.with_name("channels.csv")
@@ -5030,367 +4787,43 @@ class RFMViewer(tk.Frame):
                 window._update_all()
 
     def _on_probe_motion(self, event: tk.Event) -> None:
-        canvas = self.probe_canvas
-        canvas.delete("hover")
-        if (
-            not self.settings.show_probe_unit_info
-            or self._probe_drag_start is not None
-            or not self._probe_hit_points
-        ):
-            return
-        x, y, unit = min(
-            self._probe_hit_points,
-            key=lambda item: (item[0] - event.x) ** 2 + (item[1] - event.y) ** 2,
-        )
-        if math.hypot(x - event.x, y - event.y) <= 8:
-            draw_unit_tooltip(canvas, event, unit)
-
-    def _probe_to_canvas(self, x_um: float, y_um: float) -> tuple[float, float] | None:
-        transform = self._probe_canvas_transform
-        if transform is None:
-            return None
-        x_min, y_min, x_scale, y_scale = transform
-        height = max(self.probe_canvas.winfo_height(), 2)
-        margin = 14.0
-        return margin + (x_um - x_min) * x_scale, height - margin - (y_um - y_min) * y_scale
-
-    def _canvas_to_probe(self, canvas_x: float, canvas_y: float) -> tuple[float, float] | None:
-        transform = self._probe_canvas_transform
-        if transform is None:
-            return None
-        x_min, y_min, x_scale, y_scale = transform
-        if x_scale <= 0 or y_scale <= 0:
-            return None
-        height = max(self.probe_canvas.winfo_height(), 2)
-        margin = 14.0
-        return (
-            x_min + (canvas_x - margin) / x_scale,
-            y_min + (height - margin - canvas_y) / y_scale,
-        )
+        self.probe_plot.hover(event, enabled=self.settings.show_probe_unit_info)
 
     def _draw_probe_canvas(self) -> None:
-        if not hasattr(self, "probe_canvas"):
+        if not hasattr(self, "probe_plot"):
             return
         self._sync_sidebar_companions()
-        if self.probe_collapsed_var.get():
-            return
-        canvas = self.probe_canvas
-        if not self.show_probe_layout_var.get():
+        if self.probe_collapsed_var.get() or not self.show_probe_layout_var.get():
             return
         geometry = self.probe_geometry
-        compact = geometry is None
-        requested_height = 120 if compact else 330
-        self.probe_section.rowconfigure(1, weight=0 if compact else 1)
-        self.sidebar_frame.rowconfigure(
-            self._probe_section_row,
-            weight=0 if compact else 1,
-        )
-        if int(float(canvas.cget("height"))) != requested_height:
-            canvas.configure(height=requested_height)
-        width = max(canvas.winfo_width(), 220)
-        height = max(canvas.winfo_height(), 120 if compact else 200)
-        if geometry is None:
-            self._probe_hit_points = []
-            self._probe_canvas_transform = None
-            signature = ("missing", width, height)
-            if signature != self._probe_static_signature:
-                canvas.delete("all")
-                canvas.create_text(
-                    width / 2,
-                    height / 2 - 18,
-                    text="No probe geometry",
-                    justify="center",
-                    fill="#1d1d1f",
-                    font=("TkDefaultFont", 12, "bold"),
-                    tags=("probe-static",),
-                )
-                if hasattr(self, "probe_attach_button"):
-                    canvas.create_window(
-                        width / 2,
-                        height / 2 + 20,
-                        window=self.probe_attach_button,
-                        tags=("probe-static",),
-                    )
-                self._probe_static_signature = signature
-            self.spatial_status_label.configure(text="")
-            self.clear_spatial_button.state(["disabled"])
-            return
-
-        available = set(self._local_visible_unit_ids())
-        units = [unit for unit in geometry.units if unit.unit_id in available]
-        points = [(channel.x_um, channel.y_um) for channel in geometry.channels]
-        positioned_units = [
-            unit
-            for unit in units
-            if unit.x_um is not None and unit.y_um is not None
-        ]
-        points.extend(
-            (float(unit.x_um), float(unit.y_um))
-            for unit in positioned_units
-        )
-        selected_id = self._selected_unit_id_value()
-        selected = (
-            geometry.units_by_id.get(selected_id)
-            if selected_id in available
-            else None
-        )
-        if not points:
-            self._probe_hit_points = []
-            self._probe_canvas_transform = None
-            signature = ("no-matches", id(geometry), width, height, frozenset(available))
-            if signature != self._probe_static_signature:
-                canvas.delete("all")
-                canvas.create_text(
-                    width / 2,
-                    height / 2 + 42,
-                    text=(
-                        "Geometry has no finite positions"
-                        if units
-                        else "Geometry has no visible units"
-                    ),
-                    fill="#667085",
-                    tags=("probe-static",),
-                )
-                self._probe_static_signature = signature
-            canvas.delete("probe-selection")
-            if (
-                self.spatial_region is None
-                and selected is not None
-                and selected.x_um is None
-                and selected.y_um is None
-            ):
-                canvas.create_text(
-                    width / 2,
-                    height / 2,
-                    text="NaN",
-                    fill="#b42318",
-                    font=("TkDefaultFont", 24, "bold"),
-                    tags=("probe-selection",),
-                )
-            if self.spatial_region is None:
-                self.spatial_status_label.configure(
-                    text=f"{geometry.probe_name} · 0/{len(units)} units positioned"
-                )
-                self.clear_spatial_button.state(["disabled"])
-            else:
-                self.spatial_status_label.configure(text="No units in region")
-                self.clear_spatial_button.state(["!disabled"])
-            return
-        region_ids = set(self._unit_navigation_ids()) if self.spatial_region is not None else set()
-        signature = (
-            id(geometry),
-            id(self.data),
-            width,
-            height,
-            frozenset(available),
-            self.spatial_region,
-            frozenset(region_ids),
-        )
-        if signature != self._probe_static_signature:
-            canvas.delete("all")
-            self._probe_hit_points = []
-            xs, ys = zip(*points)
-            x_min, x_max = min(xs), max(xs)
-            y_min, y_max = min(ys), max(ys)
-            if x_max <= x_min:
-                x_min, x_max = x_min - 1.0, x_max + 1.0
-            if y_max <= y_min:
-                y_min, y_max = y_min - 1.0, y_max + 1.0
-            margin = 14.0
-            self._probe_canvas_transform = (
-                x_min,
-                y_min,
-                (width - margin * 2.0) / (x_max - x_min),
-                (height - margin * 2.0) / (y_max - y_min),
-            )
-            shank_colors = ("#98a2b3", "#7f8ea3", "#667085", "#475467")
-            for channel in geometry.channels:
-                point = self._probe_to_canvas(channel.x_um, channel.y_um)
-                if point is None:
-                    continue
-                x, y = point
-                color = shank_colors[channel.shank_id % len(shank_colors)]
-                canvas.create_rectangle(
-                    x - 2,
-                    y - 2,
-                    x + 2,
-                    y + 2,
-                    fill=color,
-                    outline="",
-                    tags=("probe-static",),
-                )
-            for unit in positioned_units:
-                point = self._probe_to_canvas(
-                    float(unit.x_um), float(unit.y_um)
-                )
-                if point is None:
-                    continue
-                x, y = point
-                self._probe_hit_points.append((x, y, unit))
-                in_region = unit.unit_id in region_ids
-                fill = "#f79009" if in_region else "#2e90fa"
-                radius = 4 if in_region else 3
-                canvas.create_oval(
-                    x - radius,
-                    y - radius,
-                    x + radius,
-                    y + radius,
-                    fill=fill,
-                    outline="#ffffff",
-                    tags=("probe-static",),
-                )
-            if self.spatial_region is not None:
-                top_left = self._probe_to_canvas(
-                    self.spatial_region.x_min, self.spatial_region.y_max
-                )
-                bottom_right = self._probe_to_canvas(
-                    self.spatial_region.x_max, self.spatial_region.y_min
-                )
-                if top_left is not None and bottom_right is not None:
-                    canvas.create_rectangle(
-                        *top_left,
-                        *bottom_right,
-                        outline="#f04438",
-                        width=2,
-                        dash=(5, 3),
-                        tags=("probe-static",),
-                    )
-            self._probe_static_signature = signature
-
-        canvas.delete("probe-selection")
-        if (
-            selected is not None
-            and selected.x_um is not None
-            and selected.y_um is not None
-            and (
-            self.spatial_region is None or selected_id in region_ids
-            )
-        ):
-            point = self._probe_to_canvas(
-                float(selected.x_um), float(selected.y_um)
-            )
-            if point is not None:
-                x, y = point
-                canvas.create_oval(
-                    x - 7,
-                    y - 7,
-                    x + 7,
-                    y + 7,
-                    outline="#d92d20",
-                    width=2,
-                    tags=("probe-selection",),
-                )
-        if (
-            self.spatial_region is None
-            and selected is not None
-            and selected.x_um is None
-            and selected.y_um is None
-        ):
-            canvas.create_text(
-                width / 2,
-                height / 2,
-                text="NaN",
-                fill="#b42318",
-                font=("TkDefaultFont", 24, "bold"),
-                tags=("probe-selection",),
-            )
-        count = (
-            len(region_ids)
-            if self.spatial_region is not None
-            else len(positioned_units)
-        )
-        if self.spatial_region is None:
-            status = (
-                f"{geometry.probe_name} · {count}/{len(units)} units positioned"
-            )
-            self.clear_spatial_button.state(["disabled"])
-        elif count:
-            status = f"{count} unit{'s' if count != 1 else ''} in region"
-            self.clear_spatial_button.state(["!disabled"])
-        else:
-            status = "No units in region"
-            self.clear_spatial_button.state(["!disabled"])
+        requested_height = 120 if geometry is None else 330
+        weight = int(geometry is not None)
+        self.probe_section.rowconfigure(1, weight=weight)
+        self.sidebar_frame.rowconfigure(self._probe_section_row, weight=weight)
+        if int(float(self.probe_canvas.cget("height"))) != requested_height:
+            self.probe_canvas.configure(height=requested_height)
+        region = self.spatial_region
+        available = frozenset(self._local_visible_unit_ids()) if geometry is not None else frozenset()
+        region_ids = frozenset(self._unit_navigation_ids()) if geometry is not None and region is not None else frozenset()
+        status = self.probe_plot.draw(geometry, available, self._selected_unit_id_value(), region, region_ids)
         self.spatial_status_label.configure(text=status)
-        self._draw_probe_drag_preview()
-
-    def _draw_probe_drag_preview(self) -> None:
-        if not self._probe_drag_moved or self._probe_drag_start is None or self._probe_drag_end is None:
-            return
-        start = self._probe_to_canvas(*self._probe_drag_start)
-        end = self._probe_to_canvas(*self._probe_drag_end)
-        if start is None or end is None:
-            return
-        canvas = self.probe_canvas
-        tag = "probe-drag-preview"
-        if canvas.find_withtag(tag):
-            canvas.coords(tag, *start, *end)
-        else:
-            canvas.create_rectangle(
-                *start,
-                *end,
-                outline="#f04438",
-                width=2,
-                dash=(5, 3),
-                tags=(tag,),
-            )
-        canvas.tag_raise(tag)
-
-    def _on_probe_press(self, event: tk.Event) -> None:
-        self.probe_canvas.delete("hover")
-        point = self._canvas_to_probe(float(event.x), float(event.y))
-        self._probe_drag_start = point
-        self._probe_drag_end = None
-        self._probe_press_canvas = (float(event.x), float(event.y))
-        self._probe_drag_moved = False
-        self.probe_canvas.delete("probe-drag-preview")
-
-    def _on_probe_drag(self, event: tk.Event) -> None:
-        start_canvas = self._probe_press_canvas
-        if start_canvas is None:
-            return
-        # Once a drag starts, returning near the press point is still a drag.
-        self._probe_drag_moved |= math.hypot(event.x - start_canvas[0], event.y - start_canvas[1]) >= 4.0
-        self._probe_drag_end = self._canvas_to_probe(float(event.x), float(event.y))
-        self._draw_probe_drag_preview()
+        self.clear_spatial_button.state(["!disabled" if geometry is not None and region is not None else "disabled"])
 
     def _on_probe_release(self, event: tk.Event) -> None:
-        self._on_probe_drag(event)
-        start = self._probe_drag_start
-        end = self._probe_drag_end
-        moved = self._probe_drag_moved
-        self._probe_drag_start = None
-        self._probe_drag_end = None
-        self._probe_press_canvas = None
-        self._probe_drag_moved = False
-        self.probe_canvas.delete("probe-drag-preview")
-        if self.probe_geometry is None and not moved:
-            self._attach_probe_geometry()
-            return
-        if start is None or end is None or self.probe_geometry is None:
-            return
-        if moved:
-            region = SpatialRegion.from_corners(start[0], start[1], end[0], end[1])
+        had_press = self.probe_plot.press_pixel is not None
+        dragged, region = self.probe_plot.release(event)
+        if region is not None:
             self._apply_spatial_region(region)
-            return
-
-        available = set(self._local_visible_unit_ids())
-        nearest: tuple[float, int] | None = None
-        for unit in self.probe_geometry.units:
-            if unit.unit_id not in available or unit.x_um is None or unit.y_um is None:
-                continue
-            point = self._probe_to_canvas(unit.x_um, unit.y_um)
-            if point is None:
-                continue
-            distance = math.hypot(event.x - point[0], event.y - point[1])
-            if nearest is None or distance < nearest[0]:
-                nearest = distance, unit.unit_id
-        if nearest is None:
-            return
-        self.spatial_region = None
-        self._set_selected_unit_id(nearest[1])
-        self.selected_cell = None
-        self._update_all()
-        self._publish_pairing_state_if_changed()
+        elif not dragged and self.probe_geometry is None:
+            self._attach_probe_geometry()
+        elif had_press and not dragged:
+            unit = self.probe_plot.nearest(event.x, event.y)
+            if unit is not None:
+                self.spatial_region = None
+                self._set_selected_unit_id(unit.unit_id)
+                self.selected_cell = None
+                self._update_all()
+                self._publish_pairing_state_if_changed()
 
     def _apply_spatial_region(self, region: SpatialRegion) -> None:
         self.spatial_region = region
@@ -5511,10 +4944,11 @@ class RFMViewer(tk.Frame):
         self._on_time_resolution_changed()
 
     def _clear_timeline_selection(self) -> None:
-        self._timeline_range_anchor = None
-        self.bin_var.set(0)
-        self.range_start_var.set(0)
-        self.range_end_var.set(max(0, self._time_group_count() - 1))
+        selection = TimelineSelection.full_axis(self._time_group_count())
+        self._timeline_range_anchor = selection.anchor
+        self.bin_var.set(selection.active)
+        self.range_start_var.set(selection.start)
+        self.range_end_var.set(selection.end)
         self._sync_time_range_controls()
         self._update_all()
         self._publish_pairing_state_if_changed()
@@ -5843,29 +5277,7 @@ class RFMViewer(tk.Frame):
         )
 
     def _snap_time_range_to_bins(self, requested_start: float, requested_end: float) -> AxisGroup:
-        edges_ms = [edge * 1000.0 for edge in self.data.time_bin_edges]
-        axis_start, axis_end = edges_ms[0], edges_ms[-1]
-        requested_start = max(axis_start, min(axis_end, requested_start))
-        requested_end = max(axis_start, min(axis_end, requested_end))
-        if requested_start > requested_end:
-            requested_start, requested_end = requested_end, requested_start
-
-        start_edge = min(
-            range(self.data.n_bins),
-            key=lambda index: abs(edges_ms[index] - requested_start),
-        )
-        end_edge = min(
-            range(1, self.data.n_bins + 1),
-            key=lambda index: abs(edges_ms[index] - requested_end),
-        )
-        if end_edge <= start_edge:
-            if requested_start >= axis_end:
-                start_edge, end_edge = self.data.n_bins - 1, self.data.n_bins
-            elif requested_end <= axis_start:
-                start_edge, end_edge = 0, 1
-            else:
-                end_edge = min(self.data.n_bins, start_edge + 1)
-        return start_edge, end_edge - 1
+        return source_time_window(self.data.time_bin_edges, requested_start, requested_end)
 
     def _source_bins_for_time_controls(
         self,
@@ -5876,8 +5288,7 @@ class RFMViewer(tk.Frame):
         # Only _normalize_control_values commits snapped values to the fields.
         start_var = self.range_start_ms_var if start_var is None else start_var
         end_var = self.range_end_ms_var if end_var is None else end_var
-        edges_ms = [edge * 1000.0 for edge in self.data.time_bin_edges]
-        axis_start, axis_end = edges_ms[0], edges_ms[-1]
+        axis_start, axis_end = self.data.time_bin_edges[0] * 1000.0, self.data.time_bin_edges[-1] * 1000.0
         requested_start = self._parse_time_control(start_var, axis_start)
         requested_end = self._parse_time_control(end_var, axis_end)
         return self._snap_time_range_to_bins(requested_start, requested_end)
@@ -6042,32 +5453,6 @@ class RFMViewer(tk.Frame):
         if self.show_waveform_var.get():
             self._draw_waveform()
 
-    @staticmethod
-    def _draw_waveform_message(
-        canvas: tk.Canvas,
-        heading: str,
-        detail: str,
-    ) -> None:
-        width = max(canvas.winfo_width(), 220)
-        height = max(canvas.winfo_height(), 165)
-        canvas.create_text(
-            width / 2,
-            height / 2 - 14,
-            text=heading,
-            fill="#667085",
-            font=("TkDefaultFont", 11),
-        )
-        if detail:
-            canvas.create_text(
-                width / 2,
-                height / 2 + 25,
-                text=detail,
-                fill="#667085",
-                font=("TkDefaultFont", 9),
-                width=max(180, width - 60),
-                justify="center",
-            )
-
     def _draw_waveform(self) -> None:
         self._request_waveform_payload()
         self._sync_sidebar_companions()
@@ -6100,7 +5485,7 @@ class RFMViewer(tk.Frame):
                     "No waveform",
                     "No companion data/waveform/Probe*/manifest.json was found for this RF dataset.",
                 }
-                self._draw_waveform_message(
+                draw_waveform_message(
                     canvas,
                     "No waveform" if missing else "Unavailable",
                     "" if missing else error,
@@ -6109,7 +5494,7 @@ class RFMViewer(tk.Frame):
             subtitle_label.configure(
                 text=f"Cluster {key[0]}"
             )
-            self._draw_waveform_message(
+            draw_waveform_message(
                 canvas,
                 "Loading…",
                 "",
@@ -6119,223 +5504,13 @@ class RFMViewer(tk.Frame):
         payload = self.waveform_payload
         if payload is None:
             subtitle_label.configure(text="")
-            self._draw_waveform_message(
+            draw_waveform_message(
                 canvas, "No waveform", ""
             )
             return
-        matrix_raw = payload.get("matrix")
-        times_raw = payload.get("times_ms", payload.get("time_ms"))
-        labels_raw = payload.get("channel_labels")
-        if hasattr(matrix_raw, "tolist"):
-            matrix_raw = matrix_raw.tolist()
-        if hasattr(times_raw, "tolist"):
-            times_raw = times_raw.tolist()
-        if hasattr(labels_raw, "tolist"):
-            labels_raw = labels_raw.tolist()
-        if not (
-            isinstance(matrix_raw, Sequence)
-            and not isinstance(matrix_raw, (str, bytes))
-            and isinstance(times_raw, Sequence)
-            and not isinstance(times_raw, (str, bytes))
-            and isinstance(labels_raw, Sequence)
-            and not isinstance(labels_raw, (str, bytes))
-        ):
-            self._draw_waveform_message(
-                canvas, "N/A", "The waveform payload is incomplete."
-            )
-            return
-        try:
-            matrix = [
-                [float(value) for value in row]
-                for row in matrix_raw
-            ]
-            times = [float(value) for value in times_raw]
-            labels = [str(value).split(" · ", 1)[0] for value in labels_raw]
-        except (TypeError, ValueError):
-            self._draw_waveform_message(
-                canvas, "N/A", "The waveform payload contains invalid values."
-            )
-            return
-        if (
-            not matrix
-            or len(labels) != len(matrix)
-            or len(times) < 2
-            or any(len(row) != len(times) for row in matrix)
-            or not all(math.isfinite(value) for value in times)
-            or any(right <= left for left, right in zip(times, times[1:]))
-        ):
-            self._draw_waveform_message(
-                canvas, "N/A", "The waveform payload has inconsistent dimensions."
-            )
-            return
-
-        amplitude_limit = max(
-            (
-                abs(value)
-                for row in matrix
-                for value in row
-                if math.isfinite(value)
-            ),
-            default=0.0,
-        )
-        configured_limit = payload.get("amplitude_limit_uv")
-        if isinstance(configured_limit, (int, float)) and math.isfinite(
-            float(configured_limit)
-        ):
-            amplitude_limit = max(amplitude_limit, abs(float(configured_limit)))
-        amplitude_limit = max(amplitude_limit, 1e-9)
-        best_row_raw = payload.get(
-            "best_channel_row", payload.get("best_row_index", -1)
-        )
-        best_row = int(best_row_raw) if isinstance(best_row_raw, int) else -1
-
-        width = max(canvas.winfo_width(), 220)
-        height = max(canvas.winfo_height(), 165)
-        compact = width < 280
-        margin_l = 48 if compact else 58
-        margin_r = 54 if compact else 68
-        margin_t, margin_b = 16, 42
-        grid_w = max(70.0, width - margin_l - margin_r)
-        grid_h = max(80.0, height - margin_t - margin_b)
-        x0, y0 = float(margin_l), float(margin_t)
-        cell_w = grid_w / len(times)
-        cell_h = grid_h / len(matrix)
-        for row_index, row in enumerate(matrix):
-            top = y0 + row_index * cell_h
-            for sample_index, value in enumerate(row):
-                left = x0 + sample_index * cell_w
-                canvas.create_rectangle(
-                    left,
-                    top,
-                    left + cell_w + 0.5,
-                    top + cell_h + 0.5,
-                    fill=waveform_color(value, amplitude_limit),
-                    outline="",
-                )
-            label_color = "#b42318" if row_index == best_row else "#475467"
-            canvas.create_text(
-                x0 - 12,
-                top + cell_h / 2,
-                anchor="e",
-                text=("★ " if row_index == best_row else "") + labels[row_index],
-                fill=label_color,
-                font=("TkFixedFont", 8, "bold" if row_index == best_row else "normal"),
-            )
-            if row_index == best_row:
-                canvas.create_rectangle(
-                    x0,
-                    top,
-                    x0 + grid_w,
-                    top + cell_h,
-                    outline="#b42318",
-                    width=2,
-                )
-        canvas.create_rectangle(
-            x0, y0, x0 + grid_w, y0 + grid_h, outline="#344054", width=1
-        )
-
-        time_span = times[-1] - times[0]
-        if time_span > 0.0 and times[0] <= 0.0 <= times[-1]:
-            zero_x = x0 + (
-                (0.0 - times[0]) / time_span
-            ) * max(0.0, grid_w - cell_w) + cell_w / 2.0
-            canvas.create_line(
-                zero_x,
-                y0,
-                zero_x,
-                y0 + grid_h,
-                fill="#111827",
-                dash=(5, 4),
-                width=2,
-            )
-        tick_values = [times[0], 0.0, times[-1]]
-        for value in tick_values:
-            if not times[0] <= value <= times[-1]:
-                continue
-            x = x0 + ((value - times[0]) / time_span) * max(
-                0.0, grid_w - cell_w
-            ) + cell_w / 2.0
-            canvas.create_line(
-                x, y0 + grid_h, x, y0 + grid_h + 5, fill="#475467"
-            )
-            canvas.create_text(
-                x,
-                y0 + grid_h + 19,
-                text=f"{value:g}",
-                fill="#475467",
-                font=("TkDefaultFont", 8),
-            )
-        canvas.create_text(
-            x0 + grid_w / 2,
-            y0 + grid_h + 34,
-            text="Time from spike (ms)",
-            fill="#475467",
-            font=("TkDefaultFont", 8),
-        )
-
-        colorbar_gap = 10 if compact else 28
-        colorbar_width = 11 if compact else 16
-        colorbar_label_gap = 5 if compact else 7
-        colorbar_x = x0 + grid_w + colorbar_gap
-        colorbar_h = min(120.0, grid_h)
-        steps = 80
-        for index in range(steps):
-            value = amplitude_limit * (1.0 - 2.0 * index / max(1, steps - 1))
-            top = y0 + colorbar_h * index / steps
-            bottom = y0 + colorbar_h * (index + 1) / steps
-            canvas.create_rectangle(
-                colorbar_x,
-                top,
-                colorbar_x + colorbar_width,
-                bottom,
-                fill=waveform_color(value, amplitude_limit),
-                outline="",
-            )
-        canvas.create_rectangle(
-            colorbar_x,
-            y0,
-            colorbar_x + colorbar_width,
-            y0 + colorbar_h,
-            outline="#475467",
-        )
-        for value, top in (
-            (amplitude_limit, y0),
-            (0.0, y0 + colorbar_h / 2),
-            (-amplitude_limit, y0 + colorbar_h),
-        ):
-            canvas.create_text(
-                colorbar_x + colorbar_width + colorbar_label_gap,
-                top,
-                anchor="w",
-                text=f"{value:.3g}",
-                fill="#475467",
-                font=("TkDefaultFont", 7),
-            )
-        canvas.create_text(
-            colorbar_x,
-            y0 - 16,
-            anchor="w",
-            text="µV",
-            fill="#475467",
-            font=("TkDefaultFont", 8),
-        )
-        mode_label = WAVEFORM_CHANNEL_MODE_LABELS.get(
-            key[1], key[1]
-        )
-        sidebar = canvas is self.waveform_canvas
-        ptp_label = "PTP" if sidebar else "max PTP"
-        max_ptp = payload.get("max_ptp_uv")
-        ptp_text = (
-            f" · {ptp_label} {float(max_ptp):.3g} µV"
-            if isinstance(max_ptp, (int, float))
-            and math.isfinite(float(max_ptp))
-            else ""
-        )
-        if sidebar:
-            subtitle = f"{len(matrix)} ch{ptp_text}"
-        else:
-            subtitle = f"{mode_label} · best + {len(matrix) - 1} nearest{ptp_text}"
-        subtitle_label.configure(text=subtitle)
+        subtitle_label.configure(text=draw_waveform_payload(
+            canvas, payload, mode=key[1], sidebar=canvas is self.waveform_canvas,
+        ))
 
     def _draw_unavailable_unit(
         self,
@@ -6348,7 +5523,7 @@ class RFMViewer(tk.Frame):
         if canvas is self.canvases.get(key):
             self._canvas_layouts.pop(key, None)
         if key == "waveform":
-            self._draw_waveform_message(canvas, "Unavailable", "")
+            draw_waveform_message(canvas, "Unavailable", "")
             return
         if key == "timeline":
             self._timeline_cells = []
@@ -6458,13 +5633,6 @@ class RFMViewer(tk.Frame):
                 self.data.response_matrix(unit_idx, *subtract_range, self.value_mode_var.get()),
             )
         return matrix
-
-    def _delay_matrix_for_time_groups(self, floor: float = 0.0) -> list[list[float | None]]:
-        delay, _entropy, _x_groups, _y_groups = self._grouped_temporal_metric_matrices(
-            floor,
-            smooth=False,
-        )
-        return delay
 
     def _base_bin_ms(self) -> float:
         edges = self.data.time_bin_edges
@@ -6605,9 +5773,6 @@ class RFMViewer(tk.Frame):
         )
         return start_group, end_group
 
-    def _time_grouped_hist(self, hist: list[float]) -> list[float]:
-        return [float(sum(hist[start : end + 1])) for start, end in self._time_groups()]
-
     def _has_time_selection(self) -> bool:
         return not self._is_full_display_range()
 
@@ -6663,141 +5828,18 @@ class RFMViewer(tk.Frame):
             groups = list(reversed(groups))
         return groups
 
-    def _prepare_plot_matrix(
-        self,
-        matrix: list[list[float | None]],
-        *,
-        smooth: bool = True,
-    ) -> tuple[list[list[float | None]], list[AxisGroup], list[AxisGroup]]:
-        if isinstance(matrix, PreparedSpatialMatrix):
-            return [row[:] for row in matrix], matrix.x_groups, matrix.y_groups
-        x_groups = self._x_groups()
-        y_groups = self._display_y_groups()
-        prepared = reduce_matrix_xy(matrix, y_groups, x_groups)
-        if smooth:
-            prepared = smooth_matrix(prepared, self._smooth_radius())
-        return prepared, x_groups, y_groups
+    def _prepare_response_plot_matrix(self, source_start: int, source_end: int, *, smooth: bool = True):
+        plot = _selected_spatial_plot(self, self._selected_local_unit_index(), smooth=smooth)
+        return plot.response_map((source_start, source_end), self.value_mode_var.get())
 
-    def _prepare_response_plot_matrix(
-        self,
-        source_start: int,
-        source_end: int,
-        *,
-        smooth: bool = True,
-    ) -> tuple[list[list[float | None]], list[AxisGroup], list[AxisGroup]]:
-        """Pool display-cell observations before deriving normalized values."""
+    def _prepare_rf_plot_matrix(self):
+        plot = _selected_spatial_plot(self, self._selected_local_unit_index())
+        return plot.response_map(self._source_bins_for_time_controls(), self.value_mode_var.get(),
+                                 subtract=self._rf_subtraction_range())
 
-        x_groups = self._x_groups()
-        y_groups = self._display_y_groups()
-        unit_idx = self._selected_local_unit_index()
-        if unit_idx is None:
-            return [], x_groups, y_groups
-        frames = self.data.spatial_group_response_frames(
-            unit_idx,
-            [(source_start, source_end)],
-            self.value_mode_var.get(),
-            y_groups,
-            x_groups,
-            smooth_radius=self._smooth_radius() if smooth else 0,
-        )
-        return _nullable_array_list(frames[0]), x_groups, y_groups
-
-    def _prepare_rf_plot_matrix(
-        self,
-    ) -> tuple[list[list[float | None]], list[AxisGroup], list[AxisGroup]]:
-        matrix, x_groups, y_groups = self._prepare_response_plot_matrix(
-            *self._source_bins_for_time_controls()
-        )
-        subtract_range = self._rf_subtraction_range()
-        if subtract_range is not None:
-            baseline, _, _ = self._prepare_response_plot_matrix(*subtract_range)
-            matrix = subtract_response_matrices(matrix, baseline)
-        return matrix, x_groups, y_groups
-
-    def _grouped_temporal_metric_matrices(
-        self,
-        floor: float = 0.0,
-        *,
-        smooth: bool = True,
-    ) -> tuple[
-        list[list[float | None]],
-        list[list[float | None]],
-        list[AxisGroup],
-        list[AxisGroup],
-    ]:
-        x_groups = self._x_groups()
-        y_groups = self._display_y_groups()
-        unit_idx = self._selected_local_unit_index()
-        if unit_idx is None:
-            return [], [], x_groups, y_groups
-        delay, entropy = self.data.spatial_group_temporal_arrays(
-            unit_idx,
-            y_groups,
-            x_groups,
-            self._time_groups(),
-            smooth_radius=self._smooth_radius() if smooth else 0,
-            count_floor=max(0.0, float(floor)),
-        )
-        return _nullable_array_list(delay), _nullable_array_list(entropy), x_groups, y_groups
-
-    def _group_hist(self, y_start: int, y_end: int, x_start: int, x_end: int) -> list[float]:
-        unit_idx = self._selected_local_unit_index()
-        if unit_idx is None:
-            return [0.0 for _ in range(self.data.n_bins)]
-        n = max(
-            1,
-            self.data.spatial_group_source_pixel_count(
-                (y_start, y_end),
-                (x_start, x_end),
-            ),
-        )
-        return [
-            value / n
-            for value in self.data.spatial_group_count_histogram(
-                unit_idx,
-                (y_start, y_end),
-                (x_start, x_end),
-            )
-        ]
-
-    def _group_response_value(
-        self,
-        y_start: int,
-        y_end: int,
-        x_start: int,
-        x_end: int,
-        source_start: int,
-        source_end: int,
-    ) -> float | None:
-        unit_idx = self._selected_local_unit_index()
-        if unit_idx is None:
-            return None
-        return self.data.spatial_group_response_value(
-            unit_idx,
-            (y_start, y_end),
-            (x_start, x_end),
-            source_start,
-            source_end,
-            self.value_mode_var.get(),
-        )
-
-    def _group_response_values(
-        self,
-        y_start: int,
-        y_end: int,
-        x_start: int,
-        x_end: int,
-    ) -> list[float | None]:
-        unit_idx = self._selected_local_unit_index()
-        if unit_idx is None:
-            return [None for _group in self._time_groups()]
-        return self.data.spatial_group_response_values(
-            unit_idx,
-            (y_start, y_end),
-            (x_start, x_end),
-            self._time_groups(),
-            self.value_mode_var.get(),
-        )
+    def _grouped_temporal_metric_matrices(self, floor: float = 0.0, *, smooth: bool = True):
+        plot = _selected_spatial_plot(self, self._selected_local_unit_index(), smooth=smooth)
+        return plot.temporal_maps(self._time_groups(), floor)
 
     def _y_group_text(self, y_start: int, y_end: int) -> str:
         if y_start == y_end:
@@ -6865,43 +5907,10 @@ class RFMViewer(tk.Frame):
         )
         return f"{unit_info}\n{spike_time}"
 
-    def _displayed_cell_readout(self, cell):
-        y_start, _, x_start, _ = cell
-        unit = self.unit_idx.get()
-        mode = self.value_mode_var.get()
-        time_groups = self._time_groups()
-        x_groups, y_groups = self._x_groups(), self._display_y_groups()
-        col = next(i for i, (a, b) in enumerate(x_groups) if a <= x_start <= b)
-        row = next(i for i, (a, b) in enumerate(y_groups) if a <= y_start <= b)
-        yg, xg = y_groups[row], x_groups[col]
-        current_range = self._source_bins_for_time_controls()
-        subtract = self._rf_subtraction_range()
-        full_range = (0, self.data.n_bins - 1)
-        ranges = [current_range, full_range, *([subtract] if subtract is not None else []), *time_groups]
-        radius = self._smooth_radius()
-        if radius:
-            # After r smoothing passes only r adjacent displayed bins can
-            # influence this pixel. Pool and smooth that same neighbourhood.
-            first_row, first_col = max(0, row - radius), max(0, col - radius)
-            ys = y_groups[first_row:row + radius + 1]
-            xs = x_groups[first_col:col + radius + 1]
-            iy, ix = row - first_row, col - first_col
-            frames = self.data.spatial_group_response_frames(unit, ranges, mode, ys, xs, smooth_radius=radius)
-            values = [float(v) if math.isfinite(v) else None for v in frames[:, iy, ix]]
-            delay_map, entropy_map = self.data.spatial_group_temporal_arrays(
-                unit, y_groups, x_groups, time_groups, smooth_radius=radius,
-            )
-            delay = float(delay_map[row, col]) if math.isfinite(delay_map[row, col]) else None
-            peak_bin = self._time_group_index_for_ms(delay) if delay is not None else None
-            entropy = float(entropy_map[row, col])
-        else:
-            values = self.data.spatial_group_response_values(unit, yg, xg, ranges, mode)
-            metrics = self.data.spatial_group_temporal_metrics(unit, yg, xg, time_groups)
-            peak_bin, delay, entropy = metrics.peak_group_index, metrics.delay_ms, metrics.entropy
-        response = values[0]
-        if subtract is not None:
-            response = subtract_response_matrices([[response]], [[values[2]]])[0][0]
-        return (*yg, *xg), values[-len(time_groups):], response, values[1], (peak_bin, delay, entropy)
+    def _displayed_cell_readout(self, cell: CellRef):
+        plot = _selected_spatial_plot(self, self.unit_idx.get())
+        return plot.cell_readout(cell, self._source_bins_for_time_controls(), self._rf_subtraction_range(),
+                                 self._time_groups(), self.value_mode_var.get())
 
     def _cell_inspector_texts(
         self,
@@ -7009,151 +6018,67 @@ class RFMViewer(tk.Frame):
             ]
         )
 
+    def _map_canvas(self, key: str) -> SpatialMapCanvas:
+        return SpatialMapCanvas(
+            self.canvases[key], self.data.spatial_axes, self.data.x_positions, self.data.y_positions,
+            self.selected_cell, self.value_mode_var.get(), self.polar_radius_var.get(),
+            difference=key == "rf" and self.rf_subtract_var.get(),
+        )
+
+    def _draw_spatial_map(self, key: str, matrix: PreparedSpatialMatrix, title: str, palette: str,
+                          value_suffix: str, fixed_range: tuple[float, float] | None) -> None:
+        canvas = self._map_canvas(key)
+        result_only = key == "rf" and self._active_tab_key() == "results"
+        subtitle = None
+        overlay = None
+        if key == "rf":
+            if hasattr(self, "rf_map_subtitle_label"):
+                subtitle = lambda text: self.rf_map_subtitle_label.configure(text=text)
+            overlay = lambda layout: self._draw_rf_overlays(layout, result_only=result_only)
+        draw = canvas.draw_polar_map if self.polar_layout_var.get() else canvas.draw_heatmap
+        layout = draw(key, matrix, title, palette, value_suffix, fixed_range,
+                      result_only=result_only, subtitle=subtitle, overlay=overlay)
+        if layout is None:
+            self._canvas_layouts.pop(key, None)
+        else:
+            self._canvas_layouts[key] = layout
+
     def _draw_rf(self) -> None:
         if self._active_tab_key() == "results":
             x_groups, y_groups = self._x_groups(), self._display_y_groups()
             prepared = ([[1.0] * len(x_groups) for _ in y_groups], x_groups, y_groups)
         else:
             prepared = self._prepare_rf_plot_matrix()
-        matrix = PreparedSpatialMatrix(*prepared)
-        title = f"RF map - {self._current_matrix_label()}"
-        if self.polar_layout_var.get():
-            self._draw_polar_matrix(
-                "rf",
-                matrix,
-                title,
-                self.palette_var.get(),
-                value_suffix=value_mode_suffix(self.value_mode_var.get()),
-                fixed_range=None,
-            )
-        else:
-            self._draw_heatmap(
-                "rf",
-                matrix,
-                title,
-                self.palette_var.get(),
-                value_suffix=value_mode_suffix(self.value_mode_var.get()),
-                fixed_range=None,
-            )
+        self._draw_spatial_map("rf", PreparedSpatialMatrix(*prepared), f"RF map - {self._current_matrix_label()}",
+                               self.palette_var.get(), value_mode_suffix(self.value_mode_var.get()), None)
 
     def _draw_delay(self) -> None:
-        delay, _entropy, x_groups, y_groups = self._grouped_temporal_metric_matrices(0.0)
-        delay_matrix = PreparedSpatialMatrix(delay, x_groups, y_groups)
-        if self.polar_layout_var.get():
-            self._draw_polar_matrix(
-                "delay",
-                delay_matrix,
-                "Peak response delay",
-                "Delay",
-                value_suffix=" ms",
-                fixed_range=self._time_axis_range_ms(),
-            )
-        else:
-            self._draw_heatmap(
-                "delay",
-                delay_matrix,
-                "Peak response delay",
-                "Delay",
-                value_suffix=" ms",
-                fixed_range=self._time_axis_range_ms(),
-            )
+        delay, _entropy, xs, ys = self._grouped_temporal_metric_matrices()
+        self._draw_spatial_map("delay", PreparedSpatialMatrix(delay, xs, ys), "Peak response delay",
+                               "Delay", " ms", self._time_axis_range_ms())
 
-    def _draw_heatmap(
-        self,
-        key: str,
-        matrix: list[list[float | None]],
-        title: str,
-        palette: str,
-        value_suffix: str,
-        fixed_range: tuple[float, float] | None,
-    ) -> None:
-        canvas = self.canvases[key]
-        canvas.delete("all")
-        result_only = key == "rf" and self._active_tab_key() == "results"
-        w, h = max(canvas.winfo_width(), 200), max(canvas.winfo_height(), 160)
-        margin_l, margin_r, margin_t, margin_b = 78, 128, (22 if key == "rf" else 56), 72
-        plot_w = max(10, w - margin_l - margin_r)
-        plot_h = max(10, h - margin_t - margin_b)
-        disp, x_groups, y_groups = self._prepare_plot_matrix(matrix)
-        n_cols = len(x_groups)
-        n_rows = len(y_groups)
-        cell_x, cell_y, grid_w, grid_h = spatial_grid_dimensions(
-            plot_w,
-            plot_h,
-            n_cols,
-            n_rows,
-            minimum_cell_width=4.0,
+    def _draw_rgb(self) -> None:
+        total, xs, ys = self._prepare_response_plot_matrix(0, self.data.n_bins - 1)
+        delay, entropy, _, _ = self._grouped_temporal_metric_matrices()
+        layout = self._map_canvas("delay").draw_rgb(total, delay, entropy, xs, ys, self._time_axis_range_ms(),
+                                                     polar=self.polar_layout_var.get())
+        if layout is None:
+            self._canvas_layouts.pop("delay", None)
+        else:
+            self._canvas_layouts["delay"] = layout
+
+    def _draw_rf_overlays(self, layout, *, result_only: bool) -> None:
+        flip_y = self.flip_y_var.get()
+        overlay = OverlayCanvas(
+            self.canvases["rf"], layout, self.data.spatial_axes.angular_edges, flip_y,
+            radial_ascending=self.polar_radius_var.get() == POLAR_RADIUS_MODES[0] or flip_y,
+            contours=self.settings.rf_result_overlay_style == "Region outlines",
         )
-        x0 = margin_l + (plot_w - grid_w) / 2
-        y0 = margin_t + (plot_h - grid_h) / 2
-        if fixed_range is None:
-            low, high = palette_response_range(disp, palette)
-        else:
-            low, high = fixed_range
-
-        if key == "rf" and hasattr(self, "rf_map_subtitle_label"):
-            summary = title.removeprefix("RF map - ").removeprefix("RF map – ")
-            self.rf_map_subtitle_label.configure(text=summary)
-        else:
-            canvas.create_text(
-                20,
-                22,
-                anchor="w",
-                text=title,
-                font=("TkDefaultFont", 13, "bold"),
-                fill="#1d1d1f",
-            )
-        for display_y, row in enumerate(disp):
-            y = y0 + display_y * cell_y
-            for x_idx, value in enumerate(row):
-                x = x0 + x_idx * cell_x
-                if result_only:
-                    fill = "#ffffff"
-                elif palette == "Delay":
-                    fill = delay_color(value, low, high)
-                else:
-                    fill = palette_color(value, low, high, palette)
-                canvas.create_rectangle(
-                    x,
-                    y,
-                    x + cell_x,
-                    y + cell_y,
-                    fill=fill,
-                    outline="#ffffff",
-                    width=0,
-                )
-                if (value is None or not math.isfinite(float(value))) and not (
-                    key == "rf" and self.rf_subtract_var.get()
-                ):
-                    self._draw_missing_hatch(canvas, x, y, x + cell_x, y + cell_y)
-
-        self._canvas_layouts[key] = {
-            "geometry": "rectangle", "x0": x0, "y0": y0,
-            "cell": cell_x, "cell_y": cell_y, "grid_w": grid_w, "grid_h": grid_h,
-            "x_groups": x_groups, "y_groups": y_groups,
-        }
-        self._draw_axes(canvas, x0, y0, cell_x, cell_y, grid_w, grid_h, x_groups, y_groups)
-        if key == "rf":
-            self._draw_rf_overlays(result_only=result_only)
-        self._draw_selection_outline(
-            canvas,
-            x0,
-            y0,
-            cell_x,
-            cell_y,
-            x_groups,
-            y_groups,
-        )
-        if not result_only:
-            self._draw_colorbar(canvas, x0 + grid_w + 36, y0, min(220, grid_h), low, high, palette, value_suffix,
-                                show_missing=any(value is None or not math.isfinite(float(value)) for row in disp for value in row))
-
-    def _draw_rf_overlays(self, *, result_only: bool) -> None:
-        self._draw_saved_rf_overlay(result_only=result_only)
+        self._draw_saved_rf_overlay(overlay, result_only=result_only)
         if not result_only and self._rf_detection_overlay is not None:
-            self._draw_detection_overlay()
+            self._draw_detection_overlay(overlay)
 
-    def _draw_saved_rf_overlay(self, *, result_only: bool) -> None:
+    def _draw_saved_rf_overlay(self, overlay_canvas: OverlayCanvas, *, result_only: bool) -> None:
         pane = self.results_pane
         pane.unit_id = self._selected_unit_id_value()
         if result_only:
@@ -7177,17 +6102,16 @@ class RFMViewer(tk.Frame):
             )
         legend_y = 12
         for mode, polarity in selections:
-            if self._draw_saved_rf_polarity(mode, polarity, result_only=result_only, legend_y=legend_y):
+            if self._draw_saved_rf_polarity(overlay_canvas, mode, polarity, result_only=result_only, legend_y=legend_y):
                 legend_y += 20
 
-    def _draw_saved_rf_polarity(self, mode, polarity, *, result_only, legend_y) -> bool:
+    def _draw_saved_rf_polarity(self, overlay_canvas: OverlayCanvas, mode, polarity, *, result_only, legend_y) -> bool:
         pane = self.results_pane
         unit_id = self._selected_unit_id_value()
         overlay = pane.cache.get(unit_id, mode=mode, rf_type=polarity)
         canvas = self.canvases["rf"]
         if not overlay.available:
             return False
-        layout = self._canvas_layouts["rf"]
         if polarity == "excitatory":
             colors = {1: self.settings.rf_result_overlay_2d_color,
                       2: self.settings.rf_result_overlay_1d_color,
@@ -7199,12 +6123,16 @@ class RFMViewer(tk.Frame):
         filled = result_only and self.settings.rf_result_overlay_style == "Individual bins"
         dash = (5, 3) if polarity == "inhibitory" and not filled else ()
         border = self.settings.rf_result_overlay_width
-        drawn_flags = self._draw_native_rf_flags(
-            layout, overlay.flags, colors, fill=filled, dash=dash,
+        drawn_flags = overlay_canvas.draw_flags(
+            overlay.flags, colors, fill=filled, dash=dash,
             width=border, prefix="rf-result", layer=f"rf-polarity-{polarity}",
         )
         if result_only:
-            self._draw_saved_rf_centers(layout, mode, polarity, unit_id)
+            for dimension in (("2d", "1d") if mode == "Both" else (mode.lower(),)):
+                result = pane.cache.result(dimension, polarity)
+                saved = result.for_unit(unit_id) if result is not None else None
+                if saved is not None:
+                    overlay_canvas.draw_centers(saved[1], dimension, result.axis)
         x = 20
         for flag, label in ((1, "2D"), (2, "1D"), (3, "Overlap")):
             if flag not in drawn_flags:
@@ -7215,7 +6143,7 @@ class RFMViewer(tk.Frame):
             x += 148
         return bool(drawn_flags)
 
-    def _draw_detection_overlay(self):
+    def _draw_detection_overlay(self, overlay_canvas: OverlayCanvas):
         selection, flags, centers = self._rf_detection_overlay
         try:
             selected = self.workspace_document.rf_selection()
@@ -7223,775 +6151,12 @@ class RFMViewer(tk.Frame):
             return
         if selection != selected:
             return
-        layout = self._canvas_layouts["rf"]
-        self._draw_native_rf_flags(layout, flags, {1: "#007f83", 2: "#853bb3"}, fill=False, dash=(),
+        overlay_canvas.draw_flags(flags, {1: "#007f83", 2: "#853bb3"}, fill=False, dash=(),
                                    width=3, prefix="rf-detection", layer="rf-detection-bins")
         canvas = self.canvases["rf"]
         for y, x in centers:
-            cx, cy = self._saved_bin_center(layout, y, x)
+            cx, cy = overlay_canvas.bin_center(y, x)
             canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3, outline="#ffffff", fill="#24323d", tags="rf-detection-center")
-
-    def _draw_native_rf_flags(self, layout, flags, colors, *, fill, dash, width, prefix, layer) -> set[int]:
-        canvas = self.canvases["rf"]
-        if self.settings.rf_result_overlay_style == "Region outlines":
-            flip_y = self.flip_y_var.get()
-            return draw_rf_contours(
-                canvas, layout, flags, colors, flip_y=flip_y,
-                radial_ascending=self.polar_radius_var.get() == POLAR_RADIUS_MODES[0] or flip_y,
-                angular_edges=self.data.spatial_axes.angular_edges, dash=dash, width=width, prefix=prefix, layer=layer,
-            )
-        x_groups, y_groups = layout["x_groups"], layout["y_groups"]
-        drawn_flags = set()
-        # Subdivide grouped display cells: a saved native bin keeps its mask
-        # and only a true native intersection receives the overlap color.
-        for display_y, (ys, ye) in enumerate(y_groups):
-            for display_x, (xs, xe) in enumerate(x_groups):
-                for source_y in range(ys, ye + 1):
-                    for source_x in range(xs, xe + 1):
-                        flag = int(flags[source_y, source_x])
-                        if not flag:
-                            continue
-                        color = colors[flag]
-                        options = dict(fill=color if fill else "", outline=color, width=width, dash=dash,
-                                       tags=(f"{prefix}-overlay", f"{prefix}-{flag}", layer, f"rf-source-{source_y}-{source_x}"))
-                        fx = (source_x - xs) / (xe - xs + 1)
-                        dx = 1 / (xe - xs + 1)
-                        if layout["geometry"] == "rectangle":
-                            row = ye - source_y if self.flip_y_var.get() else source_y - ys
-                            fy = row / (ye - ys + 1)
-                            x = layout["x0"] + (display_x + fx) * layout["cell"]
-                            y = layout["y0"] + (display_y + fy) * layout["cell_y"]
-                            canvas.create_rectangle(x, y, x + dx * layout["cell"],
-                                                    y + layout["cell_y"] / (ye - ys + 1), **options)
-                        else:
-                            ring = layout["ring_rows"].index(display_y)
-                            ascending = self.polar_radius_var.get() == POLAR_RADIUS_MODES[0] or self.flip_y_var.get()
-                            row = source_y - ys if ascending else ye - source_y
-                            inner = INNER_BLANK_ROWS + (ring + row / (ye - ys + 1)) * layout["ring_span"]
-                            outer = inner + layout["ring_span"] / (ye - ys + 1)
-                            theta0 = math.radians(90 - self.data.spatial_axes.angular_edges[source_x])
-                            theta1 = math.radians(90 - self.data.spatial_axes.angular_edges[source_x + 1])
-                            points = self._polar_cell_points(layout["cx"], layout["cy"], layout["scale"], inner, outer, theta0, theta1)
-                            canvas.create_polygon(points, **options)
-                        drawn_flags.add(flag)
-        return drawn_flags
-
-    def _saved_bin_center(self, layout, source_y, source_x):
-        column, (xs, xe) = next((index, group) for index, group in enumerate(layout["x_groups"])
-                                if group[0] <= source_x <= group[1])
-        row, (ys, ye) = next((index, group) for index, group in enumerate(layout["y_groups"])
-                             if group[0] <= source_y <= group[1])
-        x_fraction = (source_x - xs + .5) / (xe - xs + 1)
-        if layout["geometry"] == "rectangle":
-            offset = ye - source_y if self.flip_y_var.get() else source_y - ys
-            return (layout["x0"] + (column + x_fraction) * layout["cell"],
-                    layout["y0"] + (row + (offset + .5) / (ye - ys + 1)) * layout["cell_y"])
-        ascending = self.polar_radius_var.get() == POLAR_RADIUS_MODES[0] or self.flip_y_var.get()
-        offset = source_y - ys if ascending else ye - source_y
-        radius = (INNER_BLANK_ROWS + (layout["ring_rows"].index(row) + (offset + .5) / (ye - ys + 1)) * layout["ring_span"]) * layout["scale"]
-        edges = self.data.spatial_axes.angular_edges
-        theta = math.radians(90 - (edges[source_x] + edges[source_x + 1]) / 2)
-        return layout["cx"] + radius * math.cos(theta), layout["cy"] - radius * math.sin(theta)
-
-    def _draw_saved_rf_centers(self, layout, mode, polarity, unit_id):
-        canvas = self.canvases["rf"]
-        for dimension in (("2d", "1d") if mode == "Both" else (mode.lower(),)):
-            result = self.results_pane.cache.result(dimension, polarity)
-            saved = result.for_unit(unit_id) if result is not None else None
-            if saved is None:
-                continue
-            center = saved[1]
-            if dimension == "2d":
-                for source_y, source_x in zip(*center.nonzero()):
-                    x, y = self._saved_bin_center(layout, source_y, source_x)
-                    for color, width in (("white", 4), ("#1d1d1f", 2)):
-                        canvas.create_line(x - 4, y - 4, x + 4, y + 4, fill=color, width=width, tags="rf-center-2d")
-                        canvas.create_line(x - 4, y + 4, x + 4, y - 4, fill=color, width=width, tags="rf-center-2d")
-            else:
-                for index in center.nonzero()[0]:
-                    x, y = self._saved_bin_center(layout, 0 if result.axis == "x" else index,
-                                                  index if result.axis == "x" else 0)
-                    # A 1-D center is marked at the axis edge, not repeated as
-                    # a fictitious point center in every broadcast mask cell.
-                    if layout["geometry"] == "rectangle":
-                        if result.axis == "x":
-                            y = layout["y0"] + layout["grid_h"] + 7
-                        else:
-                            x = layout["x0"] - 7
-                    else:
-                        radius = math.hypot(x - layout["cx"], y - layout["cy"])
-                        theta = math.atan2(layout["cy"] - y, x - layout["cx"])
-                        if result.axis == "x":
-                            radius = (INNER_BLANK_ROWS + len(layout["y_groups"]) * layout["ring_span"]) * layout["scale"] + 7
-                        else:
-                            theta = math.radians(90 - layout["angular_edges_deg"][0])
-                        x, y = layout["cx"] + radius * math.cos(theta), layout["cy"] - radius * math.sin(theta)
-                    canvas.create_polygon(x, y - 4, x - 4, y + 3, x + 4, y + 3,
-                                          fill="white", outline="#1d1d1f", width=2, tags="rf-center-1d")
-
-    @staticmethod
-    def _draw_missing_hatch(
-        canvas: tk.Canvas,
-        x0: float,
-        y0: float,
-        x1: float,
-        y1: float,
-    ) -> None:
-        """Overlay clipped diagonal hatching so missing is not read as zero."""
-
-        diagonal = x0 + y0
-        diagonal_end = x1 + y1
-        while diagonal <= diagonal_end + 1e-9:
-            candidates: list[tuple[float, float]] = []
-            for x, y in (
-                (x0, diagonal - x0),
-                (x1, diagonal - x1),
-                (diagonal - y0, y0),
-                (diagonal - y1, y1),
-            ):
-                if x0 - 1e-9 <= x <= x1 + 1e-9 and y0 - 1e-9 <= y <= y1 + 1e-9:
-                    point = (x, y)
-                    if point not in candidates:
-                        candidates.append(point)
-            if len(candidates) >= 2:
-                canvas.create_line(
-                    *candidates[0],
-                    *candidates[-1],
-                    fill="#a9abb1",
-                    width=1,
-                )
-            diagonal += 7.0
-
-    def _draw_axes(
-        self,
-        canvas: tk.Canvas,
-        x0: float,
-        y0: float,
-        cell_x: float,
-        cell_y: float,
-        grid_w: float,
-        grid_h: float,
-        x_groups: list[AxisGroup],
-        y_groups: list[AxisGroup],
-    ) -> None:
-        axis_color = "#475467"
-        canvas.create_rectangle(x0, y0, x0 + grid_w, y0 + grid_h, outline="#1f2937", width=1)
-        tick_step = max(1, len(x_groups) // 6)
-        for group_idx in range(0, len(x_groups), tick_step):
-            start, end = x_groups[group_idx]
-            x = x0 + (group_idx + 0.5) * cell_x
-            canvas.create_line(x, y0 + grid_h, x, y0 + grid_h + 5, fill=axis_color)
-            pos = (self.data.x_positions[start] + self.data.x_positions[end]) / 2.0
-            canvas.create_text(x, y0 + grid_h + 18, text=format_pos(pos), fill=axis_color, font=("TkDefaultFont", 10))
-        if (len(x_groups) - 1) not in range(0, len(x_groups), tick_step):
-            start, end = x_groups[-1]
-            x = x0 + (len(x_groups) - 0.5) * cell_x
-            pos = (self.data.x_positions[start] + self.data.x_positions[end]) / 2.0
-            canvas.create_text(x, y0 + grid_h + 18, text=format_pos(pos), fill=axis_color, font=("TkDefaultFont", 10))
-
-        for display_y, (y_start, y_end) in enumerate(y_groups):
-            y = y0 + (display_y + 0.5) * cell_y
-            canvas.create_line(x0 - 5, y, x0, y, fill=axis_color)
-            pos = (self.data.y_positions[y_start] + self.data.y_positions[y_end]) / 2.0
-            label = f"{y_start + 1} / {format_pos(pos)}" if y_start == y_end else f"{y_start + 1}-{y_end + 1} / {format_pos(pos)}"
-            canvas.create_text(x0 - 10, y, anchor="e", text=label, fill=axis_color, font=("TkDefaultFont", 10))
-
-        canvas.create_text(x0 + grid_w / 2, y0 + grid_h + 44, text="x position", fill=axis_color)
-        canvas.create_text(x0 - 58, y0 + grid_h / 2, text="yIdx / y", angle=90, fill=axis_color)
-
-    def _draw_colorbar(
-        self,
-        canvas: tk.Canvas,
-        x: float,
-        y: float,
-        height: float,
-        low: float,
-        high: float,
-        palette: str,
-        suffix: str,
-        *,
-        show_missing: bool = True,
-    ) -> None:
-        steps = 90
-        width = 16
-        unit_title = suffix.strip() or "Value"
-        canvas.create_text(
-            x,
-            y - 17,
-            anchor="w",
-            text=unit_title,
-            fill="#6e6e73",
-            font=("TkDefaultFont", 10),
-        )
-        for i in range(steps):
-            t0 = i / steps
-            value = high - (high - low) * t0
-            fill = delay_color(value, low, high) if palette == "Delay" else palette_color(value, low, high, palette)
-            y1 = y + height * i / steps
-            y2 = y + height * (i + 1) / steps
-            canvas.create_rectangle(x, y1, x + width, y2, outline="", fill=fill)
-        canvas.create_rectangle(x, y, x + width, y + height, outline="#475467")
-        canvas.create_text(
-            x + width + 8,
-            y,
-            anchor="w",
-            text=f"{high:.3g}",
-            fill="#475467",
-            font=("TkDefaultFont", 10),
-        )
-        canvas.create_text(
-            x + width + 8,
-            y + height,
-            anchor="w",
-            text=f"{low:.3g}",
-            fill="#475467",
-            font=("TkDefaultFont", 10),
-        )
-
-        if not show_missing:
-            return
-        legend_y = y + height + 17
-        canvas.create_rectangle(
-            x,
-            legend_y,
-            x + 13,
-            legend_y + 13,
-            fill="#e6e8eb",
-            outline="#c4c6ca",
-        )
-        difference = canvas is self.canvases.get("rf") and self.rf_subtract_var.get()
-        if not difference:
-            self._draw_missing_hatch(canvas, x, legend_y, x + 13, legend_y + 13)
-        if difference:
-            missing_label = "NaN"
-        elif palette == "Delay":
-            missing_label = "No detected peak"
-        else:
-            missing_label = "No occupancy"
-        canvas.create_text(
-            x + 20,
-            legend_y + 6.5,
-            anchor="w",
-            text=missing_label,
-            fill="#6e6e73",
-            font=("TkDefaultFont", 10),
-        )
-
-    def _draw_selection_outline(
-        self,
-        canvas: tk.Canvas,
-        x0: float,
-        y0: float,
-        cell_x: float,
-        cell_y: float,
-        x_groups: list[AxisGroup] | None = None,
-        y_groups: list[AxisGroup] | None = None,
-    ) -> None:
-        if self.selected_cell is None:
-            return
-        y_start, _y_end, x_idx, _x_end = self.selected_cell
-        x_groups = x_groups or self._x_groups()
-        y_groups = y_groups or self._display_y_groups()
-        group_idx = 0
-        for idx, (start, end) in enumerate(x_groups):
-            if start <= x_idx <= end:
-                group_idx = idx
-                break
-        display_y = None
-        for idx, (start, end) in enumerate(y_groups):
-            if start <= y_start <= end:
-                display_y = idx
-                break
-        if display_y is None:
-            return
-        x = x0 + group_idx * cell_x
-        y = y0 + display_y * cell_y
-        canvas.create_rectangle(
-            x + 1,
-            y + 1,
-            x + cell_x - 1,
-            y + cell_y - 1,
-            outline="#111827",
-            width=2,
-        )
-        canvas.create_rectangle(
-            x + 3,
-            y + 3,
-            x + cell_x - 3,
-            y + cell_y - 3,
-            outline="#ffffff",
-            width=1,
-        )
-
-    def _draw_polar_matrix(
-        self,
-        key: str,
-        matrix: list[list[float | None]],
-        title: str,
-        palette: str,
-        value_suffix: str,
-        fixed_range: tuple[float, float] | None,
-    ) -> None:
-        canvas = self.canvases[key]
-        canvas.delete("all")
-        result_only = key == "rf" and self._active_tab_key() == "results"
-        w, h = max(canvas.winfo_width(), 200), max(canvas.winfo_height(), 160)
-        disp, x_groups, y_groups = self._prepare_plot_matrix(matrix)
-        low, high = (
-            fixed_range
-            if fixed_range is not None
-            else palette_response_range(disp, palette)
-        )
-        angular_edges = self.data.spatial_axes.grouped_edges(x_groups)
-        if not angular_edges:
-            self._canvas_layouts.pop(key, None)
-            canvas.create_text(w / 2, h / 2, text="Polar view needs angular coordinates", fill="#475467")
-            return
-        total_deg = abs(angular_edges[-1] - angular_edges[0])
-        n_rows = len(y_groups)
-        ring_span = polar_ring_span(n_rows)
-        radius_units = INNER_BLANK_ROWS + n_rows * ring_span + POLAR_PAD_ROWS
-        reserved_height = 84 if key == "rf" else 130
-        scale = min((w - 180) / (2 * radius_units), (h - reserved_height) / (2 * radius_units))
-        scale = max(4.0, scale)
-        cx = w / 2
-        cy = h / 2 + (0 if key == "rf" else 22)
-
-        polar_summary = (
-            f"{title.removeprefix('RF map - ')} · polar {total_deg:.0f}° · "
-            f"radius {self.polar_radius_var.get()}"
-        )
-        if key == "rf" and hasattr(self, "rf_map_subtitle_label"):
-            self.rf_map_subtitle_label.configure(text=polar_summary)
-        else:
-            canvas.create_text(
-                20,
-                22,
-                anchor="w",
-                text=title,
-                font=("TkDefaultFont", 13, "bold"),
-                fill="#1d1d1f",
-            )
-            canvas.create_text(
-                20,
-                44,
-                anchor="w",
-                text=(
-                    f"Polar layout · total angle {total_deg:.0f}° · "
-                    f"radius {self.polar_radius_var.get()}"
-                ),
-                fill="#6e6e73",
-            )
-        canvas.create_oval(
-            cx - INNER_BLANK_ROWS * scale,
-            cy - INNER_BLANK_ROWS * scale,
-            cx + INNER_BLANK_ROWS * scale,
-            cy + INNER_BLANK_ROWS * scale,
-            fill="#f8fafc",
-            outline="#e5e7eb",
-        )
-
-        theta_edges = [math.radians(90 - angle) for angle in angular_edges]
-        if self.polar_radius_var.get() == POLAR_RADIUS_MODES[0]:
-            ring_rows = sorted(range(n_rows), key=lambda idx: y_groups[idx][0])
-        else:
-            ring_rows = list(range(n_rows - 1, -1, -1))
-
-        for ring_idx, display_row in enumerate(ring_rows):
-            r_inner = INNER_BLANK_ROWS + ring_idx * ring_span
-            r_outer = r_inner + ring_span
-            for col in range(len(x_groups)):
-                value = disp[display_row][col]
-                fill = ("#ffffff" if result_only else
-                        delay_color(value, low, high) if palette == "Delay" else palette_color(value, low, high, palette))
-                points = self._polar_cell_points(cx, cy, scale, r_inner, r_outer, theta_edges[col], theta_edges[col + 1])
-                missing = value is None or not math.isfinite(float(value))
-                hatch_missing = missing and not (key == "rf" and self.rf_subtract_var.get())
-                canvas.create_polygon(
-                    points,
-                    fill=fill,
-                    outline="#c4c6ca" if hatch_missing else "",
-                    stipple="gray25" if hatch_missing else "",
-                )
-
-        self._canvas_layouts[key] = {
-            "geometry": "polar", "cx": cx, "cy": cy, "scale": scale,
-            "angular_edges_deg": angular_edges, "x_groups": x_groups, "y_groups": y_groups,
-            "ring_rows": ring_rows, "ring_span": ring_span,
-        }
-        outer_r = (INNER_BLANK_ROWS + n_rows * ring_span) * scale
-        canvas.create_oval(cx - outer_r, cy - outer_r, cx + outer_r, cy + outer_r, outline="#475467")
-        if key == "rf":
-            self._draw_rf_overlays(result_only=result_only)
-        self._draw_polar_selection_outline(
-            canvas,
-            cx,
-            cy,
-            scale,
-            theta_edges,
-            x_groups,
-            y_groups,
-            ring_rows,
-            ring_span,
-        )
-
-        canvas.create_text(cx, cy - outer_r - 18, text="x columns span visual angle", fill="#475467")
-        canvas.create_text(
-            cx,
-            cy + outer_r + 22,
-            text=("Saved detection" if result_only else
-                  self.value_mode_var.get() if palette != "Delay" else "Delay (ms)"),
-            fill="#475467",
-        )
-        if not result_only:
-            self._draw_colorbar(canvas, w - 124, cy - min(220, 2 * outer_r) / 2,
-                                min(220, 2 * outer_r), low, high, palette, value_suffix,
-                                show_missing=any(value is None or not math.isfinite(float(value)) for row in disp for value in row))
-
-    def _draw_polar_selection_outline(
-        self,
-        canvas: tk.Canvas,
-        cx: float,
-        cy: float,
-        scale: float,
-        theta_edges: list[float],
-        x_groups: list[AxisGroup],
-        y_groups: list[AxisGroup],
-        ring_rows: list[int],
-        ring_span: float,
-    ) -> None:
-        if self.selected_cell is None:
-            return
-        y_start, _y_end, x_start, _x_end = self.selected_cell
-        display_row = next(
-            (index for index, (start, end) in enumerate(y_groups) if start <= y_start <= end),
-            None,
-        )
-        column = next(
-            (index for index, (start, end) in enumerate(x_groups) if start <= x_start <= end),
-            None,
-        )
-        if display_row is None or column is None or display_row not in ring_rows:
-            return
-        ring_idx = ring_rows.index(display_row)
-        points = self._polar_cell_points(
-            cx,
-            cy,
-            scale,
-            INNER_BLANK_ROWS + ring_idx * ring_span,
-            INNER_BLANK_ROWS + (ring_idx + 1) * ring_span,
-            theta_edges[column],
-            theta_edges[column + 1],
-        )
-        canvas.create_polygon(points, fill="", outline="#ffffff", width=4)
-        canvas.create_polygon(points, fill="", outline="#111827", width=2)
-
-    def _polar_cell_points(
-        self,
-        cx: float,
-        cy: float,
-        scale: float,
-        r_inner: float,
-        r_outer: float,
-        theta_start: float,
-        theta_end: float,
-    ) -> list[float]:
-        n_arc = 16
-        points: list[tuple[float, float]] = []
-        for i in range(n_arc):
-            t = theta_start + (theta_end - theta_start) * i / (n_arc - 1)
-            points.append((cx + r_outer * scale * math.cos(t), cy - r_outer * scale * math.sin(t)))
-        for i in range(n_arc - 1, -1, -1):
-            t = theta_start + (theta_end - theta_start) * i / (n_arc - 1)
-            points.append((cx + r_inner * scale * math.cos(t), cy - r_inner * scale * math.sin(t)))
-        flat: list[float] = []
-        for x, y in points:
-            flat.extend((x, y))
-        return flat
-
-    def _draw_rgb(self) -> None:
-        canvas = self.canvases["delay"]
-        canvas.delete("all")
-        w, h = max(canvas.winfo_width(), 200), max(canvas.winfo_height(), 160)
-        margin_l, margin_r, margin_t, margin_b = 78, 188, 56, 68
-        plot_w = max(10, w - margin_l - margin_r)
-        plot_h = max(10, h - margin_t - margin_b)
-        total_disp, x_groups, y_groups = self._prepare_response_plot_matrix(
-            0,
-            self.data.n_bins - 1,
-        )
-        delay_disp, entropy_disp, _x_groups_temporal, _y_groups_temporal = (
-            self._grouped_temporal_metric_matrices(0.0)
-        )
-        n_rows = len(y_groups)
-        cell_x, cell_y, grid_w, grid_h = spatial_grid_dimensions(
-            plot_w,
-            plot_h,
-            len(x_groups),
-            n_rows,
-            minimum_cell_width=4.0,
-        )
-        x0 = margin_l + (plot_w - grid_w) / 2
-        y0 = margin_t + (plot_h - grid_h) / 2
-        _response_low, response_high = nonnegative_response_range(total_disp)
-        max_total = max(response_high, 1.0)
-        min_delay, max_delay = self._time_axis_range_ms()
-        delay_span = max(max_delay - min_delay, 1.0)
-
-        if self.polar_layout_var.get():
-            self._draw_rgb_polar(
-                total_disp,
-                delay_disp,
-                entropy_disp,
-                x_groups,
-                y_groups,
-                max_total,
-                min_delay,
-                delay_span,
-            )
-            return
-
-        canvas.create_text(20, 22, anchor="w", text="RGB composite", font=("TkDefaultFont", 13, "bold"), fill="#1d1d1f")
-        canvas.create_text(
-            20,
-            44,
-            anchor="w",
-            text=f"R {self.value_mode_var.get()}; G count-rate-peak delay; B temporal entropy",
-            fill="#667085",
-        )
-
-        for display_y in range(n_rows):
-            y = y0 + display_y * cell_y
-            for group_idx, (x_start, x_end) in enumerate(x_groups):
-                color = rgb_response_color(
-                    total_disp[display_y][group_idx],
-                    delay_disp[display_y][group_idx],
-                    entropy_disp[display_y][group_idx],
-                    max_total, min_delay, delay_span,
-                )
-                missing = color is None
-                fill = "#e6e8eb" if missing else hex_color(color)
-                x = x0 + group_idx * cell_x
-                canvas.create_rectangle(
-                    x,
-                    y,
-                    x + cell_x,
-                    y + cell_y,
-                    fill=fill,
-                    outline="#ffffff",
-                    width=0,
-                )
-                if missing:
-                    self._draw_missing_hatch(canvas, x, y, x + cell_x, y + cell_y)
-        self._draw_selection_outline(
-            canvas,
-            x0,
-            y0,
-            cell_x,
-            cell_y,
-            x_groups,
-            y_groups,
-        )
-        self._draw_axes(
-            canvas,
-            x0,
-            y0,
-            cell_x,
-            cell_y,
-            grid_w,
-            grid_h,
-            x_groups,
-            y_groups,
-        )
-        legend_x = min(x0 + grid_w + 34, w - 154)
-        legend_y = y0
-        for i, (label, color) in enumerate(
-            ((f"R {value_mode_unit(self.value_mode_var.get())}", "#dc2626"), ("G delay", "#16a34a"), ("B entropy", "#2563eb"))
-        ):
-            y = legend_y + i * 26
-            canvas.create_rectangle(legend_x, y, legend_x + 16, y + 16, fill=color, outline="")
-            canvas.create_text(legend_x + 24, y + 8, anchor="w", text=label, fill="#475467")
-        missing_y = legend_y + 82
-        canvas.create_rectangle(
-            legend_x,
-            missing_y,
-            legend_x + 16,
-            missing_y + 16,
-            fill="#e6e8eb",
-            outline="#c4c6ca",
-        )
-        self._draw_missing_hatch(
-            canvas,
-            legend_x,
-            missing_y,
-            legend_x + 16,
-            missing_y + 16,
-        )
-        canvas.create_text(
-            legend_x + 24,
-            missing_y + 8,
-            anchor="w",
-            text="No occupancy",
-            fill="#6e6e73",
-        )
-        self._canvas_layouts["delay"] = {
-            "geometry": "rectangle",
-            "x0": x0,
-            "y0": y0,
-            "cell": cell_x,
-            "cell_y": cell_y,
-            "grid_w": grid_w,
-            "grid_h": grid_h,
-            "x_groups": x_groups,
-            "y_groups": y_groups,
-        }
-
-    def _draw_rgb_polar(
-        self,
-        total_disp: list[list[float | None]],
-        delay_disp: list[list[float | None]],
-        entropy_disp: list[list[float | None]],
-        x_groups: list[AxisGroup],
-        y_groups: list[AxisGroup],
-        max_total: float,
-        min_delay: float,
-        delay_span: float,
-    ) -> None:
-        canvas = self.canvases["delay"]
-        canvas.delete("all")
-        w, h = max(canvas.winfo_width(), 200), max(canvas.winfo_height(), 160)
-        angular_edges = self.data.spatial_axes.grouped_edges(x_groups)
-        if not angular_edges:
-            self._canvas_layouts.pop("delay", None)
-            canvas.create_text(w / 2, h / 2, text="Polar view needs angular coordinates", fill="#475467")
-            return
-        n_rows = len(y_groups)
-        ring_span = polar_ring_span(n_rows)
-        radius_units = INNER_BLANK_ROWS + n_rows * ring_span + POLAR_PAD_ROWS
-        scale = max(4.0, min((w - 220) / (2 * radius_units), (h - 130) / (2 * radius_units)))
-        cx = w / 2
-        cy = h / 2 + 22
-        canvas.create_text(20, 22, anchor="w", text="RGB composite", font=("TkDefaultFont", 15, "bold"), fill="#111827")
-        canvas.create_text(
-            20,
-            44,
-            anchor="w",
-            text=(
-                f"Polar layout; R {self.value_mode_var.get()}; G count-rate-peak delay; "
-                "B temporal entropy"
-            ),
-            fill="#667085",
-        )
-        canvas.create_oval(
-            cx - INNER_BLANK_ROWS * scale,
-            cy - INNER_BLANK_ROWS * scale,
-            cx + INNER_BLANK_ROWS * scale,
-            cy + INNER_BLANK_ROWS * scale,
-            fill="#f8fafc",
-            outline="#e5e7eb",
-        )
-        theta_edges = [math.radians(90 - angle) for angle in angular_edges]
-        if self.polar_radius_var.get() == POLAR_RADIUS_MODES[0]:
-            ring_rows = sorted(range(n_rows), key=lambda index: y_groups[index][0])
-        else:
-            ring_rows = list(range(n_rows - 1, -1, -1))
-
-        for ring_idx, display_row in enumerate(ring_rows):
-            for column in range(len(x_groups)):
-                color = rgb_response_color(
-                    total_disp[display_row][column],
-                    delay_disp[display_row][column],
-                    entropy_disp[display_row][column],
-                    max_total, min_delay, delay_span,
-                )
-                missing = color is None
-                fill = "#e6e8eb" if missing else hex_color(color)
-                points = self._polar_cell_points(
-                    cx,
-                    cy,
-                    scale,
-                    INNER_BLANK_ROWS + ring_idx * ring_span,
-                    INNER_BLANK_ROWS + (ring_idx + 1) * ring_span,
-                    theta_edges[column],
-                    theta_edges[column + 1],
-                )
-                canvas.create_polygon(
-                    points,
-                    fill=fill,
-                    outline="#c4c6ca" if missing else "",
-                    stipple="gray25" if missing else "",
-                )
-
-        self._draw_polar_selection_outline(
-            canvas,
-            cx,
-            cy,
-            scale,
-            theta_edges,
-            x_groups,
-            y_groups,
-            ring_rows,
-            ring_span,
-        )
-        outer_r = (INNER_BLANK_ROWS + n_rows * ring_span) * scale
-        canvas.create_oval(cx - outer_r, cy - outer_r, cx + outer_r, cy + outer_r, outline="#475467")
-        legend_x = min(cx + outer_r + 26, w - 154)
-        legend_y = max(64.0, cy - 40.0)
-        for index, (label, color) in enumerate(
-            (
-                (f"R {value_mode_unit(self.value_mode_var.get())}", "#dc2626"),
-                ("G delay", "#16a34a"),
-                ("B entropy", "#2563eb"),
-            )
-        ):
-            y = legend_y + index * 26
-            canvas.create_rectangle(legend_x, y, legend_x + 16, y + 16, fill=color, outline="")
-            canvas.create_text(legend_x + 24, y + 8, anchor="w", text=label, fill="#475467")
-        missing_y = legend_y + 82
-        canvas.create_rectangle(
-            legend_x,
-            missing_y,
-            legend_x + 16,
-            missing_y + 16,
-            fill="#e6e8eb",
-            outline="#c4c6ca",
-        )
-        self._draw_missing_hatch(
-            canvas,
-            legend_x,
-            missing_y,
-            legend_x + 16,
-            missing_y + 16,
-        )
-        canvas.create_text(
-            legend_x + 24,
-            missing_y + 8,
-            anchor="w",
-            text="No occupancy",
-            fill="#6e6e73",
-        )
-        self._canvas_layouts["delay"] = {
-            "geometry": "polar",
-            "cx": cx,
-            "cy": cy,
-            "scale": scale,
-            "angular_edges_deg": angular_edges,
-            "x_groups": x_groups,
-            "y_groups": y_groups,
-            "ring_rows": ring_rows,
-            "ring_span": ring_span,
-        }
-
-    def _all_positions_timeline_values(
-        self,
-        unit_idx: int,
-        time_groups: list[AxisGroup],
-    ) -> list[float]:
-        return self.data.all_positions_timeline_values(
-            unit_idx,
-            time_groups,
-            self.value_mode_var.get(),
-        )
 
     def _ensure_timeline_preview_images(
         self,
@@ -8029,141 +6194,19 @@ class RFMViewer(tk.Frame):
         if self._timeline_preview_cache_key == cache_key:
             return self._timeline_preview_high
 
-        visible_groups = [time_groups[bin_idx] for bin_idx in visible_bins]
-        prepared_frames = self.data.spatial_group_response_frames(
-            unit_idx,
-            visible_groups,
-            self.value_mode_var.get(),
-            y_groups,
-            x_groups,
-            smooth_radius=smooth_radius,
-        )
-        prepared_by_bin = {
-            bin_idx: _nullable_array_list(prepared_frames[frame_index])
-            for frame_index, bin_idx in enumerate(visible_bins)
-        }
-        finite_values = prepared_frames[np.isfinite(prepared_frames)]
-        high = float(finite_values.max()) if finite_values.size else 0.0
-
-        high = max(high, 1.0)
+        plot = SpatialPlotViewModel(self.data, unit_idx, x_groups, y_groups, smooth_radius)
+        prepared_by_bin, high = plot.timeline_frames(time_groups, visible_bins, self.value_mode_var.get())
         palette = self.palette_var.get()
-        color_for_value = lambda value, high=high, palette=palette: palette_color(value, 0.0, high, palette)
-        if self.polar_layout_var.get():
-            angular_edges = self.data.spatial_axes.grouped_edges(x_groups)
-            if self.polar_radius_var.get() == POLAR_RADIUS_MODES[0]:
-                ring_rows = sorted(range(len(y_groups)), key=lambda index: y_groups[index][0])
-            else:
-                ring_rows = list(range(len(y_groups) - 1, -1, -1))
-            ring_span = polar_ring_span(len(y_groups))
-            polar_tiles = [
-                (
-                    prepared_by_bin[bin_idx],
-                    *tile_positions[bin_idx],
-                    cell_width,
-                    angular_edges,
-                    ring_rows,
-                    ring_span,
-                )
-                for bin_idx in visible_bins
-            ]
-            ppm = polar_matrix_atlas_ppm_data(
-                polar_tiles,
-                atlas_width,
-                atlas_height,
-                color_for_value,
-            )
-        else:
-            tiles = [
-                (
-                    prepared_by_bin[bin_idx],
-                    *tile_positions[bin_idx],
-                    cell_width,
-                    cell_height,
-                )
-                for bin_idx in visible_bins
-            ]
-            ppm = matrix_atlas_ppm_data(
-                tiles,
-                atlas_width,
-                atlas_height,
-                color_for_value,
-            )
-        atlas = tk.PhotoImage(master=canvas, data=ppm, format="PPM")
-
+        polar = self.polar_layout_var.get()
+        atlas = timeline_atlas_image(
+            canvas, prepared_by_bin, high, visible_bins, tile_positions, atlas_width, atlas_height,
+            cell_width, cell_height, palette, polar=polar, radius_mode=self.polar_radius_var.get(),
+            angular_edges=self.data.spatial_axes.grouped_edges(x_groups) if polar else (), y_groups=y_groups,
+        )
         self._timeline_preview_cache_key = cache_key
         self._timeline_preview_images = {-1: atlas}
         self._timeline_preview_high = high
         return high
-
-    def _timeline_mini_layout(
-        self,
-        canvas: tk.Canvas,
-        width: float,
-        height: float,
-        mini_top: float,
-        visible_count: int,
-        x_count: int,
-        y_count: int,
-    ) -> dict[str, float | int]:
-        try:
-            screen_w = float(canvas.winfo_screenwidth())
-            screen_h = float(canvas.winfo_screenheight())
-        except tk.TclError:
-            screen_w, screen_h = width, height
-        try:
-            window = canvas.winfo_toplevel()
-            window_w = float(window.winfo_width())
-            window_h = float(window.winfo_height())
-        except tk.TclError:
-            window_w, window_h = width, height
-
-        count = max(1, int(visible_count))
-        x_count = max(1, int(x_count))
-        y_count = max(1, int(y_count))
-        gap_x = max(1.0, min(3.0, width * 0.002))
-        label_gap = 4.0
-        label_height = 12.0
-        row_gap = max(10.0, min(16.0, height * 0.014))
-        left = 44.0
-        right_pad = 44.0
-        available_w = max(120.0, width - left - right_pad)
-        base_grid_h = min(78.0, max(44.0, min(screen_h * 0.085, window_h * 0.12)))
-        density_scale = min(1.0, max(0.35, math.sqrt(50.0 / count)))
-        target_grid_h = max(18.0, base_grid_h * density_scale)
-        target_aspect = (
-            SINGLETON_Y_REFERENCE_COLUMNS / SINGLETON_Y_REFERENCE_ROWS
-            if y_count == 1
-            else x_count / y_count
-        )
-        target_grid_w = target_grid_h * target_aspect
-        target_grid_w = max(target_grid_w, 2.0 * x_count)
-        target_grid_h = target_grid_w / target_aspect
-        max_cols_by_width = max(1, int((available_w + gap_x) // max(1.0, target_grid_w + gap_x)))
-        max_cols_by_screen = max(1, int((min(screen_w, window_w, width) - left - right_pad + gap_x) // max(1.0, target_grid_w + gap_x)))
-        cols = min(count, max(1, min(max_cols_by_width, max_cols_by_screen)))
-        slot_w = max(1.0, (available_w - (cols - 1) * gap_x) / cols)
-        grid_w = min(target_grid_w, slot_w)
-        cell_x = max(2.0, grid_w / x_count)
-        grid_w = cell_x * x_count
-        grid_h = grid_w / target_aspect
-        cell_y = grid_h / y_count
-        row_step = grid_h + label_gap + label_height + row_gap
-        rows = int(math.ceil(count / cols))
-        return {
-            "left": left,
-            "cols": cols,
-            "rows": rows,
-            "gap_x": gap_x,
-            "label_gap": label_gap,
-            "label_height": label_height,
-            "row_gap": row_gap,
-            "slot_w": slot_w,
-            "cell": cell_x,
-            "cell_y": cell_y,
-            "grid_w": grid_w,
-            "grid_h": grid_h,
-            "row_step": row_step,
-        }
 
     def _draw_timeline(self) -> None:
         canvas = self.canvases["timeline"]
@@ -8178,195 +6221,15 @@ class RFMViewer(tk.Frame):
         time_groups = self._time_groups()
         display_bins = len(time_groups)
         visible_bins = self._visible_timeline_bins(display_bins)
-        time_totals = self._all_positions_timeline_values(unit_idx, time_groups)
-        axis_start_ms, axis_end_ms = self._time_axis_range_ms()
-        time_group_centers_ms = [
-            self._time_group_center_ms(bin_idx) for bin_idx in range(display_bins)
-        ]
-        time_group_end_bounds_ms = [
-            self._time_group_bounds_ms(bin_idx)[1] for bin_idx in range(display_bins)
-        ]
-        timing_warning = " Negative bins may include previous-stimulus responses." if axis_start_ms < 0.0 else ""
-        canvas.create_text(20, 22, anchor="w", text=f"Timeline and {display_bins} bin maps", font=("TkDefaultFont", 15, "bold"), fill="#111827")
-        canvas.create_text(
-            20,
-            44,
-            anchor="w",
-            text=(
-                f"Timeline selection {self._display_range_label()}; "
-                f"target width {format_ms(self._time_group_size() * self._base_bin_ms())} ms; "
-                "maps show actual time intervals; "
-                f"{self.value_mode_var.get()}."
-                f"{timing_warning}"
-            ),
-            fill="#667085",
+        value_mode = self.value_mode_var.get()
+        chart = TimelineChartViewModel.for_unit(self.data, unit_idx, time_groups, value_mode, self.selected_cell)
+        axis_start_ms, axis_end_ms = chart.bounds_ms[0][0], chart.bounds_ms[-1][1]
+        time_group_end_bounds_ms = [end for _start, end in chart.bounds_ms]
+        chart_x, chart_y, chart_w, chart_h = draw_response_chart(
+            canvas, w, chart, value_mode=value_mode, selection_caption=self._display_range_label(),
+            selected_bounds=self._timeline_selected_time_bounds_ms() if self._has_time_selection() else None,
+            target_width_ms=self._time_group_size() * self._base_bin_ms(), base_bin_ms=self._base_bin_ms(),
         )
-
-        chart_x, chart_y = 64, 78
-        chart_w = max(320, w - 140)
-        chart_h = 62
-        selected_values: list[float] | None = None
-        if self.selected_cell is not None:
-            y_start, y_end, x_start, x_end = self.selected_cell
-            selected_values_optional = self._group_response_values(
-                y_start,
-                y_end,
-                x_start,
-                x_end,
-            )
-            selected_values = [
-                float(value) if value is not None else 0.0
-                for value in selected_values_optional
-            ]
-        blue_high = timeline_response_high(time_totals)
-        red_high = (
-            timeline_response_high(selected_values)
-            if selected_values is not None
-            else None
-        )
-        zero_x: float | None = None
-        if axis_start_ms <= 0.0 <= axis_end_ms and axis_end_ms > axis_start_ms:
-            zero_x = chart_x + chart_w * (0.0 - axis_start_ms) / (axis_end_ms - axis_start_ms)
-            if axis_start_ms < 0.0:
-                canvas.create_rectangle(chart_x, chart_y, zero_x, chart_y + chart_h, fill="#f8fafc", outline="")
-        canvas.create_rectangle(chart_x, chart_y, chart_x + chart_w, chart_y + chart_h, outline="#cbd5e1")
-        if zero_x is not None:
-            canvas.create_line(zero_x, chart_y, zero_x, chart_y + chart_h, fill="#7c3aed", width=1, dash=(4, 3))
-            canvas.create_text(zero_x + 4, chart_y + 5, anchor="nw", text="VS 0 ms", fill="#6d28d9", font=("TkDefaultFont", 10, "bold"))
-
-        legend_y = chart_y - 11
-        canvas.create_line(chart_x, legend_y, chart_x + 16, legend_y, fill="#2563eb", width=2)
-        all_positions_label = (
-            "All positions (sum)"
-            if self.value_mode_var.get() == VALUE_MODE_COUNT
-            else "All positions (weighted mean)"
-        )
-        canvas.create_text(
-            chart_x + 21,
-            legend_y,
-            anchor="w",
-            text=all_positions_label,
-            fill="#2563eb",
-            font=("TkDefaultFont", 10),
-        )
-        if self.selected_cell is not None:
-            canvas.create_line(chart_x + 196, legend_y, chart_x + 212, legend_y, fill="#dc2626", width=2)
-            canvas.create_text(chart_x + 217, legend_y, anchor="w", text="Selected cell", fill="#dc2626", font=("TkDefaultFont", 10))
-        points = timeline_chart_points(
-            time_totals,
-            time_group_centers_ms,
-            (axis_start_ms, axis_end_ms),
-            blue_high,
-            (chart_x, chart_y, chart_w, chart_h),
-        )
-        if len(points) >= 4:
-            canvas.create_line(*points, fill="#2563eb", width=2, smooth=False)
-        elif len(points) == 2:
-            canvas.create_oval(
-                points[0] - 2,
-                points[1] - 2,
-                points[0] + 2,
-                points[1] + 2,
-                fill="#2563eb",
-                outline="",
-            )
-        if selected_values is not None:
-            assert red_high is not None
-            selected_points = timeline_chart_points(
-                selected_values,
-                time_group_centers_ms,
-                (axis_start_ms, axis_end_ms),
-                red_high,
-                (chart_x, chart_y, chart_w, chart_h),
-            )
-            if len(selected_points) >= 4:
-                canvas.create_line(
-                    *selected_points,
-                    fill="#dc2626",
-                    width=1.8,
-                    smooth=False,
-                )
-            elif len(selected_points) == 2:
-                canvas.create_oval(
-                    selected_points[0] - 2,
-                    selected_points[1] - 2,
-                    selected_points[0] + 2,
-                    selected_points[1] + 2,
-                    fill="#dc2626",
-                    outline="",
-                )
-        red_axis_x = chart_x - 20
-        blue_axis_x = chart_x + chart_w + 20
-        axis_font = ("TkDefaultFont", 10)
-        if red_high is not None:
-            canvas.create_line(red_axis_x, chart_y, red_axis_x, chart_y + chart_h, fill="#dc2626", width=1)
-            canvas.create_line(red_axis_x - 4, chart_y, red_axis_x, chart_y, fill="#dc2626")
-            canvas.create_line(red_axis_x - 4, chart_y + chart_h, red_axis_x, chart_y + chart_h, fill="#dc2626")
-            canvas.create_text(
-                red_axis_x - 7,
-                chart_y,
-                anchor="e",
-                text=format_response_value(red_high, self.value_mode_var.get()),
-                fill="#dc2626",
-                font=axis_font,
-            )
-            canvas.create_text(
-                red_axis_x - 7,
-                chart_y + chart_h,
-                anchor="e",
-                text="0",
-                fill="#dc2626",
-                font=axis_font,
-            )
-        canvas.create_line(blue_axis_x, chart_y, blue_axis_x, chart_y + chart_h, fill="#2563eb", width=1)
-        canvas.create_line(blue_axis_x, chart_y, blue_axis_x + 4, chart_y, fill="#2563eb")
-        canvas.create_line(blue_axis_x, chart_y + chart_h, blue_axis_x + 4, chart_y + chart_h, fill="#2563eb")
-        canvas.create_text(
-            blue_axis_x + 7,
-            chart_y,
-            anchor="w",
-            text=format_response_value(blue_high, self.value_mode_var.get()),
-            fill="#2563eb",
-            font=axis_font,
-        )
-        canvas.create_text(blue_axis_x + 7, chart_y + chart_h, anchor="w", text="0", fill="#2563eb", font=axis_font)
-        if self._has_time_selection():
-            selected_start_ms, selected_end_ms = self._timeline_selected_time_bounds_ms()
-            time_span_ms = max(axis_end_ms - axis_start_ms, self._base_bin_ms())
-            range_x0 = chart_x + chart_w * (selected_start_ms - axis_start_ms) / time_span_ms
-            range_x1 = chart_x + chart_w * (selected_end_ms - axis_start_ms) / time_span_ms
-            canvas.create_rectangle(range_x0, chart_y, range_x1, chart_y + chart_h, outline="#16a34a", width=1)
-        max_tick_intervals = 5
-        tick_step = max(1, int(math.ceil(display_bins / max_tick_intervals)))
-        tick_boundaries = list(range(0, display_bins + 1, tick_step))
-        if tick_boundaries[-1] != display_bins:
-            tick_boundaries.append(display_bins)
-        for boundary in tick_boundaries:
-            time_ms = axis_start_ms if boundary == 0 else self._time_group_bounds_ms(boundary - 1)[1]
-            x = chart_x + chart_w * timeline_position_fraction(
-                time_ms,
-                axis_start_ms,
-                axis_end_ms,
-            )
-            anchor = "w" if boundary == 0 else ("e" if boundary == display_bins else "center")
-            canvas.create_line(x, chart_y + chart_h, x, chart_y + chart_h + 4, fill="#64748b")
-            canvas.create_text(
-                x,
-                chart_y + chart_h + 17,
-                anchor=anchor,
-                text=format_ms(time_ms),
-                fill="#475467",
-                font=("TkDefaultFont", 10),
-            )
-        canvas.create_text(
-            chart_x + chart_w / 2,
-            chart_y + chart_h + 36,
-            anchor="center",
-            text="Time from VS onset (ms)",
-            fill="#475467",
-            font=("TkDefaultFont", 10),
-        )
-
         mini_top = chart_y + chart_h + 54
         preview_x_groups = self._x_groups()
         preview_y_groups = self._display_y_groups()
@@ -8389,11 +6252,10 @@ class RFMViewer(tk.Frame):
         else:
             layout_x_count = len(preview_x_groups)
             layout_y_count = len(preview_y_groups)
-        mini_layout = self._timeline_mini_layout(
+        mini_layout = timeline_mini_layout(
             canvas,
             w,
             h,
-            mini_top,
             len(visible_bins),
             layout_x_count,
             layout_y_count,
@@ -8536,7 +6398,7 @@ class RFMViewer(tk.Frame):
                 x0,
                 y0 + grid_h + label_gap,
                 anchor="nw",
-                text=self._time_group_label(bin_idx),
+                text=f"{format_ms(chart.bounds_ms[bin_idx][0])}–{format_ms(chart.bounds_ms[bin_idx][1])} ms",
                 fill=label_color,
                 font=label_font,
             )
@@ -8551,7 +6413,7 @@ class RFMViewer(tk.Frame):
         last_col_count = min(cols, len(visible_bins))
         content_right = max(
             w,
-            blue_axis_x + 54,
+            chart_x + chart_w + 74,
             mini_left
             + last_col_count * slot_w
             + max(0, last_col_count - 1) * gap_x
@@ -8564,66 +6426,12 @@ class RFMViewer(tk.Frame):
         layout = self._canvas_layouts.get(key)
         if not layout or "cell" not in layout:
             return None
-        x0 = layout["x0"]
-        y0 = layout["y0"]
-        cell_x = layout["cell"]
-        cell_y = layout.get("cell_y", cell_x)
-        grid_w = layout["grid_w"]
-        grid_h = layout["grid_h"]
-        if not (x0 <= event.x < x0 + grid_w and y0 <= event.y < y0 + grid_h):
-            return None
-        group_idx = int((event.x - x0) // cell_x)
-        display_y = int((event.y - y0) // cell_y)
-        x_groups = layout.get("x_groups") or self._x_groups()
-        y_groups = layout.get("y_groups") or self._display_y_groups()
-        if not (0 <= group_idx < len(x_groups) and 0 <= display_y < len(y_groups)):
-            return None
-        y_start, y_end = y_groups[display_y]
-        x_start, x_end = x_groups[group_idx]
-        return y_start, y_end, x_start, x_end
+        return rectangular_cell_at(layout, event.x, event.y, layout.get("x_groups") or self._x_groups(),
+                                   layout.get("y_groups") or self._display_y_groups())
 
-    def _timeline_layout_at_point(
-        self,
-        event_x: float,
-        event_y: float,
-        *,
-        include_label: bool,
-    ) -> dict[str, object] | None:
-        """Find the one timeline mini-map candidate at a canvas coordinate."""
-        timeline_layout = self._canvas_layouts.get("timeline")
-        if not timeline_layout or not self._timeline_cells:
-            return None
-        mini_left = float(timeline_layout["mini_left"])
-        mini_top = float(timeline_layout["mini_top"])
-        slot_w = float(timeline_layout["mini_w"])
-        gap_x = float(timeline_layout["gap_x"])
-        row_step = float(timeline_layout["row_step"])
-        cols = max(1, int(timeline_layout["cols"]))
-        relative_x = event_x - mini_left
-        relative_y = event_y - mini_top
-        slot_stride = slot_w + gap_x
-        if relative_x < 0.0 or relative_y < 0.0 or slot_stride <= 0.0 or row_step <= 0.0:
-            return None
-        column = int(relative_x // slot_stride)
-        row = int(relative_y // row_step)
-        if not (0 <= column < cols and row >= 0):
-            return None
-        candidate_index = row * cols + column
-        if not (0 <= candidate_index < len(self._timeline_cells)):
-            return None
-        candidate = self._timeline_cells[candidate_index]
-        x0 = float(candidate["x0"])
-        y0 = float(candidate["y0"])
-        grid_w = float(candidate["grid_w"])
-        grid_h = float(candidate["grid_h"])
-        if include_label:
-            bottom = y0 + grid_h + float(candidate.get("label_gap", 4.0)) + float(
-                candidate.get("label_height", 12.0)
-            )
-            inside = x0 <= event_x <= x0 + grid_w and y0 <= event_y <= bottom
-        else:
-            inside = x0 <= event_x < x0 + grid_w and y0 <= event_y < y0 + grid_h
-        return candidate if inside else None
+    def _timeline_layout_at_point(self, event_x: float, event_y: float, *, include_label: bool):
+        return tile_at_point(self._canvas_layouts.get("timeline"), self._timeline_cells,
+                             event_x, event_y, include_label=include_label)
 
     def _timeline_bin_at(self, event: tk.Event) -> int | None:
         layout = self._canvas_layouts.get("timeline")
@@ -8681,19 +6489,9 @@ class RFMViewer(tk.Frame):
                 return None
             _ring_idx, cell_ref = polar_cell
             return int(layout["bin_idx"]), cell_ref
-        x0 = float(layout["x0"])
-        y0 = float(layout["y0"])
-        cell_x = float(layout["cell"])
-        cell_y = float(layout.get("cell_y", cell_x))
-        group_idx = int((event_x - x0) // cell_x)
-        display_y = int((event_y - y0) // cell_y)
-        x_groups = layout.get("x_groups") or self._x_groups()
-        y_groups = layout.get("y_groups") or self._display_y_groups()
-        if 0 <= group_idx < len(x_groups) and 0 <= display_y < len(y_groups):
-            y_start, y_end = y_groups[display_y]
-            x_start, x_end = x_groups[group_idx]
-            return int(layout["bin_idx"]), (y_start, y_end, x_start, x_end)
-        return None
+        cell = rectangular_cell_at(layout, event_x, event_y, layout.get("x_groups") or self._x_groups(),
+                                   layout.get("y_groups") or self._display_y_groups())
+        return (int(layout["bin_idx"]), cell) if cell is not None else None
 
     def _polar_cell_at(self, key: str, event: tk.Event) -> tuple[int, CellRef] | None:
         layout = self._canvas_layouts.get(key)
@@ -8702,44 +6500,9 @@ class RFMViewer(tk.Frame):
         canvas = self.canvases[key]
         return self._polar_cell_from_layout(layout, canvas.canvasx(event.x), canvas.canvasy(event.y))
 
-    def _polar_cell_from_layout(
-        self,
-        layout: dict[str, object],
-        event_x: float,
-        event_y: float,
-    ) -> tuple[int, CellRef] | None:
-        cx = layout["cx"]
-        cy = layout["cy"]
-        scale = layout["scale"]
-        edges = layout["angular_edges_deg"]
-        if not edges:
-            return None
-        x_groups = layout.get("x_groups") or self._x_groups()
-        y_groups = layout.get("y_groups") or self._display_y_groups()
-        ring_rows = layout.get("ring_rows")
-        if not isinstance(ring_rows, list):
-            ring_rows = list(range(len(y_groups) - 1, -1, -1))
-        dx = (event_x - cx) / scale
-        dy = (cy - event_y) / scale
-        radius = math.hypot(dx, dy)
-        ring_span = max(float(layout.get("ring_span", 1.0)), 1e-9)
-        if not (
-            INNER_BLANK_ROWS
-            <= radius
-            < INNER_BLANK_ROWS + len(y_groups) * ring_span
-        ):
-            return None
-        ring_idx = int(math.floor((radius - INNER_BLANK_ROWS) / ring_span))
-        if not (0 <= ring_idx < len(ring_rows)):
-            return None
-        display_row = int(ring_rows[ring_idx])
-        theta_deg = math.degrees(math.atan2(dy, dx))
-        col = angular_column(edges, 90 - theta_deg)
-        if col is None:
-            return None
-        y_start, y_end = y_groups[display_row]
-        x_start, x_end = x_groups[col]
-        return ring_idx, (y_start, y_end, x_start, x_end)
+    def _polar_cell_from_layout(self, layout: dict[str, object], event_x: float, event_y: float):
+        return polar_cell_at(layout, event_x, event_y, layout.get("x_groups") or self._x_groups(),
+                             layout.get("y_groups") or self._display_y_groups())
 
     def _on_canvas_motion(self, key: str, event: tk.Event) -> None:
         if self._selected_local_unit_index() is None:
@@ -8802,20 +6565,16 @@ class RFMViewer(tk.Frame):
                 self._publish_pairing_state_if_changed()
 
     def _select_timeline_bin(self, bin_idx: int, event: tk.Event) -> None:
+        origin = None
         if self._event_has_range_modifier(event):
-            if self._timeline_range_anchor is None:
-                self._timeline_range_anchor = self.range_start_var.get()
-            start = min(self._timeline_range_anchor, bin_idx)
-            end = max(self._timeline_range_anchor, bin_idx)
-            self.range_start_var.set(start)
-            self.range_end_var.set(end)
-            self.bin_var.set(bin_idx)
-            self._timeline_range_anchor = bin_idx
-        else:
-            self._timeline_range_anchor = bin_idx
-            self.bin_var.set(bin_idx)
-            self.range_start_var.set(bin_idx)
-            self.range_end_var.set(bin_idx)
+            origin = self._timeline_range_anchor
+            if origin is None:
+                origin = self.range_start_var.get()
+        selection = TimelineSelection.click(bin_idx, origin)
+        self._timeline_range_anchor = selection.anchor
+        self.bin_var.set(selection.active)
+        self.range_start_var.set(selection.start)
+        self.range_end_var.set(selection.end)
         self._sync_time_range_controls()
 
     def _event_has_range_modifier(self, event: tk.Event) -> bool:
@@ -8959,7 +6718,7 @@ class RFMViewer(tk.Frame):
                 x_groups = layout.get("x_groups") or self._x_groups()
                 col = next((idx for idx, (start, end) in enumerate(x_groups) if start <= x_start <= end), 0)
                 theta_edges = [math.radians(90 - angle) for angle in layout["angular_edges_deg"]]
-                points = self._polar_cell_points(
+                points = polar_cell_points(
                     layout["cx"],
                     layout["cy"],
                     layout["scale"],
@@ -9004,7 +6763,7 @@ class RFMViewer(tk.Frame):
                             0,
                         )
                         theta_edges = [math.radians(90 - angle) for angle in layout["angular_edges_deg"]]
-                        points = self._polar_cell_points(
+                        points = polar_cell_points(
                             float(layout["cx"]),
                             float(layout["cy"]),
                             float(layout["scale"]),
@@ -9148,7 +6907,6 @@ class RFMViewer(tk.Frame):
         self._time_groups_cache = None
         self._timeline_preview_cache_key = None
         self._timeline_preview_images = {}
-        self._probe_static_signature = None
         self._unit_cache_waiting = False
         selected = self._selected_unit_id_value()
         if selected not in data.unit_pool:
@@ -9180,7 +6938,6 @@ class RFMViewer(tk.Frame):
             self._tuning_scale_cache = None
         if result.probe_geometry is not None:
             self.probe_geometry = result.probe_geometry
-            self._probe_static_signature = None
         if result.waveform_payload is not None:
             self._waveform_generation += 1
             requested_key = (request.preferred_unit_id, request.waveform_channel_mode)
@@ -9377,13 +7134,7 @@ class RFMViewer(tk.Frame):
         self._tuning_processed_cache = None
         self._tuning_scale_cache = None
         self.spatial_region = None
-        self._probe_drag_start = None
-        self._probe_drag_end = None
-        self._probe_press_canvas = None
-        self._probe_drag_moved = False
-        self._probe_canvas_transform = None
-        self._probe_static_signature = None
-        self._probe_hit_points = []
+        self.probe_plot.reset()
         self._waveform_generation += 1
         self.waveform_payload = None
         self._waveform_payload_key = None
@@ -9433,7 +7184,42 @@ class RFMViewer(tk.Frame):
                 parent=self,
             )
             return
-        self._figure_export_window = FigureExportWindow(self)
+        application = self._app_root._rfm_application
+        providers = application.addon_runtime.output_providers()
+        if not providers:
+            if messagebox.askokcancel("Export Figures", "Enable or install an output workspace in Add-ons, such as Advanced Output.",
+                                      detail="Open Add-ons?", parent=self):
+                application.manage_addons()
+            return
+        if len(providers) == 1:
+            self._open_output_workspace(providers[0])
+            return
+        menu = tk.Menu(self, tearoff=False)
+        for item in providers:
+            menu.add_command(label=item.name, command=lambda chosen=item: self._open_output_workspace(chosen))
+        try:
+            menu.tk_popup(*self.winfo_pointerxy())
+        finally:
+            menu.grab_release()
+
+    def _open_output_workspace(self, item):
+        application = self._app_root._rfm_application
+        try:
+            request = FigureOutputRequest.capture(self)
+            window = application.addon_runtime.open_output(item, request)
+            if not isinstance(window, tk.Toplevel):
+                raise TypeError(f"{item.name} must return a Tk output window.")
+        except Exception as exc:
+            messagebox.showerror("Open output workspace", str(exc), parent=self)
+            return
+        self._figure_export_window = window
+
+        def closed(event):
+            if event.widget is window and self._figure_export_window is window:
+                self._figure_export_window = None
+
+        window.bind("<Destroy>", closed, add="+")
+        application.watch_utility(window, addon_id=item.id)
 
     def _export_current_matrix(self) -> None:
         archive = self.data.unit_archive
@@ -9457,18 +7243,18 @@ class RFMViewer(tk.Frame):
         matrix, x_groups, y_groups = self._prepare_rf_plot_matrix()
         export_space = "displayed"
 
-        range_start, range_end = self._plot_range_group_indices()
-        range_start_ms, range_end_ms = self._selected_time_bounds_ms()
-        subtract_range = self._rf_subtraction_range()
-        subtract_start_ms = (
-            self.data.time_bin_edges[subtract_range[0]] * 1000.0
-            if subtract_range is not None else ""
-        )
-        subtract_end_ms = (
-            self.data.time_bin_edges[subtract_range[1] + 1] * 1000.0
-            if subtract_range is not None else ""
-        )
+        subtract = self._rf_subtraction_range()
         value_mode = self.value_mode_var.get()
+        table = DisplayedMatrixCSV(
+            data=self.data, unit_index=self.unit_idx.get(), matrix=matrix, x_groups=x_groups, y_groups=y_groups,
+            value_mode=value_mode, matrix_label=self._current_matrix_label(),
+            time_resolution_ms=self._time_group_size() * self._base_bin_ms(),
+            group_range=self._plot_range_group_indices(), time_range_ms=self._selected_time_bounds_ms(),
+            subtract_range_ms=(self.data.time_bin_edges[subtract[0]] * 1000, self.data.time_bin_edges[subtract[1] + 1] * 1000)
+                if subtract is not None else None,
+            x_bins=self._x_target_bins(), y_bins=self._y_target_bins(), smooth_radius=self._smooth_radius(),
+            flip_y=self.flip_y_var.get(), palette=self.palette_var.get(),
+        )
         path = filedialog.asksaveasfilename(
             parent=self,
             title=f"Export {export_space} RF matrix",
@@ -9482,109 +7268,6 @@ class RFMViewer(tk.Frame):
         if not path:
             return
         try:
-            def write_export(writer: csv.writer) -> None:
-                writer.writerow(
-                    [
-                        "unit_index",
-                        "cluster_id",
-                        "y_index_0based",
-                        "y_index_matlab",
-                        "y_position",
-                        "x_index_0based",
-                        "x_index_matlab",
-                        "x_position",
-                        "value",
-                        "value_mode",
-                        "value_unit",
-                        "occupancy_time_sec_min",
-                        "occupancy_time_sec_max",
-                        "mode",
-                        "display_y_index_0based",
-                        "source_y_start_0based",
-                        "source_y_end_0based",
-                        "source_y_start_matlab",
-                        "source_y_end_matlab",
-                        "y_position_start",
-                        "y_position_end",
-                        "display_x_index_0based",
-                        "source_x_start_0based",
-                        "source_x_end_0based",
-                        "source_x_start_matlab",
-                        "source_x_end_matlab",
-                        "x_position_start",
-                        "x_position_end",
-                        "export_space",
-                        "time_resolution_ms",
-                        "rf_range_start_group_0based",
-                        "rf_range_end_group_0based",
-                        "rf_range_start_ms",
-                        "rf_range_end_ms",
-                        "display_x_bins",
-                        "display_y_bins",
-                        "smooth_radius",
-                        "flip_y",
-                        "palette",
-                        "source_json",
-                        "rf_window_operation",
-                        "rf_subtract_start_ms",
-                        "rf_subtract_end_ms",
-                    ]
-                )
-                for display_y, (y_start, y_end) in enumerate(y_groups):
-                    for display_x, (x_start, x_end) in enumerate(x_groups):
-                        occupancy_times = [
-                            self.data.occupancy_time_s[y_idx][x_idx]
-                            for y_idx in range(y_start, y_end + 1)
-                            for x_idx in range(x_start, x_end + 1)
-                        ]
-                        writer.writerow(
-                            [
-                                self.unit_idx.get(),
-                                self.data.cluster_id(self.unit_idx.get()),
-                                y_start,
-                                y_start + 1,
-                                (self.data.y_positions[y_start] + self.data.y_positions[y_end]) / 2.0,
-                                x_start,
-                                x_start + 1,
-                                (self.data.x_positions[x_start] + self.data.x_positions[x_end]) / 2.0,
-                                matrix[display_y][display_x],
-                                value_mode,
-                                value_mode_unit(value_mode),
-                                min(occupancy_times) if occupancy_times else "",
-                                max(occupancy_times) if occupancy_times else "",
-                                self._current_matrix_label(),
-                                display_y,
-                                y_start,
-                                y_end,
-                                y_start + 1,
-                                y_end + 1,
-                                self.data.y_positions[y_start],
-                                self.data.y_positions[y_end],
-                                display_x,
-                                x_start,
-                                x_end,
-                                x_start + 1,
-                                x_end + 1,
-                                self.data.x_positions[x_start],
-                                self.data.x_positions[x_end],
-                                export_space,
-                                format_ms(self._time_group_size() * self._base_bin_ms()),
-                                range_start,
-                                range_end,
-                                range_start_ms,
-                                range_end_ms,
-                                self._x_target_bins(),
-                                self._y_target_bins(),
-                                self._smooth_radius(),
-                                self.flip_y_var.get(),
-                                self.palette_var.get(),
-                                self.data.path,
-                                "A - B" if subtract_range is not None else "sum",
-                                subtract_start_ms,
-                                subtract_end_ms,
-                            ]
-                        )
-
             def protect_inputs() -> None:
                 target = Path(path).expanduser()
                 try:
@@ -9604,7 +7287,7 @@ class RFMViewer(tk.Frame):
                     raise ValueError("Choose a CSV destination different from the loaded recording inputs.")
 
             protect_inputs()
-            _atomic_write_csv(path, write_export, before_publish=protect_inputs)
+            _atomic_write_csv(path, table.write, before_publish=protect_inputs)
         except Exception as exc:
             messagebox.showerror("Export failed", str(exc))
             return
@@ -10072,6 +7755,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         default=None,
         help="Path to an RF .rfmap or JSON file. Omit it to open the file chooser.",
     )
+    parser.add_argument("--install-addon", nargs=2, metavar=("CATALOG", "ID"),
+                        help="Install a verified add-on from a local catalog and its sibling ZIP.")
     parser.add_argument("--utility", metavar="ID", help="Open an installed utility.")
     parser.add_argument("--rf", type=Path, help="RF document to use with the selected utility.")
     parser.add_argument("--probe", type=Path, help="Probe positions attached to the ROI utility.")
@@ -10101,6 +7786,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.install_addon:
+        from zipfile import BadZipFile
+
+        catalog, key = args.install_addon
+        try:
+            item = AddonStore(viewer_settings_path().parent / "addons").install_local(Path(catalog), key)
+        except (OSError, ValueError, KeyError, TypeError, BadZipFile) as exc:
+            _cli_print(f"Could not install {key}: {exc}", error=True)
+            return 1
+        _cli_print(f"Installed {item.name} {item.version}.")
+        return 0
     if args.self_test_addons is not None:
         run_addon_self_test(args.self_test_addons, Path(args.json_path) if args.json_path else None)
         return 0
@@ -10171,7 +7867,15 @@ def main(argv: list[str] | None = None) -> int:
         if "workspace" in item.contributes:
             # Keep the workspace available for commands that need additional open documents.
             app = RFMViewer(RFMappingData(path)) if path is not None else RFMViewer()
-            app.after_idle(lambda: app._app_root._rfm_application.open_addon(args.utility))
+            channel = os.environ.get("RF_MAPPING_OVERLAY_CHANNEL")
+            if args.utility == "detect_rf" and channel:
+                from rfmapping_viewer.native_detection import NativeDetectionWindow
+                app.after_idle(NativeDetectionWindow(app, Path(channel)).open)
+            else:
+                def open_workspace_tool():
+                    app.apply_utility_context()
+                    app._app_root._rfm_application.open_addon(args.utility)
+                app.after_idle(open_workspace_tool)
             app.mainloop()
             return 0
         load_rf = path is not None and (args.utility == "roi" or "file_labels" in item.contributes)

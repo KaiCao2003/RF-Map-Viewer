@@ -54,14 +54,6 @@ func polarRingSpan(rowCount: Int) -> CGFloat {
     CGFloat(rowCount == 1 ? singletonYReferenceRows : 1)
 }
 
-struct HeatmapPlot {
-    let matrix: OptionalMatrix
-    let xGroups: [AxisGroup]
-    let yGroups: [AxisGroup]
-    let low: Double
-    let high: Double
-}
-
 struct HeatmapLayout {
     let x0: CGFloat
     let y0: CGFloat
@@ -222,6 +214,7 @@ struct RectangularPlotInteractionLayer: View {
 }
 
 func drawTitle(context: inout GraphicsContext, title: String, subtitle: String) {
+    guard context.environment.figurePageStyle == .detailed else { return }
     context.draw(
         Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary),
         at: CGPoint(x: 20, y: 22),

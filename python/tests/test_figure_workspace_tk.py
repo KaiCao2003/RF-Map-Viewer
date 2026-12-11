@@ -6,7 +6,7 @@ import pytest
 from PIL import Image, ImageChops
 
 from gui_test_support import Variable, tk_test_root
-from rfmapping_viewer.figure_composer import FigureExportWindow
+from addons.advanced_output.studio import FigureExportWindow
 from rfmapping_viewer.figure_export import (
     DEFAULT_PAGE_SIZE, FIGURE_CANVAS_OFFSET, ExportPage, PillowFigureRenderer, PlotKind, PlotSpec,
 )

@@ -175,6 +175,35 @@ extension IndexedRFArchiveTests {
         }
     }
 
+    func testInitialGreyZScoresRequirePositiveSDForTheRecordedUnit() throws {
+        try withStatisticsSource { source in
+            for algorithm in ["initial-grey-firing-rate-z-v1", "gui-smoothing1-initial-grey-firing-rate-z-v1"] {
+                for sd in [0.0, 2.0] {
+                    var baseline = recordedBaseline()
+                    baseline.merge(["mean_scope": "initial_grey", "sd_scope": "initial_grey",
+                                    "mean_hz": [1.0, 6.0], "sd_hz": [1.0, sd]]) { _, replacement in replacement }
+                    let result = try statisticsResult(source, reference: "grey", polarity: "inhibitory",
+                        manifestOverrides: ["baseline": baseline, "detector_algorithm": algorithm],
+                        parameterOverrides: ["cluster_forming_z": 3.0])
+                    let stats = SavedRFResultStatistics.calculate(result: result, source: nil, unitID: 42)
+                    XCTAssertEqual(stats.scope, "initial grey screen")
+                    XCTAssertEqual(stats.meanHz, 6)
+                    XCTAssertEqual(stats.sdHz, sd)
+                    XCTAssertEqual(stats.zeroGreySD, sd == 0)
+                    XCTAssertEqual(stats.thresholdHz, sd == 0 ? nil : 0)
+                    XCTAssertEqual(stats.thresholdText, sd == 0 ? "Undefined (grey baseline SD = 0)" : "mean − 3 × SD = 0 Hz")
+                    XCTAssertFalse(result.untestableGreyUnits.contains(99))
+                    let inspector = SavedRFResultInspectorModel(
+                        source: nil, unitID: 42, results: [RFOverlayLayer.inhibitory2D.resultKey: result],
+                        errors: [:], layers: [.inhibitory2D, .excitatory2D]
+                    )
+                    let statuses = inspector.groups.flatMap { $0.rows.map(\.status) }
+                    XCTAssertEqual(statuses, [sd == 0 ? "Not testable (grey SD = 0)" : "No RF detected", "Unavailable"])
+                }
+            }
+        }
+    }
+
     func testConstantBaselineHasZeroPopulationSD() throws {
         try withStatisticsSource(rates: [[10, 10, 10], [10, 10, 10]]) { source in
             let statistics = SavedRFResultStatistics.calculate(result: try statisticsResult(source), source: source, unitID: 42)

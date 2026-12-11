@@ -23,7 +23,9 @@ struct PolarMapView: View {
                         drawInteraction: false
                     )
                     if kind != .delay {
-                        drawSavedRFPolar(context: &context, store: store, layout: layout, resultOnly: kind == .results)
+                        drawRFOverlays(context: &context, grid: NativeOverlayGrid(layout: layout, reversed: store.polarRadiusMode == .displayBottomInner && !store.flipY),
+                                       cells: store.savedOverlayCells, preview: store.detectedRFPreview,
+                                       settings: store.displayDefaults, resultOnly: kind == .results)
                     }
                 }
                 PolarInteractionLayer(store: store, layout: layout, size: size)
