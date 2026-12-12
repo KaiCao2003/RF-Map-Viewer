@@ -5,8 +5,8 @@ APP_NAME="RF Map Viewer"
 PRODUCT_NAME="RFMappingSwiftUI"
 EXECUTABLE_NAME="$PRODUCT_NAME"
 BUNDLE_ID="org.local.rfmapping.viewer.swift"
-APP_VERSION="1.11.2"
-APP_BUILD="111002"
+APP_VERSION="1.12.10"
+APP_BUILD="112010"
 MIN_SYSTEM_VERSION="15.0"
 
 # Compatibility marker for the Python bundle lifecycle regression test. The
@@ -15,6 +15,17 @@ MIN_SYSTEM_VERSION="15.0"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST_DIR="$ROOT_DIR/dist"
+# Local candidates have their own destination and do not change the published
+# Swift version or overwrite its archive.
+if [[ $# -gt 0 ]]; then
+  if [[ $# -ne 3 || "$1" != --preview || ! "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || ! "$3" =~ ^[0-9]+$ ]]; then
+    echo "Usage: $0 [--preview VERSION BUILD]" >&2
+    exit 2
+  fi
+  APP_VERSION="$2"
+  APP_BUILD="$3"
+  DIST_DIR="$DIST_DIR/preview"
+fi
 APP_BUNDLE="$DIST_DIR/$APP_NAME.app"
 APP_CONTENTS="$APP_BUNDLE/Contents"
 APP_MACOS="$APP_CONTENTS/MacOS"

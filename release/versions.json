@@ -27,14 +27,14 @@
       "windows_build": "11210"
     },
     "swift": {
-      "release_version": "1.11.2",
-      "marketing_version": "1.11.2",
-      "build": "111002",
+      "release_version": "1.12.10",
+      "marketing_version": "1.12.10",
+      "build": "112010",
       "channel": "stable",
-      "feature_generation_offset": -1,
-      "artifact": "RF_Map_Viewer-1.11.2-swift-macos-arm64.zip",
-      "checksum": "SHA256SUMS-swift-1.11.2.txt",
-      "tag": "swift-v1.11.2"
+      "feature_generation_offset": 0,
+      "artifact": "RF_Map_Viewer-1.12.10-swift-macos-arm64.zip",
+      "checksum": "SHA256SUMS-swift-1.12.10.txt",
+      "tag": "swift-v1.12.10"
     },
     "web": {
       "release_version": "1.10.4",

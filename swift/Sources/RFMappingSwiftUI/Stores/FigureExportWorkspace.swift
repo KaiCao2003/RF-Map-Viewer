@@ -13,7 +13,7 @@ final class FigureExportWindowRegistry {
     private var seeds: [UUID: FigureExportSeed] = [:]
 
     func prepare(from store: RFMappingStore, firstPage: OutputPageRecipe? = nil) -> FigureExportRequest? {
-        guard let data = store.data, store.isUnitCacheComplete,
+        guard let data = store.data, store.canExport,
               !store.locallyNavigableUnitIDs.isEmpty else { return nil }
         let unitPool = store.locallyNavigableUnitIDs
         let currentUnitID = store.selectedUnitID.flatMap {
@@ -47,6 +47,7 @@ final class FigureExportWindowRegistry {
 @MainActor
 @Observable
 final class FigureExportWorkspace {
+    private(set) static var activeExportCount = 0
     let seed: FigureExportSeed
     private(set) var layoutSettings: FigureLayoutFile.Snapshot?
     private(set) var layoutGroups: FigureLayoutGroups?
@@ -74,7 +75,7 @@ final class FigureExportWorkspace {
     private(set) var customSelectionAnchorIndex: Int?
     var companions = FigureExportCompanions()
     var hdTuningURL: URL?
-    var isExporting = false
+    private(set) var isExporting = false
     var completedPageCount = 0
     var totalPageCount = 0
     var errorMessage: String?
@@ -394,6 +395,7 @@ final class FigureExportWorkspace {
         }
         let exportConfiguration = configuration
         let exportCompanions = companions
+        Self.activeExportCount += 1
         isExporting = true
         completedPageCount = 0
         totalPageCount = exportConfiguration.selectedUnitIDs.count * exportConfiguration.pages.count
@@ -401,26 +403,26 @@ final class FigureExportWorkspace {
         successMessage = nil
         // Yield once so the independent composer window can display its
         // progress state before ImageRenderer begins its main-actor work.
-        exportTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await Task.yield()
+        exportTask = Task { @MainActor in
             defer {
+                Self.activeExportCount -= 1
                 self.isExporting = false
                 self.exportTask = nil
             }
+            await Task.yield()
             do {
                 let result = try await self.renderer.export(
                     configuration: exportConfiguration,
                     data: self.seed.data,
                     companions: exportCompanions,
-                    progress: { [weak self] progress in
-                        self?.completedPageCount = progress.completedPages
-                        self?.totalPageCount = progress.totalPages
+                    progress: { progress in
+                        self.completedPageCount = progress.completedPages
+                        self.totalPageCount = progress.totalPages
                     }
                 )
                 self.successMessage = "Exported \(result.pageCount) page(s) to \(result.outputURL.path)."
             } catch is CancellationError {
-                self.successMessage = "Figure export cancelled; no partial output was published."
+                self.successMessage = "Figure export cancelled. No partial output was published."
             } catch {
                 self.errorMessage = error.localizedDescription
             }

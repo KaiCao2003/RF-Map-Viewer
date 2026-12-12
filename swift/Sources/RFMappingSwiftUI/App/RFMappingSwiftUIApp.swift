@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct RFMappingCommandActions {
+    let documentID: UUID
     let exportFigures: () -> Void
     let exportDisplayed: () -> Void
     let previousUnit: () -> Void
@@ -22,23 +23,28 @@ struct RFMappingCommandActions {
     let toggleFilteredUnits: () -> Void
     let toggleOverlayLayer: (RFOverlayLayer?) -> Void
     let showInspector: () -> Void
-    let showSettings: () -> Void
+    let chooseCompanion: (RFMappingFileTypes.CompanionKind) -> Void
+    let clearTuning: (() -> Void)?
+    let canExport: Bool
     let reloadDocument: () -> Void
     let refreshROI: () -> Void
     let refreshFileLabels: () -> Void
+    let editFileLabels: (() -> Void)?
     let utilityEnvironment: (String) throws -> [String: String]
-    let closeDetectionSession: (URL) -> Void
+    let detection: DetectionToolSession
     let setOnlyADN: (Bool) -> Void
     let utilityArguments: (String) -> [String]
     let roiName: String
     let onlyADN: Bool
     let canAnnotateADN: Bool
+    let canFilterADN: Bool
     let visibleTabs: [PlotTab]
 }
 
 struct RFMappingOpenActions {
     let openRFMap: () -> Void
     let openRecent: (URL) -> Void
+    let showSettings: () -> Void
 }
 
 private struct RFMappingCommandKey: FocusedValueKey {
@@ -61,9 +67,10 @@ extension FocusedValues {
     }
 }
 
-@main
 struct RFMappingSwiftUIApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("Welcome to RF Map Viewer", id: "welcome") {
@@ -74,6 +81,19 @@ struct RFMappingSwiftUIApp: App {
         .windowBackgroundDragBehavior(.enabled)
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.presented)
+        .onChange(of: phase, initial: true) {
+            // macOS can send a positional file through the delegate and skip
+            // the welcome window entirely. Install the router at scene level.
+            let router = WindowRouter.shared
+            guard router.openWelcomeWindow == nil else { return }
+            router.openWelcomeWindow = { openWindow(id: "welcome") }
+            router.install { request in openWindow(id: "rf-map-document", value: request) }
+            Task { @MainActor in
+                if let command = await router.openAtLaunch() {
+                    ViewerAddOns.shared.openCommand(command, context: nil, openWindow: openWindow)
+                }
+            }
+        }
         .commands {
             RFMappingCommands()
         }
@@ -102,9 +122,9 @@ struct RFMappingSwiftUIApp: App {
 }
 
 private struct RFMappingWelcomeWindow: View {
-    @Environment(\.openWindow) private var openWindow
     @State private var isImporting = false
     @State private var isOpening = false
+    @State private var showSettings = false
 
     var body: some View {
         WelcomeWindowContent {
@@ -112,8 +132,13 @@ private struct RFMappingWelcomeWindow: View {
         }
             .background(WelcomeWindowRegistration(dismissImporter: { isImporting = false }))
             .focusedSceneValue(\.rfMappingOpenActions, RFMappingOpenActions(
-                openRFMap: { isImporting = true }, openRecent: openDocument
+                openRFMap: { isImporting = true }, openRecent: openDocument, showSettings: { showSettings = true }
             ))
+            .sheet(isPresented: $showSettings) {
+                ViewerSettingsView(store: RFMappingStore(
+                    loadDefault: false, discoverJSONChoices: false, discoverCompanions: false
+                ))
+            }
             .overlay {
                 if isOpening {
                     ZStack {
@@ -134,12 +159,6 @@ private struct RFMappingWelcomeWindow: View {
                     if (error as? CocoaError)?.code != .userCancelled {
                         NSAlert(error: error).runModal()
                     }
-                }
-            }
-            .task {
-                WindowRouter.shared.openWelcomeWindow = { openWindow(id: "welcome") }
-                WindowRouter.shared.install { request in
-                    openWindow(id: "rf-map-document", value: request)
                 }
             }
     }
@@ -191,6 +210,7 @@ private struct RFMappingWindow: View {
     @State private var store: RFMappingStore
     @State private var pairingCoordinator: DocumentSyncRegistry
     @State private var detection = DetectionToolSession()
+    @State private var labelDraft: FileLabelDraft?
     @State private var pairingWindowID: UUID
     @ObservedObject private var addons = ViewerAddOns.shared
     private let tabOwner: UUID?
@@ -224,9 +244,14 @@ private struct RFMappingWindow: View {
         }
         .frame(minWidth: 480, minHeight: 480)
         .navigationTitle(store.windowTitle)
+        .modifier(ROIEditingGuard(document: pairingWindowID))
+        .sheet(item: $labelDraft) { draft in
+            FileLabelEditor(draft: draft, registry: pairingCoordinator)
+        }
         .focusedSceneValue(\.rfMappingCommands, commandActions)
         .focusedSceneValue(\.rfMappingOpenActions, RFMappingOpenActions(
-            openRFMap: { store.isImporting = true }, openRecent: openDocument
+            openRFMap: { store.isImporting = true }, openRecent: openDocument,
+            showSettings: { store.isShowingSettings = true }
         ))
         .background {
             if store.hasData { WindowShortcutMonitor(actions: commandActions) }
@@ -237,6 +262,8 @@ private struct RFMappingWindow: View {
         }) {
             WindowRouter.shared.documentClosed(id: pairingWindowID)
             NativeDocumentWindows.shared.remove(pairingWindowID)
+            CorrelogramWindows.shared.close(document: pairingWindowID)
+            ROIEditorWindows.shared.close(document: pairingWindowID)
             detection.close()
             store.cancelPendingLoads()
             pairingCoordinator.unregister(id: pairingWindowID)
@@ -244,21 +271,29 @@ private struct RFMappingWindow: View {
         .onAppear {
             pairingCoordinator.register(store, id: pairingWindowID)
             if store.hasData { WindowRouter.shared.documentDidAppear() }
+            openLaunchUtility()
         }
-        .onChange(of: addons.installed["window_sync"] != nil, initial: true) { _, installed in
+        .onChange(of: store.isLoadingData) { _, loading in
+            if !loading { openLaunchUtility() }
+        }
+        .onChange(of: addons.isEnabled("window_sync"), initial: true) { _, installed in
             pairingCoordinator.setGroupControlsEnabled(installed)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if addons.installed["roi"] != nil { store.refreshROI() }
+            if addons.isEnabled("roi") { store.refreshROI(restorePreference: false) }
         }
-        .onChange(of: addons.installed["roi"] != nil) { _, installed in
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            detection.close()
+        }
+        .onChange(of: addons.isEnabled("roi")) { _, installed in
             if !installed && store.onlyADN { store.setOnlyADN(false) }
         }
-        .onChange(of: addons.installed["file_labels"] != nil) { _, _ in loadLegacyLabels() }
+        .onChange(of: addons.isEnabled("file_labels")) { _, _ in loadLegacyLabels() }
         .onChange(of: store.data.map(ObjectIdentifier.init), initial: true) { _, _ in
             detection.selectionChanged()
             loadLegacyLabels()
         }
+        .onChange(of: store.hasSelectedUnit) { _, _ in detection.selectionChanged() }
         .onChange(of: store.viewerSyncState) { _, state in
             detection.selectionChanged()
             pairingCoordinator.synchronizedStateDidChange(state, from: pairingWindowID)
@@ -272,17 +307,21 @@ private struct RFMappingWindow: View {
             }
         }
         .task {
-            WindowRouter.shared.install { request in
-                openWindow(id: "rf-map-document", value: request)
-            }
             if let initialURL, !store.hasData {
                 _ = await store.loadJSONAsync(initialURL)
             }
         }
     }
 
+    private func openLaunchUtility() {
+        guard store.hasData, !store.isLoadingData,
+              let request = WindowRouter.shared.takeLaunchUtility(for: pairingWindowID),
+              let id = request.utility, request.attach(to: store) else { return }
+        addons.openCommand(id, context: commandActions, openWindow: openWindow)
+    }
+
     private func loadLegacyLabels() {
-        guard addons.installed["file_labels"] != nil, let data = store.data,
+        guard addons.isEnabled("file_labels"), let data = store.data,
               data.metadata["rfmapFileLabels"] == nil else {
             store.legacyFileLabels = []
             return
@@ -297,6 +336,7 @@ private struct RFMappingWindow: View {
 
     private var commandActions: RFMappingCommandActions {
         RFMappingCommandActions(
+            documentID: pairingWindowID,
             exportFigures: openFigureExporter,
             exportDisplayed: store.prepareExport,
             previousUnit: { store.stepUnit(-1) },
@@ -319,26 +359,33 @@ private struct RFMappingWindow: View {
             toggleFilteredUnits: { store.setRFUnitQualityFilterEnabled(!store.rfFilterUnitsWithZeroBins) },
             toggleOverlayLayer: store.toggleOverlayLayer,
             showInspector: { store.inspectorRequest += 1 },
-            showSettings: { store.isShowingSettings = true },
+            chooseCompanion: store.chooseCompanion,
+            clearTuning: store.hdTuningURL == nil ? nil : store.clearHDTuning,
+            canExport: store.canExport,
             reloadDocument: { Task { await store.reloadDocument() } },
-            refreshROI: store.refreshROI,
+            refreshROI: { store.refreshROI() },
             refreshFileLabels: { [source = store.data?.url] in
                 if let source { pairingCoordinator.reloadFileLabels(for: source) }
             },
+            editFileLabels: store.hasData && !store.isLoadingData ? {
+                do { labelDraft = try FileLabelDraft(store: store) }
+                catch { store.errorMessage = error.localizedDescription }
+            } : nil,
             utilityEnvironment: { id in
                 let (start, end) = store.plotTimeBoundsMS()
                 var environment = ["RF_MAPPING_UTILITY_START_MS": String(start), "RF_MAPPING_UTILITY_END_MS": String(end),
                                    "RF_MAPPING_UTILITY_SUBTRACT": store.rfSubtractEnabled ? "1" : "0"]
-                environment["RF_MAPPING_UTILITY_UNIT_ID"] = store.selectedUnitID.map(String.init)
+                if store.hasSelectedUnit { environment["RF_MAPPING_UTILITY_UNIT_ID"] = store.selectedUnitID.map(String.init) }
                 if id == "detect_rf" { environment["RF_MAPPING_OVERLAY_CHANNEL"] = try detection.start(for: store).path }
                 return environment
             },
-            closeDetectionSession: { detection.close(ifCurrent: $0) },
+            detection: detection,
             setOnlyADN: store.setOnlyADN,
             utilityArguments: store.utilityArguments,
             roiName: store.roiName,
             onlyADN: store.onlyADN,
-            canAnnotateADN: store.adnSelectionURL != nil && store.adnProbeName != nil,
+            canAnnotateADN: store.adnSelectionURL != nil,
+            canFilterADN: store.adnSelectionURL != nil && store.adnProbeName != nil,
             visibleTabs: store.visibleTabs
         )
     }
@@ -436,16 +483,80 @@ struct WindowCloseObserver: NSViewRepresentable {
 }
 
 @MainActor
+extension ViewerAddOns {
+    func openCommand(_ item: ViewerAddOn, context: RFMappingCommandActions?, openWindow: OpenWindowAction) {
+        let workspaceID = context?.documentID
+        if item.id == "companions", item.origin.isEmpty {
+            CompanionGeneration.shared.open()
+            return
+        }
+        if item.id == "file_labels", item.origin.isEmpty, item.capabilities.contains("file_labels") {
+            context?.editFileLabels?()
+            return
+        }
+        if item.id == "roi", item.origin.isEmpty, let workspaceID {
+            Task { await ROIEditorWindows.shared.open(document: workspaceID) }
+            return
+        }
+        if item.origin.isEmpty, (item.id == "acg" && item.api_version == 7) || item.id == "ccg" {
+            CorrelogramWindows.shared.open(document: workspaceID, cross: item.id == "ccg")
+            return
+        }
+        if item.id == "window_sync" || item.id == "fast_switch" {
+            if let workspaceID = workspaceID ?? NativeDocumentWindows.shared.activeID {
+                DocumentSyncRegistry.shared.activateUtility(item.id, for: workspaceID)
+            }
+            return
+        }
+        Task {
+            if item.id == "detect_rf", context?.detection.activateIfOpen() == true { return }
+            let environment: [String: String]
+            do { environment = try context?.utilityEnvironment(item.id) ?? [:] }
+            catch { NSApp.presentError(error); return }
+            let channel = environment["RF_MAPPING_OVERLAY_CHANNEL"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+            await launch(item, arguments: context?.utilityArguments(item.id) ?? [], environment: environment,
+                                showProgress: { openWindow(id: "utility-addons") },
+                                onLaunch: { process in
+                                    if let channel { context?.detection.didLaunch(process, for: channel) }
+                                },
+                                onExit: {
+                                    if let channel { context?.detection.close(ifCurrent: channel) }
+                                    if item.id == "roi" { context?.refreshROI() }
+                                    if item.id == "file_labels" { context?.refreshFileLabels() }
+                                })
+        }
+    }
+
+    func openCommand(_ id: String, context: RFMappingCommandActions?, openWindow: OpenWindowAction) {
+        guard let item = installedCommands.first(where: { $0.id == id }) else {
+            NSApp.presentError(addOnError("Install a compatible \(id) command before launching it."))
+            return
+        }
+        if id == "roi" && context?.canAnnotateADN != true {
+            NSApp.presentError(addOnError("ROI annotation needs a recording in a session data folder."))
+            return
+        }
+        openCommand(item, context: context, openWindow: openWindow)
+    }
+}
+
+@MainActor
 private struct RFMappingCommands: Commands {
     @ObservedObject private var updates = DesktopUpdates.shared
     @ObservedObject private var addons = ViewerAddOns.shared
     @FocusedValue(\.workspaceDocumentID) private var workspaceID
     @FocusedValue(\.rfMappingCommands) private var actions
     @FocusedValue(\.rfMappingOpenActions) private var openActions
+    @FocusedValue(\.chooseFigureLayout) private var chooseFigureLayout
     @Environment(\.openWindow) private var openWindow
     @State private var recents = RecentDocuments.shared
 
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { openActions?.showSettings() }
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(openActions == nil)
+        }
         CommandGroup(after: .appInfo) {
             if updates.available {
                 Toggle("Auto Update", isOn: $updates.enabled)
@@ -484,26 +595,45 @@ private struct RFMappingCommands: Commands {
             Button("Reload") { actions?.reloadDocument() }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(actions == nil)
+            Button("Attach Probe Positions…") { actions?.chooseCompanion(.probe) }
+                .disabled(actions == nil)
+            Button("Attach Tuning Curve…") { actions?.chooseCompanion(.tuning) }
+                .disabled(actions == nil)
+            Button("Clear Tuning Curve") { actions?.clearTuning?() }
+                .disabled(actions?.clearTuning == nil)
             Divider()
             Button("Export Figures…") { actions?.exportFigures() }
                 .keyboardShortcut("e", modifiers: [.command])
-                .disabled(actions == nil)
+                .disabled(actions?.canExport != true)
             Button("Export Displayed CSV…") { actions?.exportDisplayed() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(actions == nil)
+                .disabled(actions?.canExport != true)
+            if let chooseFigureLayout {
+                Divider()
+                Button("Save Layout…") { chooseFigureLayout(true) }.keyboardShortcut("s")
+                Button("Load Layout…") { chooseFigureLayout(false) }
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
+            }
+            Divider()
+            // Handle the shortcut before AppKit's alternate Close command
+            // dispatches a separate close to each editor and its owner.
+            Button("Close All Windows", action: AppDelegate.closeAllWindows)
+                .keyboardShortcut("w", modifiers: [.command, .option])
         }
-
         CommandGroup(after: .windowArrangement) {
-            Button("Close All Windows") {
-                for window in NSApp.windows where window.isVisible || window.tabbedWindows?.count ?? 0 > 1 { window.performClose(nil) }
-            }.keyboardShortcut("w", modifiers: [.command, .option])
+            Button("Select Previous Document Tab") {
+                if let workspaceID { NativeDocumentWindows.shared.select(.previous, from: workspaceID) }
+            }.disabled(!hasDocumentTabs)
+            Button("Select Next Document Tab") {
+                if let workspaceID { NativeDocumentWindows.shared.select(.next, from: workspaceID) }
+            }.disabled(!hasDocumentTabs)
         }
 
         CommandMenu("Navigate") {
-            if addons.installed["fast_switch"] != nil {
+            if addons.isEnabled("fast_switch") {
                 Button(workspaceID.flatMap { DocumentSyncRegistry.shared.counterpart(for: $0)?.title } ?? "Switch ON/OFF Map") {
                     if let workspaceID { DocumentSyncRegistry.shared.switchCounterpart(from: workspaceID) }
-                }.keyboardShortcut("j", modifiers: .command)
+                }
                     .disabled(workspaceID.flatMap { DocumentSyncRegistry.shared.counterpart(for: $0)?.target } == nil)
                 Divider()
             }
@@ -525,21 +655,19 @@ private struct RFMappingCommands: Commands {
             .disabled(actions == nil)
         }
 
-        CommandMenu("View") {
+        CommandGroup(before: .toolbar) {
             Group {
                 ForEach(Array((actions?.visibleTabs ?? PlotTab.allCases).enumerated()), id: \.element) { index, tab in
                     Button("\(tab.rawValue) (\(index + 1))") { actions?.selectTab(index) }
                 }
                 Divider()
                 Button("Inspector…") { actions?.showInspector() }
-                Button("Settings…") { actions?.showSettings() }
-                    .keyboardShortcut(",", modifiers: .command)
-                if addons.installed["roi"] != nil {
+                if addons.isEnabled("roi") {
                     Toggle("Only \(actions?.roiName ?? "ROI")", isOn: Binding(
                         get: { actions?.onlyADN ?? false },
                         set: { actions?.setOnlyADN($0) }
                     ))
-                    .disabled(actions?.canAnnotateADN != true)
+                    .disabled(actions?.canFilterADN != true)
                 }
                 Menu("RF overlap") {
                     ForEach(RFOverlayLayer.allCases) { layer in
@@ -560,39 +688,30 @@ private struct RFMappingCommands: Commands {
         }
 
         CommandMenu("Utilities") {
+            let shortcuts = ViewerAddOn.shortcuts(for: addons.installedCommands)
             Button("Manage Add-ons…") { openWindow(id: "utility-addons") }
             if !addons.installedCommands.isEmpty { Divider() }
             ForEach(addons.installedCommands) { item in
                 Button(item.name + "…") {
-                    if item.id == "window_sync" || item.id == "fast_switch" {
-                        if let workspaceID = workspaceID ?? NativeDocumentWindows.shared.activeID {
-                            DocumentSyncRegistry.shared.activateUtility(item.id, for: workspaceID)
-                        }
-                        return
-                    }
-                    let context = actions
-                    Task {
-                        let environment: [String: String]
-                        do { environment = try context?.utilityEnvironment(item.id) ?? [:] }
-                        catch { NSApp.presentError(error); return }
-                        await addons.launch(item, arguments: context?.utilityArguments(item.id) ?? [], environment: environment,
-                                            showProgress: { openWindow(id: "utility-addons") },
-                                            onExit: {
-                                                if let directory = environment["RF_MAPPING_OVERLAY_CHANNEL"] {
-                                                    context?.closeDetectionSession(URL(fileURLWithPath: directory, isDirectory: true))
-                                                }
-                                                if item.id == "roi" { context?.refreshROI() }
-                                                if item.id == "file_labels" { context?.refreshFileLabels() }
-                                            })
-                    }
+                    addons.openCommand(item, context: actions, openWindow: openWindow)
                 }
-                .disabled(addons.busy != nil || (item.id == "roi" && actions?.canAnnotateADN != true) || (item.id == "detect_rf" && actions == nil))
+                .keyboardShortcut(shortcuts[item.id].map { KeyboardShortcut(KeyEquivalent($0), modifiers: .command) })
+                .disabled(addons.busy != nil || (item.id == "roi" && actions?.canAnnotateADN != true)
+                          || (item.id == "file_labels" && actions?.editFileLabels == nil)
+                          || (["window_sync", "fast_switch"].contains(item.id) && workspaceID == nil && NativeDocumentWindows.shared.activeID == nil)
+                          || (item.id == "detect_rf" && actions == nil))
             }
         }
 
         CommandGroup(after: .help) {
+            Link("Support Documentation", destination: URL(string: "https://research.kaicao.me/rfmapping/help")!)
             Button("RF Map Viewer Keyboard Shortcuts (?)") { showKeyboardShortcuts() }
         }
+    }
+
+    private var hasDocumentTabs: Bool {
+        guard let workspaceID else { return false }
+        return NativeDocumentWindows.shared.siblings(of: workspaceID).count > 1
     }
 }
 
@@ -618,6 +737,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidBecomeActive(_ notification: Notification) {
         ViewerAddOns.shared.reloadInstalled()
+    }
+
+    static func closeAllWindows() {
+        guard canCloseAllWindows() else { return }
+        ROIEditorWindows.shared.closeAfterConfirmation()
+        // Let owners observe editor dismissal before checking for unsaved work.
+        let windows = NSApp.windows.filter { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized || $0.tabbedWindows?.count ?? 0 > 1) }
+        DispatchQueue.main.async {
+            for window in windows { window.performClose(nil) }
+        }
+    }
+
+    private static func canCloseAllWindows() -> Bool {
+        guard FileLabelEditor.activeSaveCount == 0 else {
+            let alert = NSAlert()
+            alert.messageText = "Saving file labels"
+            alert.informativeText = "Wait for the RF file to finish saving."
+            alert.runModal()
+            return false
+        }
+        guard FigureExportWorkspace.activeExportCount == 0 else {
+            let alert = NSAlert()
+            alert.messageText = "Figure export is in progress"
+            alert.informativeText = "Wait for the export to finish or cancel it in the Figure Export Composer."
+            alert.runModal()
+            return false
+        }
+        return CompanionGeneration.shared.canClose() && ROIEditorWindows.shared.confirmQuit()
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Self.canCloseAllWindows() ? .terminateNow : .terminateCancel
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -729,6 +880,20 @@ private struct WindowShortcutMonitor: NSViewRepresentable {
             modifiers.remove(.function)
             let character = event.charactersIgnoringModifiers?.lowercased()
 
+            let primary = modifiers.subtracting(.shift)
+            if primary == .control || primary == .command {
+                if event.keyCode == 48 {
+                    return NativeDocumentWindows.shared.select(modifiers.contains(.shift) ? .previous : .next,
+                                                               from: actions.documentID)
+                }
+                if modifiers == primary, let character, let digit = Int(character), (1...9).contains(digit) {
+                    return NativeDocumentWindows.shared.select(.number(digit), from: actions.documentID)
+                }
+                if modifiers == .control && character == "t" {
+                    DocumentTabStrip.openTab(beside: actions.documentID)
+                    return true
+                }
+            }
             if modifiers.isEmpty {
                 switch event.keyCode {
                 case 123: actions.previousUnit(); return true
@@ -792,7 +957,12 @@ private func showKeyboardShortcuts() {
     Command-Shift-.   Show / hide filtered units
     Esc   Close waveform zoom, clear probe selection, then show full time range
     [ / ]   Previous / next unit
-    Command-O   Open RF map in a new window
+    Command-O   Open RF maps using your window or tab preference
+    Command-T   Open RF maps in new tabs
+    Command-1–8 / Command-9   Select a document tab / last tab
+    Control-Tab / Control-Shift-Tab   Next / previous document tab
+    Command-R   Reload the current recording and companions
+    Command-,   Open Settings
     Command-E   Open Figure Export Composer
     Shift-Command-E   Export displayed CSV matrix
     Command-W   Close current window

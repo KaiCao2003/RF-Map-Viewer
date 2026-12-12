@@ -2,88 +2,38 @@ import SwiftUI
 
 struct SidebarView: View {
     @Bindable var store: RFMappingStore
-    @Bindable var pairingCoordinator: DocumentSyncRegistry
-    let pairingWindowID: UUID
-    let openFigureExporter: () -> Void
+    let registry: DocumentSyncRegistry
+    let windowID: UUID
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                titleSection
-                Divider()
-                rfMapSection
-                Divider()
-                pairingSection
-                Divider()
+            VStack(alignment: .leading, spacing: 12) {
                 if store.displayDefaults.showProbe {
                     DisclosureGroup("Probe", isExpanded: Binding(get: { store.isProbeExpanded }, set: { store.probeExpanded = $0 })) {
                         ProbeSidebarSection(store: store)
                     }
+                    Divider()
                 }
-                Divider()
-                unitSection
-                Divider()
                 if store.showWaveform {
                     DisclosureGroup("Waveform", isExpanded: Binding(get: { store.isWaveformExpanded }, set: { store.waveformExpanded = $0 })) {
                         WaveformSidebarSection(store: store)
                     }
+                    Divider()
+                }
+                unitSection
+                Divider()
+                rfMapSection
+                ForEach(registry.syncNotes(for: windowID), id: \.self) { note in
+                    Text(note).font(.caption).foregroundStyle(.secondary)
                 }
                 Divider()
-                Button(store.showDisplayOptions ? "Hide (D)" : "Display Options (D)") {
-                    store.showDisplayOptions.toggle()
-                }
-                RFOverlayLayerControls(store: store)
-                if !store.activeResultLayers.isEmpty {
-                    SavedRFOverlayLegend(settings: store.displayDefaults, cells: store.savedOverlayCells,
-                                         resultOnly: store.selectedTab == .results)
-                }
-                if !store.savedResultInterval.isEmpty {
-                    Text("Saved " + store.savedResultInterval).font(.caption).foregroundStyle(.secondary)
-                }
-                if store.showDisplayOptions { displaySection }
-                Divider()
-                HStack {
-                    Button("Settings…") { store.isShowingSettings = true }
-                    Button("Inspector…") { store.inspectorRequest += 1 }
-                }
-                actionSection
-                shortcutHint
-                Spacer(minLength: 12)
+                Text(store.dataSummary)
+                    .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Button("Settings…") { store.isShowingSettings = true }
             }
             .padding(14)
         }
         .background(.bar)
-    }
-
-    private var pairingSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("Window pairing").font(.headline)
-            DocumentSyncControl(registry: pairingCoordinator, windowID: pairingWindowID)
-            ForEach(pairingCoordinator.syncNotes(for: pairingWindowID), id: \.self) { note in
-                Text(note).font(.caption).foregroundStyle(.secondary)
-            }
-            if addOns.installed["fast_switch"] != nil, let action = pairingCoordinator.counterpart(for: pairingWindowID) {
-                Button(action.title) { pairingCoordinator.switchCounterpart(from: pairingWindowID) }
-                    .disabled(action.target == nil).help(action.detail)
-            }
-        }
-    }
-    @ObservedObject private var addOns = ViewerAddOns.shared
-
-    private var titleSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("RF Map Viewer", systemImage: "waveform.path.ecg.rectangle")
-                .font(.system(size: 17, weight: .semibold))
-            if addOns.installed["file_labels"] != nil {
-                let labels = pairingCoordinator.fileLabels(for: pairingWindowID)
-                if !labels.isEmpty { Text(labels.joined(separator: "  ·  ")).font(.caption) }
-            }
-            Text(store.dataSummary)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(6)
-                .textSelection(.enabled)
-        }
     }
 
     private var rfMapSection: some View {
@@ -93,7 +43,9 @@ struct SidebarView: View {
                 get: { store.selectedJSONPath },
                 set: { path in
                     Task { @MainActor in
-                        _ = await store.loadJSONAsync(path: path)
+                        _ = await store.loadJSONAsync(path: path) {
+                            ROIEditorWindows.shared.close(document: windowID)
+                        }
                     }
                 }
             )) {
@@ -103,11 +55,6 @@ struct SidebarView: View {
             }
             .labelsHidden()
             .disabled(store.isAwaitingStartupDocument || store.isLoadingData)
-            HStack {
-                Button("Open…") { store.isImporting = true }
-                Button("Reload") { Task { await store.reloadDocument() } }
-                    .disabled(!store.hasData)
-            }.disabled(store.isLoadingData)
             integerControl(
                 title: "Tuning session",
                 value: Binding(
@@ -116,7 +63,7 @@ struct SidebarView: View {
                 ),
                 range: 1...999
             )
-            Text("Exact positive session; missing sessions do not fall back")
+            Text("Only the selected session is searched.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
@@ -124,42 +71,7 @@ struct SidebarView: View {
 
     private var unitSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Unit").font(.headline)
-            HStack(spacing: 6) {
-                Button { store.stepUnit(-1) } label: { Image(systemName: "chevron.left") }
-                    .help("Previous unit (← or [)")
-                    .disabled(store.navigationUnitIDs.isEmpty)
-
-                Picker("Unit", selection: Binding(
-                    get: { store.selectedUnitID ?? store.navigationUnitIDs.first ?? 0 },
-                    set: { store.selectUnitID($0) }
-                )) {
-                    if let unitID = store.selectedUnitID,
-                       !store.navigationUnitIDs.contains(unitID) {
-                        Text("N/A  cluster \(unitID)")
-                            .tag(unitID)
-                            .disabled(true)
-                    }
-                    if let data = store.data {
-                        ForEach(store.navigationUnitIDs, id: \.self) { unitID in
-                            if let index = data.unitIndex(forUnitID: unitID) {
-                                Text("\(String(format: "%03d", index))  cluster \(unitID)")
-                                    .tag(unitID)
-                            } else {
-                                Text("N/A  cluster \(unitID)")
-                                    .tag(unitID)
-                            }
-                        }
-                    }
-                }
-                .labelsHidden()
-                .disabled(store.navigationUnitIDs.isEmpty)
-
-                Button { store.stepUnit(1) } label: { Image(systemName: "chevron.right") }
-                    .help("Next unit (→ or ])")
-                    .disabled(store.navigationUnitIDs.isEmpty)
-            }
-
+            Text("Unit filter").font(.headline)
             Toggle(
                 "Hide units with zero-spike RF bins",
                 isOn: Binding(
@@ -191,12 +103,13 @@ struct SidebarView: View {
                 .lineLimit(4)
         }
     }
+}
 
-    private var displaySection: some View {
+struct DisplayOptionsView: View {
+    @Bindable var store: RFMappingStore
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Display").font(.headline)
-            Button("Save timing defaults") { store.saveTimingDefaults() }
-                .help("Save Sum, A − B windows and the active mode for new windows and Reset")
             Toggle("Invert Y (MATLAB flip)", isOn: $store.flipY)
 
             integerControl(
@@ -244,6 +157,11 @@ struct SidebarView: View {
                 }
             }
 
+            Divider()
+            RFOverlayLayerControls(store: store)
+            Divider()
+            Button("Save timing defaults") { store.saveTimingDefaults() }
+                .help("Save Sum and A − B windows and the active mode for new windows and Reset")
             DisclosureGroup("Advanced") {
                 Stepper(
                     "Delay response floor \(String(format: "%.0f", store.responseFloor))",
@@ -259,50 +177,21 @@ struct SidebarView: View {
             .foregroundStyle(.secondary)
         }
     }
+}
 
-    private func integerControl(
-        title: String,
-        value: Binding<Int>,
-        range: ClosedRange<Int>
-    ) -> some View {
-        HStack {
-            Text(title)
-            Spacer()
-            TextField(title, value: value, format: .number)
-                .multilineTextAlignment(.trailing)
-                .frame(width: 44)
-            Stepper(title, value: value, in: range)
-                .labelsHidden()
-        }
-    }
-
-    private var selectedCellSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Selected cell").font(.headline)
-            Text(store.displayedCellText)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-
-    private var actionSection: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Button("Export Figures…", action: openFigureExporter)
-                .disabled(!store.isUnitCacheComplete || store.locallyNavigableUnitIDs.isEmpty)
-            HStack {
-                Button("Export displayed CSV") { store.prepareExport() }
-                    .disabled(!store.hasSelectedUnit)
-                Button("Full range") { store.clearTimelineSelection() }
-                    .disabled(!store.hasTimeSelection)
-            }
-        }
-    }
-
-    private var shortcutHint: some View {
-        Text("←/→ unit   ↑/↓ timeline   1–4 views\nP rectangle/polar   ⇧P palette   Esc close/clear/full range")
-            .font(.caption)
-            .foregroundStyle(.tertiary)
+@MainActor
+private func integerControl(
+    title: String,
+    value: Binding<Int>,
+    range: ClosedRange<Int>
+) -> some View {
+    HStack {
+        Text(title)
+        Spacer()
+        TextField(title, value: value, format: .number)
+            .multilineTextAlignment(.trailing)
+            .frame(width: 44)
+        Stepper(title, value: value, in: range)
+            .labelsHidden()
     }
 }

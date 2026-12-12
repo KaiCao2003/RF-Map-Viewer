@@ -8,10 +8,12 @@ let package = Package(
         .macOS("15.0")
     ],
     products: [
-        .executable(name: "RFMappingSwiftUI", targets: ["RFMappingSwiftUI"])
+        .executable(name: "RFMappingSwiftUI", targets: ["ViewerLauncher"])
     ],
     targets: [
-        .executableTarget(name: "RFMappingSwiftUI", linkerSettings: [.linkedLibrary("z")]),
+        // Keep the async executable entry point out of SwiftPM's test runner.
+        .executableTarget(name: "ViewerLauncher", dependencies: ["RFMappingSwiftUI"]),
+        .target(name: "RFMappingSwiftUI", linkerSettings: [.linkedLibrary("z")]),
         .testTarget(
             name: "RFMappingSwiftUITests",
             dependencies: ["RFMappingSwiftUI"],

@@ -110,8 +110,13 @@ final class DocumentSyncRegistry {
 
     func store(for id: UUID) -> RFMappingStore? { windows[id]?.store }
 
+    var recordingInputs: [RecordingInput] {
+        windows.values.flatMap { $0.store?.recordingInputs ?? [] }
+    }
+
     func reloadFileLabels(for source: URL) {
-        for window in windows.values where window.store?.data?.url == source {
+        let canonical = source.standardizedFileURL.resolvingSymlinksInPath()
+        for window in windows.values where window.store?.data?.url.resolvingSymlinksInPath() == canonical {
             window.store?.refreshFileLabels()
         }
     }
@@ -198,20 +203,45 @@ final class DocumentSyncRegistry {
     }
 
     func setPartners(_ partners: Set<UUID>, for sourceID: UUID) {
-        guard groupControlsEnabled else { return }
+        guard groupControlsEnabled, windows[sourceID]?.store != nil else { return }
         let selected = partners.intersection(candidates(for: sourceID).map(\.id))
         if selected.isEmpty { leave(sourceID); return }
-        tabs.setPartners(selected, for: sourceID)
+        if groupNumber(for: sourceID) == nil { tabs.createDefault(including: sourceID) }
+        guard let group = groupNumber(for: sourceID) else { return }
+        let previous = self.partners(for: sourceID)
+        for id in previous.subtracting(selected) { moveToGroup(id, group: nil) }
+        for (id, _) in windows.sorted(by: { $0.value.number < $1.value.number })
+            where selected.contains(id) && !previous.contains(id) {
+            moveToGroup(id, group: group)
+        }
+        tabs.reveal(sourceID)
         reconcileGroups(from: sourceID)
     }
 
     func createGroup(name: String, color: TabGroupColor, for id: UUID) {
+        let peers = partners(for: id)
         tabs.create(name: name, color: color, including: id)
+        NativeDocumentWindows.shared.place(id, afterGroup: peers)
         reconcileGroups(from: id)
     }
 
     func assign(_ id: UUID, to group: Int?) {
+        moveToGroup(id, group: group)
+        reconcileGroups(from: id)
+    }
+
+    private func moveToGroup(_ id: UUID, group: Int?) {
+        guard groupNumber(for: id) != group else { return }
+        let peers = group.map(tabs.members(of:)) ?? partners(for: id)
         tabs.assign(id, to: group)
+        let native = NativeDocumentWindows.shared
+        native.place(id, afterGroup: peers)
+        if native.activeID == id { tabs.reveal(id) }
+    }
+
+    func move(_ id: UUID, onto target: UUID) {
+        tabs.assign(id, to: groupNumber(for: target))
+        NativeDocumentWindows.shared.move(id, onto: target)
         reconcileGroups(from: id)
     }
 

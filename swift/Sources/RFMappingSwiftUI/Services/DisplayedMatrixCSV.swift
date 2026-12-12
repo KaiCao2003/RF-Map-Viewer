@@ -9,6 +9,7 @@ struct DisplayedMatrixCSV {
     let timeResolutionMS: Double
     let displayRange: AxisGroup
     let timeBounds: (Double, Double)
+    let subtractBounds: (Double, Double)?
 
     func text() -> String {
         let header = [
@@ -24,13 +25,17 @@ struct DisplayedMatrixCSV {
             "display_x_bins", "display_y_bins", "smooth_radius", "flip_y", "palette", "source_json",
             "rf_subtract_enabled", "rf_subtract_start_ms", "rf_subtract_end_ms", "rf_window_operation"
         ]
-        var rows = [csvRow(header)]
+        var text = csvRow(header) + "\r\n"
+        let subtractStart = subtractBounds.map { String($0.0) } ?? ""
+        let subtractEnd = subtractBounds.map { String($0.1) } ?? ""
         for (displayY, yGroup) in plot.yGroups.enumerated() {
             for (displayX, xGroup) in plot.xGroups.enumerated() {
-                var occupancyValues: [Double] = []
+                var minimum = Double.infinity, maximum = -Double.infinity
                 for yIndex in yGroup.start...yGroup.end {
                     for xIndex in xGroup.start...xGroup.end {
-                        occupancyValues.append(data.occupancyTimeSeconds[yIndex][xIndex])
+                        let occupancy = data.occupancyTimeSeconds[yIndex][xIndex]
+                        minimum = min(minimum, occupancy)
+                        maximum = max(maximum, occupancy)
                     }
                 }
                 let value: String
@@ -40,8 +45,6 @@ struct DisplayedMatrixCSV {
                 } else {
                     value = ""
                 }
-                let occupancyMinimum = occupancyValues.min().map { String($0) } ?? ""
-                let occupancyMaximum = occupancyValues.max().map { String($0) } ?? ""
                 var fields = [
                     String(unitIndex), String(data.clusterID(for: unitIndex)),
                     String(yGroup.start), String(yGroup.start + 1),
@@ -49,7 +52,7 @@ struct DisplayedMatrixCSV {
                     String(xGroup.start), String(xGroup.start + 1),
                     String((data.xPositions[xGroup.start] + data.xPositions[xGroup.end]) / 2.0),
                     value, display.valueMode.rawValue, display.valueMode.unit,
-                    occupancyMinimum, occupancyMaximum,
+                    String(minimum), String(maximum),
                     matrixLabel, String(displayY), String(yGroup.start), String(yGroup.end),
                     String(yGroup.start + 1), String(yGroup.end + 1),
                     String(data.yPositions[yGroup.start]), String(data.yPositions[yGroup.end])
@@ -60,15 +63,15 @@ struct DisplayedMatrixCSV {
                     String(data.xPositions[xGroup.start]), String(data.xPositions[xGroup.end]),
                     "displayed", formatMS(timeResolutionMS),
                     String(displayRange.start), String(displayRange.end),
-                    String(timeBounds.0), String(timeBounds.1), String(display.xBins), String(display.yBins),
+                    String(timeBounds.0), String(timeBounds.1), String(plot.xGroups.count), String(plot.yGroups.count),
                     String(display.smoothRadius), display.flipY ? "True" : "False", display.rfMapPalette.name, data.url.path,
-                    display.rfSubtractEnabled ? "True" : "False", String(display.subtractRangeStartMS), String(display.subtractRangeEndMS),
+                    display.rfSubtractEnabled ? "True" : "False", subtractStart, subtractEnd,
                     display.rfSubtractEnabled ? "A - B" : "sum"
                 ]
-                rows.append(csvRow(fields))
+                text += csvRow(fields) + "\r\n"
             }
         }
-        return rows.joined(separator: "\r\n") + "\r\n"
+        return text
     }
 
     private func csvRow(_ fields: [String]) -> String {

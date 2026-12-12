@@ -211,6 +211,98 @@ final class IndexedRFArchiveTests: XCTestCase {
         XCTAssertEqual(data.loadedUnitIndices, [0])
     }
 
+    func testReloadStartsAtRecordedUnitAndBorrowsOnlyCompatiblePlots() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".rfmap")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let old = try RFMappingData(data: makeArchive(unitValues: [[1], [2], [3], [4], [5]]), url: file)
+        for index in 1..<old.nUnits { try old.cacheUnit(await old.loadUnit(at: index)) }
+        try makeArchive(unitValues: [[10], [20], [30], [40], [50]]).write(to: file)
+        let reload = try await RFMappingData.makeDecodeTask(url: file, preferredUnitID: 43).value
+        XCTAssertEqual(reload.loadedUnitIndices, [2])
+        XCTAssertEqual(reload.reloadOrder(startingAt: 2), [2, 1, 3, 0, 4])
+        XCTAssertEqual(reload.reloadOrder(startingAt: 4), [4, 3, 2, 1, 0])
+        XCTAssertTrue(reload.retainUnitsForReload(from: old))
+        XCTAssertEqual(reload.cachedUnitCount, 1)
+        XCTAssertEqual(reload.metrics(for: 2).totalSpikes, 30)
+        XCTAssertEqual(reload.metrics(for: 1).totalSpikes, 2)
+        XCTAssertEqual(reload.countMatrix(unitIndex: 1, start: 0, end: 0), [[2]])
+        XCTAssertEqual(try reload.rfMap(byUnitID: 42).spikeCounts, [[[2]]])
+        try reload.cacheUnit(await reload.loadUnit(at: 1))
+        XCTAssertEqual(reload.metrics(for: 1).totalSpikes, 20)
+        XCTAssertEqual(reload.countMatrix(unitIndex: 1, start: 0, end: 0), [[20]])
+        XCTAssertEqual(try reload.rfMap(byUnitID: 42).spikeCounts, [[[20]]])
+        XCTAssertEqual(old.metrics(for: 1).totalSpikes, 2)
+        let changed = try RFMappingData(data: makeArchive(unitValues: [[1, 2]], shape: [1, 2, 1]), url: file)
+        XCTAssertFalse(changed.retainUnitsForReload(from: old))
+    }
+
+    @MainActor
+    func testLaterInvalidUnitRollsBackEntireReloadThenRetryReplacesAllUnits() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".rfmap")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let old = try RFMappingData(data: makeArchive(unitValues: [[1], [2], [3]]), url: file)
+        for index in 1..<old.nUnits { try old.cacheUnit(await old.loadUnit(at: index)) }
+        let viewer = RFMappingStore(initialData: old, loadDefault: false, discoverJSONChoices: false,
+                                    discoverCompanions: false, unitQualityFilterEnabled: false,
+                                    preferences: UserDefaults(suiteName: UUID().uuidString)!)
+        viewer.selectUnitID(42)
+        viewer.palette = .inferno
+        let selection = viewer.viewerSyncState
+        try makeArchive(unitValues: [[10], [20], [-1]]).write(to: file)
+        do {
+            _ = try await ViewerCommand.checkRecording(file)
+            XCTFail("A command-line check must also read the final indexed unit.")
+        } catch {
+            XCTAssertFalse(error.localizedDescription.isEmpty)
+        }
+        await viewer.reloadDocument()
+        XCTAssertTrue(viewer.data === old)
+        XCTAssertEqual(viewer.viewerSyncState, selection)
+        XCTAssertEqual(viewer.data?.counts, [[[[1]]], [[[2]]], [[[3]]]])
+        XCTAssertNotNil(viewer.errorMessage)
+        XCTAssertNil(viewer.reloadProgress)
+        XCTAssertFalse(viewer.isReloading)
+        try makeArchive(unitValues: [[10], [20], [30]]).write(to: file, options: .atomic)
+        let report = try await ViewerCommand.checkRecording(file)
+        XCTAssertTrue(report.contains("3 units"))
+        await viewer.reloadDocument()
+        XCTAssertEqual(viewer.data?.counts, [[[[10]]], [[[20]]], [[[30]]]])
+        XCTAssertEqual(viewer.viewerSyncState, selection)
+        XCTAssertTrue(viewer.canExport)
+        XCTAssertNil(viewer.errorMessage)
+    }
+
+    func testFileLabelsPreserveOtherEntriesAndInvalidateOpenIndexedReaders() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var members = try makeEntries(unitValues: [[125], [42]], metadataOverrides: ["nested": ["rfmapFileLabels": ["keep"]]])
+        members.append(("future", npy(dtype: "<u2", shape: [2], bytes: Data([0, 1, 2, 3]))))
+        members.swapAt(0, 3)
+        for wide in [false, true] {
+            let path = folder.appendingPathComponent(wide ? "wide.json" : "indexed.rfmap")
+            try zip(members, zip64: wide).write(to: path)
+            let old = try IndexedRFArchive(url: path)
+            let before = try old.array(named: "metadata").bytes
+            for labels in [["Reviewed", "β"], ["Updated"], []] {
+                let loaded = try RFMappingData(url: path)
+                let source = try XCTUnwrap(loaded.sourceVersion)
+                try source.saveLabels(indexed: true, previous: RFFileLabels.embedded(in: loaded), labels: labels)
+                XCTAssertThrowsError(try old.verifySource())
+                XCTAssertFalse(source.unchanged)
+                let updated = try RFMappingData(url: path)
+                XCTAssertEqual(try RFFileLabels.embedded(in: updated), labels)
+                let archive = try IndexedRFArchive(url: path)
+                XCTAssertEqual(old.arrayNames, archive.arrayNames)
+                for (name, body) in members where name != "metadata" {
+                    XCTAssertEqual(try archive.array(named: name).bytes, try RFNPYArray(data: body).bytes)
+                }
+            }
+            let after = try IndexedRFArchive(url: path).array(named: "metadata").bytes
+            XCTAssertEqual(after, Data("{\"rfmapFileLabels\":[],".utf8) + before.dropFirst())
+        }
+    }
+
     private func makeArchive(
         unitValues: [[Double]], shape: [Int] = [1, 1, 1],
         occupancy: [Double]? = nil, zip64: Bool = false
@@ -259,17 +351,6 @@ final class IndexedRFArchiveTests: XCTestCase {
         var data = Data()
         for value in values { data.appendLE(value.bitPattern) }
         return data
-    }
-
-    private func npy(dtype: String, shape: [Int], bytes: Data) -> Data {
-        var header = "{'descr': '\(dtype)', 'fortran_order': False, 'shape': ("
-            + shape.map(String.init).joined(separator: ", ") + (shape.isEmpty ? "), }" : ",), }")
-        header += String(repeating: " ", count: (64 - (10 + header.utf8.count + 1) % 64) % 64) + "\n"
-        var result = Data([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0])
-        result.appendLE(UInt16(header.utf8.count))
-        result.append(Data(header.utf8))
-        result.append(bytes)
-        return result
     }
 
     private func zip(_ entries: [(String, Data)], zip64: Bool = false, corruptCRC: Bool = false) -> Data {
@@ -339,6 +420,17 @@ final class IndexedRFArchiveTests: XCTestCase {
         result.appendLE(UInt16(0))
         return result
     }
+}
+
+func npy(dtype: String, shape: [Int], bytes: Data) -> Data {
+    var header = "{'descr': '\(dtype)', 'fortran_order': False, 'shape': ("
+        + shape.map(String.init).joined(separator: ", ") + (shape.isEmpty ? "), }" : ",), }")
+    header += String(repeating: " ", count: (64 - (10 + header.utf8.count + 1) % 64) % 64) + "\n"
+    var result = Data([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0])
+    result.appendLE(UInt16(header.utf8.count))
+    result.append(Data(header.utf8))
+    result.append(bytes)
+    return result
 }
 
 private extension Data {

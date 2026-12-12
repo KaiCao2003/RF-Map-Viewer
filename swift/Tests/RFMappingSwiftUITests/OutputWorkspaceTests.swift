@@ -96,6 +96,8 @@ final class OutputWorkspaceTests: XCTestCase {
         tool.contributes = ["output_workspace"]
         XCTAssertFalse(tool.compatible)
         tool.api_version = 7
+        XCTAssertTrue(tool.compatible)
+        tool.api_version = 8
         XCTAssertFalse(tool.compatible)
         let duplicates = try JSONSerialization.data(withJSONObject: ["schema": 3, "addons": [entry, entry]])
         XCTAssertThrowsError(try AddOnRepository.decodeSource(duplicates, from: source))

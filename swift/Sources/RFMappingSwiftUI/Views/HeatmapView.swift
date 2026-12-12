@@ -79,9 +79,9 @@ struct HeatmapView: View {
     private var title: String {
         switch kind {
         case .rf:
-            return "2D RF map - \(store.currentMatrixLabel())"
+            return "RF map · \(store.plotWindowLabel)"
         case .results:
-            return "Saved RF results · \(store.savedResultInterval)"
+            return store.resultsPlotTitle
         case .delay:
             return "Delay map - peak displayed bin center"
         }

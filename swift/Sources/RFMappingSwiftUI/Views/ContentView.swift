@@ -10,11 +10,18 @@ struct ContentView: View {
     let openRFMaps: ([URL]) -> Void
     @State private var inspectorWindow: NSWindow?
     @State private var showCompactSidebar = false
+    @State private var sidebarVisible = true
 
     var body: some View {
         viewerContent
         .preferredColorScheme(.light)
         .sheet(isPresented: $store.isShowingSettings) { ViewerSettingsView(store: store) }
+        .sheet(isPresented: Binding(
+            get: { pairingCoordinator.pickerDocument == pairingWindowID },
+            set: { if !$0 { pairingCoordinator.pickerDocument = nil } }
+        )) {
+            DocumentSyncSheet(registry: pairingCoordinator, windowID: pairingWindowID)
+        }
         .onChange(of: store.inspectorRequest) { _, _ in showInspector() }
         .onDisappear { inspectorWindow?.close(); inspectorWindow = nil }
         .overlay {
@@ -42,16 +49,6 @@ struct ContentView: View {
                 if (error as? CocoaError)?.code != .userCancelled {
                     store.errorMessage = error.localizedDescription
                 }
-            }
-        }
-        .fileExporter(
-            isPresented: $store.isExporting,
-            document: store.exportDocument,
-            contentType: .rfCSV,
-            defaultFilename: store.exportFilename
-        ) { result in
-            if case .failure(let error) = result {
-                store.errorMessage = error.localizedDescription
             }
         }
         .alert(
@@ -89,31 +86,39 @@ struct ContentView: View {
 
     private var viewerContent: some View {
         GeometryReader { geometry in
-            if geometry.size.width >= 1060 {
-                HStack(spacing: 0) {
-                    sidebar
+            let narrow = geometry.size.width < 970
+            let pinned = !narrow && sidebarVisible && store.hasData
+            let contentWidth = geometry.size.width - (pinned ? 301 : 0)
+            VStack(spacing: 0) {
+                if store.hasData {
+                    DocumentToolbar(
+                        store: store, registry: pairingCoordinator, windowID: pairingWindowID,
+                        compact: geometry.size.width < 910,
+                        toggleSidebar: {
+                            if narrow { showCompactSidebar.toggle() }
+                            else { sidebarVisible.toggle() }
+                        }, openOutput: openFigureExporter, sidebarPresented: $showCompactSidebar
+                    )
                     Divider()
-                    mainContent
                 }
-            } else {
-                VStack(alignment: .leading, spacing: 0) {
-                    Button { showCompactSidebar.toggle() } label: {
-                        Label("Sidebar", systemImage: "sidebar.left")
+                HStack(spacing: 0) {
+                    if pinned {
+                        SidebarView(store: store, registry: pairingCoordinator, windowID: pairingWindowID)
+                            .frame(width: 300)
+                        Divider()
                     }
-                    .padding(6)
-                    .popover(isPresented: $showCompactSidebar) {
-                        sidebar.frame(height: min(660, geometry.size.height - 30))
-                    }
-                    mainContent
+                    mainContent(width: contentWidth)
                 }
             }
+            .onChange(of: narrow) { _, _ in showCompactSidebar = false }
         }
-    }
-
-    private var sidebar: some View {
-        SidebarView(store: store, pairingCoordinator: pairingCoordinator,
-                    pairingWindowID: pairingWindowID, openFigureExporter: openFigureExporter)
-            .frame(width: 318)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !urls.isEmpty, urls.allSatisfy({ $0.isFileURL && (RFMappingFileTypes.isRFMappingURL($0)
+                || RFMappingFileTypes.companionKind($0) != nil) }) else { return false }
+            openRFMaps(urls)
+            return true
+        }
     }
 
     private var hoverContext: HoverContext {
@@ -140,19 +145,13 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private var mainContent: some View {
+    private func mainContent(width: CGFloat) -> some View {
         if store.isAwaitingStartupDocument {
             ProgressView("Opening RF mapping data…")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if store.hasData {
             VStack(spacing: 0) {
-                HeaderView(store: store)
-                Divider()
-                ViewThatFits(in: .horizontal) {
-                    PlotControlBar(store: store)
-                    ScrollView(.horizontal) { PlotControlBar(store: store).fixedSize(horizontal: true, vertical: false) }
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                PlotControlBar(store: store, width: width)
                 Divider()
                 if store.hasSelectedUnit {
                     PlotTabsView(store: store)
@@ -162,14 +161,23 @@ struct ContentView: View {
                 } else {
                     unavailableUnitContent
                 }
+                if store.hasSelectedUnit {
+                    DocumentStatusBar(store: store, registry: pairingCoordinator, windowID: pairingWindowID)
+                }
                 if let stage = store.loadingStage {
                     HStack(spacing: 10) {
                         Spacer()
                         Text(stage).font(.caption)
-                        ProgressView().controlSize(.small)
+                        if let progress = store.reloadProgress {
+                            Text("\(progress.loaded) / \(progress.total) units").font(.caption.monospacedDigit())
+                            ProgressView(value: Double(progress.loaded), total: Double(progress.total))
+                                .frame(width: 120)
+                        } else {
+                            ProgressView().controlSize(.small)
+                        }
                     }.padding(8)
                 }
-                if let data = store.data, data.isIndexed, !store.isUnitCacheComplete {
+                if let data = store.data, data.isIndexed, !store.isReloading, !store.isUnitCacheComplete {
                     HStack(spacing: 10) {
                         Spacer()
                         if let message = store.unitCacheError {
@@ -286,197 +294,158 @@ private struct HoverContext: Hashable {
     let selectedTab: PlotTab
 }
 
-private struct HeaderView: View {
-    @Bindable var store: RFMappingStore
+private struct DocumentStatusBar: View {
+    let store: RFMappingStore
+    let registry: DocumentSyncRegistry
+    let windowID: UUID
+    @ObservedObject private var addOns = ViewerAddOns.shared
 
     var body: some View {
+        let spatialRF = store.selectedTab == .rf || store.selectedTab == .results
+        let labels = addOns.isEnabled("file_labels") ? registry.fileLabels(for: windowID) : []
         VStack(alignment: .leading, spacing: 3) {
-            Text(store.headerTitle)
-                .font(.system(size: 17, weight: .semibold))
-            Text(store.statusText)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+            if spatialRF && !store.activeResultLayers.isEmpty {
+                let cells = store.savedOverlayCells
+                HStack {
+                    if !cells.isEmpty {
+                        SavedRFOverlayLegend(settings: store.displayDefaults, cells: cells,
+                                             resultOnly: store.selectedTab == .results)
+                    }
+                    let status = store.savedResultStatus
+                    Text(status).lineLimit(2).help(status)
+                    Spacer(minLength: 0)
+                    Button("Details") { store.inspectorRequest += 1 }.buttonStyle(.link)
+                }
+            }
+            if !labels.isEmpty {
+                let text = labels.joined(separator: "  ·  ")
+                Label(text, systemImage: "tag").lineLimit(1).help(text)
+            }
+            Text(store.statusText).lineLimit(1).truncationMode(.middle).help(store.statusText)
         }
+        .font(.caption)
+        .foregroundStyle(.black)
+        .padding(.horizontal, 12).padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .background(Color.white)
+    }
+}
+
+struct PlotMetricControls: View {
+    @Bindable var store: RFMappingStore
+    let stacked: Bool
+
+    var body: some View {
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 14))
+        layout {
+            Picker("Value", selection: Binding(get: { store.valueMode }, set: store.setValueMode)) {
+                ForEach(ResponseValueMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                        .disabled(mode == .meanFiringRate && store.data?.supportsMeanFiringRate != true)
+                }
+            }.fixedSize()
+            HStack(spacing: 4) {
+                Text("Bin (ms)")
+                let bin = Binding(get: { store.timeResolutionMS }, set: store.setTimeResolution)
+                TextField("Time bin (ms)", value: bin, format: .number.precision(.fractionLength(0...3)))
+                    .multilineTextAlignment(.trailing).frame(width: 58)
+                Stepper("Time bin", value: bin, in: store.baseBinMS()...store.totalTimeMS(), step: store.baseBinMS())
+                    .labelsHidden()
+            }
+            Toggle("Polar layout", isOn: Binding(
+                get: { store.spatialPlotFormat == .polar },
+                set: { store.spatialPlotFormat = $0 ? .polar : .rectangular }
+            ))
+            .help("Switch between rectangular and polar maps (P)")
+        }
     }
 }
 
 private struct PlotControlBar: View {
     @Bindable var store: RFMappingStore
+    let width: CGFloat
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 12) {
-                LabeledContent("Value") {
-                    Picker("Value", selection: Binding(
-                        get: { store.valueMode },
-                        set: { store.setValueMode($0) }
-                    )) {
-                        ForEach(ResponseValueMode.allCases) { mode in
-                            Text(mode.rawValue)
-                                .tag(mode)
-                                .disabled(mode == .meanFiringRate && store.data?.supportsMeanFiringRate != true)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 190)
-                }
-
-                Divider().frame(height: 24)
-
-                compactTimeControl(
-                    title: "Time resolution",
-                    normalizedValue: Binding(
-                        get: { store.timeResolutionMS },
-                        set: store.setTimeResolution
-                    ),
-                    range: store.baseBinMS()...store.totalTimeMS(),
-                    step: store.baseBinMS()
-                )
-
-                Divider().frame(height: 24)
-
-                Toggle("Polar layout", isOn: Binding(
-                    get: { store.spatialPlotFormat == .polar },
-                    set: { store.spatialPlotFormat = $0 ? .polar : .rectangular }
-                ))
-                .toggleStyle(.switch)
-                .help("Off: rectangular spatial maps. On: polar spatial maps.")
-
-                Spacer(minLength: 0)
+        let narrow = width < 670
+        VStack(alignment: .leading, spacing: 5) {
+            if !narrow {
+                PlotMetricControls(store: store, stacked: false)
             }
-
-            Group {
-            switch store.selectedTab {
-            case .rf:
-                HStack(spacing: 8) {
-                    Toggle("A − B (-)", isOn: Binding(
-                        get: { store.rfSubtractEnabled }, set: store.setRFSubtractEnabled
-                    ))
-                    .toggleStyle(.button)
-                    Text(store.rfSubtractEnabled ? "A (ms)" : "RF sum (ms)")
-                        .foregroundStyle(.secondary)
-                    compactTimeControl(
-                        title: "Start",
-                        normalizedValue: Binding(
-                            get: { store.plotRangeStartMS },
-                            set: { store.plotRangeStartMS = $0; store.normalizePlotTimeRange() }
-                        ),
-                        range: store.timeAxisStartMS()...store.timeAxisEndMS(),
-                        step: store.baseBinMS(),
-                        showTitle: false,
-                        showUnit: false
-                    )
-                    Text("to").foregroundStyle(.secondary)
-                    compactTimeControl(
-                        title: "End",
-                        normalizedValue: Binding(
-                            get: { store.plotRangeEndMS },
-                            set: { store.plotRangeEndMS = $0; store.normalizePlotTimeRange() }
-                        ),
-                        range: store.timeAxisStartMS()...store.timeAxisEndMS(),
-                        step: store.baseBinMS(),
-                        showTitle: false,
-                        showUnit: false
-                    )
+            HStack(spacing: narrow ? 5 : 8) {
+                switch store.selectedTab {
+                case .rf:
+                    Toggle("A − B", isOn: Binding(get: { store.rfSubtractEnabled }, set: store.setRFSubtractEnabled))
+                        .toggleStyle(.button).help("Subtract RF windows (-)")
+                    Text(store.rfSubtractEnabled ? "A" : "Sum")
+                    window("A", start: $store.plotRangeStartMS, end: $store.plotRangeEndMS, compact: narrow)
                     if store.rfSubtractEnabled {
                         Text("− B")
-                        compactTimeControl(
-                            title: "B start", normalizedValue: Binding(
-                                get: { store.subtractRangeStartMS },
-                                set: { store.subtractRangeStartMS = $0; store.normalizePlotTimeRange() }
-                            ), range: store.timeAxisStartMS()...store.timeAxisEndMS(),
-                            step: store.baseBinMS(), showTitle: false, showUnit: false
-                        )
-                        Text("to").foregroundStyle(.secondary)
-                        compactTimeControl(
-                            title: "B end", normalizedValue: Binding(
-                                get: { store.subtractRangeEndMS },
-                                set: { store.subtractRangeEndMS = $0; store.normalizePlotTimeRange() }
-                            ), range: store.timeAxisStartMS()...store.timeAxisEndMS(),
-                            step: store.baseBinMS(), showTitle: false, showUnit: false
-                        )
+                        window("B", start: $store.subtractRangeStartMS, end: $store.subtractRangeEndMS, compact: narrow)
                     }
+                    Text("ms").foregroundStyle(.secondary)
                     Button("Reset") { store.resetPlotRangeToDefault() }
-                        .help("Restore saved timing defaults for the active mode")
-                    Text("Timeline: full axis")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Spacer(minLength: 0)
-                }
-            case .results:
-                HStack {
+                        .help("Restore saved RF windows for the active mode")
+                case .results:
                     Picker("Saved detection", selection: $store.resultsMode) {
                         ForEach([RFOverlayMode.twoD, .oneD, .both]) { Text($0.rawValue).tag($0) }
-                    }
+                    }.fixedSize()
                     Picker("Polarity", selection: $store.resultsPolarity) {
-                        ForEach(RFResultPolarity.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    Text(store.savedResultStatus).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Reload") { Task { await store.reloadDocument() } }
-                        .disabled(store.isLoadingData)
-                    Button("Inspector…") { store.inspectorRequest += 1 }
-                }
-            case .delayRGB:
-                HStack(spacing: 8) {
+                        ForEach(RFResultPolarity.allCases) { Text($0.rawValue.capitalized).tag($0) }
+                    }.fixedSize()
+                case .delayRGB:
                     Toggle("RGB composite", isOn: Binding(
                         get: { store.delayRGBMode == .rgb },
                         set: { store.delayRGBMode = $0 ? .rgb : .delay }
-                    ))
-                    .toggleStyle(.switch)
-                    .help("Off: delay only. On: RGB response/delay/entropy composite.")
-                    Text("Off: Delay   On: RGB")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Spacer(minLength: 0)
-                }
-            case .timeline:
-                HStack(spacing: 8) {
-                    Text("Timeline always shows the full time axis")
+                    )).toggleStyle(.switch)
+                    Text(store.delayRGBMode == .rgb ? "Response, delay and entropy" : "Peak bin delay")
                         .foregroundStyle(.secondary)
+                case .timeline:
+                    Text("Full time axis").foregroundStyle(.secondary)
                     Button("Clear selection") { store.clearTimelineSelection() }
                         .disabled(!store.hasTimeSelection)
-                    Spacer(minLength: 0)
                 }
-            }
-            }.frame(height: 28)
+                Spacer(minLength: 0)
+                if narrow && !(store.selectedTab == .rf && store.rfSubtractEnabled) {
+                    Text(store.valueMode.unit).foregroundStyle(.secondary)
+                        .help("Change the metric and time bin in Display (D)")
+                }
+            }.frame(height: 22)
         }
         .controlSize(.small)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, narrow ? 7 : 12)
+        .padding(.vertical, 5)
         .background(.bar)
     }
 
-    private func compactTimeControl(
-        title: String,
-        normalizedValue: Binding<Double>,
-        range: ClosedRange<Double>,
-        step: Double,
-        showTitle: Bool = true,
-        showUnit: Bool = true
-    ) -> some View {
+    private func window(_ name: String, start: Binding<Double>, end: Binding<Double>, compact: Bool) -> some View {
         HStack(spacing: 4) {
-            if showTitle {
-                Text(title).foregroundStyle(.secondary)
+            field("\(name) start", value: start, compact: compact)
+            Text("–").fixedSize()
+            field("\(name) end", value: end, compact: compact)
+        }
+    }
+
+    private func field(_ name: String, value: Binding<Double>, compact: Bool) -> some View {
+        let normalized = Binding(get: { value.wrappedValue }, set: { time in
+            value.wrappedValue = time
+            store.normalizePlotTimeRange()
+        })
+        return HStack(spacing: 3) {
+            TextField(name, value: normalized, format: .number.precision(.fractionLength(0...3)))
+                .multilineTextAlignment(.trailing).frame(width: compact ? 48 : 58)
+                .accessibilityLabel("RF window \(name) in milliseconds")
+            if !compact {
+                Stepper(name, value: normalized, in: store.timeAxisStartMS()...store.timeAxisEndMS(),
+                        step: store.baseBinMS()).labelsHidden()
             }
-            TextField(title, value: normalizedValue, format: .number.precision(.fractionLength(0...3)))
-                .multilineTextAlignment(.trailing)
-                .frame(width: 58)
-            if showUnit {
-                Text("ms").foregroundStyle(.secondary)
-            }
-            Stepper(title, value: normalizedValue, in: range, step: step)
-                .labelsHidden()
         }
     }
 }
 
 private struct PlotTabsView: View {
     @Bindable var store: RFMappingStore
+    @State private var tuningPopover = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -494,32 +463,42 @@ private struct PlotTabsView: View {
                 switch store.selectedTab {
                 case .rf, .results:
                     GeometryReader { geometry in
-                    let stacked = store.isTuningExpanded && (store.displayDefaults.tuningLayout == .stacked || geometry.size.width < 780)
-                    let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
-                    layout {
-                        Group {
-                            if store.spatialPlotFormat == .polar {
-                                PolarMapView(store: store, kind: store.selectedTab == .results ? .results : .rf)
-                            } else {
-                                HeatmapView(store: store, kind: store.selectedTab == .results ? .results : .rf)
-                            }
-                        }
-                        .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
-                        if store.displayDefaults.showTuning {
-                            if store.isTuningExpanded {
-                                HDTuningCompanionView(store: store)
-                                    .frame(minWidth: stacked ? 460 : 260,
-                                           maxWidth: stacked ? .infinity : 420,
-                                           minHeight: stacked ? 240 : 0,
-                                           maxHeight: .infinity)
-                            } else {
-                                Button { store.tuningExpanded = true } label: {
-                                    Label("HD tuning", systemImage: "sidebar.right")
+                        let stacked = store.displayDefaults.tuningLayout == .stacked || geometry.size.width < 770
+                        let fits = !stacked || geometry.size.height >= 510
+                        let expanded = store.displayDefaults.showTuning && store.isTuningExpanded && fits
+                        let layout = expanded && stacked
+                            ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                        layout {
+                            Group {
+                                if store.spatialPlotFormat == .polar {
+                                    PolarMapView(store: store, kind: store.selectedTab == .results ? .results : .rf)
+                                } else {
+                                    HeatmapView(store: store, kind: store.selectedTab == .results ? .results : .rf)
                                 }
-                                .padding(8)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            if expanded {
+                                Divider()
+                                HDTuningCompanionView(store: store)
+                                    .frame(width: stacked ? nil : min(420, geometry.size.width * 0.4),
+                                           height: stacked ? min(350, geometry.size.height * 0.43) : nil)
+                            } else if store.displayDefaults.showTuning {
+                                Button {
+                                    if fits { store.tuningExpanded = true }
+                                    else { tuningPopover.toggle() }
+                                } label: {
+                                    Image(systemName: "sidebar.right")
+                                }
+                                .help("Show HD tuning curve")
+                                .accessibilityLabel("Show HD tuning curve")
+                                .buttonStyle(.borderless)
+                                .padding(6)
+                                .popover(isPresented: $tuningPopover) {
+                                    HDTuningCompanionView(store: store, close: { tuningPopover = false })
+                                        .frame(width: 380, height: 360)
+                                }
                             }
                         }
-                    }
                     }
                 case .delayRGB:
                     if store.delayRGBMode == .rgb {

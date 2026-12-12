@@ -36,6 +36,39 @@ final class DocumentReloadTests: XCTestCase {
             .write(to: url)
     }
 
+    func testHiddenCompanionsLoadWhenShownAndRespectExplicitClear() async throws {
+        let root = try directory().appendingPathComponent("261019_1/data")
+        let url = root.appendingPathComponent("rfmapping/ProbeA/regular.rfmap")
+        let tuning = root.appendingPathComponent("tuning_curves/ProbeA/tuning_curves.tc")
+        try writeRF(url)
+        try FileManager.default.createDirectory(at: tuning.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try writeTuning(tuning, rate: 3)
+        let preferences = UserDefaults(suiteName: UUID().uuidString)!
+        let setup = try store(url, preferences: preferences)
+        var draft = setup.settingsDraft
+        draft.display.showTuning = false
+        draft.showWaveform = false
+        setup.saveSettings(draft)
+        let viewer = RFMappingStore(initialData: try RFMappingData(url: url), loadDefault: false,
+                                    discoverJSONChoices: false, preferences: preferences)
+        XCTAssertNil(viewer.hdTuningURL)
+        XCTAssertNil(viewer.waveformError)
+        draft.display.showTuning = true
+        viewer.saveSettings(draft)
+        await viewer.waitForCompanionDiscovery()
+        XCTAssertEqual(viewer.hdTuningURL?.resolvingSymlinksInPath(), tuning.resolvingSymlinksInPath())
+        viewer.clearHDTuning()
+        viewer.setShowWaveform(true)
+        await viewer.waitForCompanionDiscovery()
+        XCTAssertNotNil(viewer.waveformError)
+        XCTAssertNil(viewer.hdTuningURL)
+        viewer.setTuningSessionIndex(2)
+        XCTAssertTrue(viewer.setHDTuningURL(tuning))
+        await viewer.waitForCompanionDiscovery()
+        XCTAssertEqual(viewer.hdTuningURL, tuning.standardizedFileURL)
+        XCTAssertNil(viewer.hdTuningError)
+    }
+
     func testReloadReadsUpdatedCountsAndPreservesRecordedUnitControlsAndADN() async throws {
         let url = try directory().appendingPathComponent("261019_1/data/rfmapping/ProbeA/new.rfmap")
         try writeRF(url)
@@ -128,6 +161,35 @@ final class DocumentReloadTests: XCTestCase {
         XCTAssertNotNil(viewer.probeGeometryError)
     }
 
+    func testTuningClearedOrReplacedDuringReloadStaysSelectedInFigureStudio() async throws {
+        let root = try directory()
+        let url = root.appendingPathComponent("new.rfmap")
+        let first = root.appendingPathComponent("first.tc")
+        let second = root.appendingPathComponent("second.tc")
+        try writeRF(url)
+        try writeTuning(first, rate: 1)
+        try writeTuning(second, rate: 2)
+        for replacement in [second, nil] {
+            let viewer = try store(url)
+            XCTAssertTrue(viewer.setHDTuningURL(first))
+            withObservationTracking {
+                _ = viewer.isLoadingData
+            } onChange: {
+                MainActor.assumeIsolated {
+                    if let replacement { XCTAssertTrue(viewer.setHDTuningURL(replacement)) }
+                    else { viewer.clearHDTuning() }
+                }
+            }
+            await viewer.reloadDocument()
+            XCTAssertEqual(viewer.hdTuningURL, replacement?.standardizedFileURL)
+            let registry = FigureExportWindowRegistry()
+            let request = try XCTUnwrap(registry.prepare(from: viewer))
+            let seed = try XCTUnwrap(registry.seed(for: request))
+            XCTAssertEqual(seed.companions.hdTuning?.sourceURL, replacement?.standardizedFileURL)
+            registry.release(request)
+        }
+    }
+
     func testCancelledReloadCannotReplaceCurrentDocument() async throws {
         let url = try directory().appendingPathComponent("new.rfmap")
         try writeRF(url)
@@ -140,6 +202,30 @@ final class DocumentReloadTests: XCTestCase {
         XCTAssertTrue(viewer.data === previous)
         XCTAssertFalse(viewer.isLoadingData)
         XCTAssertNil(viewer.loadingStage)
+    }
+
+    func testSwitchingRecordingsAsksAboutEditsOnlyAfterSuccessfulRead() async throws {
+        let folder = try directory()
+        let url = folder.appendingPathComponent("first.rfmap")
+        let other = folder.appendingPathComponent("other.rfmap")
+        try writeRF(url)
+        let viewer = try store(url)
+        viewer.selectUnitID(42)
+        var requests = 0
+        let missing = await viewer.loadJSONAsync(other) { requests += 1; return true }
+        XCTAssertFalse(missing)
+        XCTAssertEqual(requests, 0)
+        try writeRF(other, unitIDs: [99])
+        let cancelled = await viewer.loadJSONAsync(path: other.path) { requests += 1; return false }
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(viewer.data?.url, url)
+        XCTAssertEqual(viewer.selectedUnitID, 42)
+        XCTAssertTrue(viewer.canExport)
+        let accepted = await viewer.loadJSONAsync(other) { requests += 1; return true }
+        XCTAssertTrue(accepted)
+        XCTAssertEqual(viewer.selectedUnitID, 99)
+        XCTAssertEqual(requests, 2)
     }
 
     func testOpeningAnotherDocumentWinsOverPendingReload() async throws {

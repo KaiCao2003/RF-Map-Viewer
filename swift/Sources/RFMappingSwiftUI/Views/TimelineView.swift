@@ -669,12 +669,12 @@ private func drawTimelineSelection(
 ) {
     let renderState = layout.renderState
     let negativeWarning = renderState.axisStartMS < 0
-        ? " Negative bins may include previous-stimulus responses."
+        ? " · Negative bins may include the prior stimulus"
         : ""
     drawTitle(
         context: &context,
-        title: "Timeline and \(layout.displayBins) bin maps",
-        subtitle: "Full time axis; Timeline highlight \(formatMS(renderState.selectedBoundsStartMS)) to \(formatMS(renderState.selectedBoundsEndMS)) ms; time res \(formatMS(renderState.timeResolutionMS)) ms; \(renderState.spatialFormat.rawValue) maps.\(negativeWarning)"
+        title: "Timeline · \(layout.displayBins) bins of \(formatMS(renderState.timeResolutionMS)) ms",
+        subtitle: "Full axis · Selection \(formatMS(renderState.selectedBoundsStartMS))–\(formatMS(renderState.selectedBoundsEndMS)) ms\(negativeWarning)"
     )
 
     drawTimelineChart(context: &context, layout: layout)
@@ -694,9 +694,9 @@ private func drawTimelineChart(
         let negativeEnd = min(0.0, axisRange.1)
         let fraction = clamp((negativeEnd - axisRange.0) / axisSpan)
         let shadeRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width * CGFloat(fraction), height: rect.height)
-        context.fill(Path(shadeRect), with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.75)))
+        context.fill(Path(shadeRect), with: .color(Color(white: 0.96)))
     }
-    context.stroke(Path(rect), with: .color(.secondary.opacity(0.45)), lineWidth: 1)
+    context.stroke(Path(rect), with: .color(plotInk.opacity(0.45)), lineWidth: 1)
 
     if axisRange.0 <= 0, 0 <= axisRange.1 {
         let zeroX = rect.minX + rect.width * CGFloat((0.0 - axisRange.0) / axisSpan)
@@ -782,16 +782,16 @@ private func drawTimelineChart(
         var tick = Path()
         tick.move(to: CGPoint(x: x, y: rect.maxY))
         tick.addLine(to: CGPoint(x: x, y: rect.maxY + 4))
-        context.stroke(tick, with: .color(.secondary), lineWidth: 1)
+        context.stroke(tick, with: .color(plotInk), lineWidth: 1)
         let anchor: UnitPoint = boundary == 0 ? .leading : (boundary == layout.displayBins ? .trailing : .center)
         context.draw(
-            Text(formatMS(timeMS)).font(.system(size: 8)).foregroundStyle(.secondary),
+            Text(formatMS(timeMS)).font(.system(size: 8)).foregroundStyle(plotInk),
             at: CGPoint(x: x, y: rect.maxY + 17),
             anchor: anchor
         )
     }
     context.draw(
-        Text("Time from VS onset (ms)").font(.system(size: 9)).foregroundStyle(.secondary),
+        Text("Time from VS onset (ms)").font(.system(size: 9)).foregroundStyle(plotInk),
         at: CGPoint(x: rect.midX, y: rect.maxY + 36),
         anchor: .center
     )
@@ -911,39 +911,28 @@ private func drawTimelineMiniMapCells(
                             thetaEnd: thetaEdges[groupIndex + 1]
                         )
                     )
-                    context.fill(
-                        path,
-                        with: .color(
-                            paletteColor(
-                                matrix[displayY][groupIndex],
-                                low: 0,
-                                high: layout.cellHigh,
-                                palette: renderState.palette
-                            )
-                        )
-                    )
+                    if let value = matrix[displayY][groupIndex] {
+                        context.fill(path, with: .color(paletteColor(
+                            value, low: 0, high: layout.cellHigh, palette: renderState.palette
+                        )))
+                    } else {
+                        drawMissingHatch(context: &context, path: path)
+                    }
                 }
             }
         } else {
+            let grid = CGRect(x: mini.x0, y: mini.y0, width: mini.gridWidth, height: mini.gridHeight)
             for displayY in matrix.indices {
                 for groupIndex in matrix[displayY].indices {
-                    let rect = CGRect(
-                        x: mini.x0 + CGFloat(groupIndex) * mini.cellWidth,
-                        y: mini.y0 + CGFloat(displayY) * mini.cellHeight,
-                        width: mini.cellWidth,
-                        height: mini.cellHeight
-                    )
-                    context.fill(
-                        Path(rect),
-                        with: .color(
-                            paletteColor(
-                                matrix[displayY][groupIndex],
-                                low: 0,
-                                high: layout.cellHigh,
-                                palette: renderState.palette
-                            )
-                        )
-                    )
+                    let rect = plotCellFillRect(in: grid, column: groupIndex, row: displayY,
+                                                width: mini.cellWidth, height: mini.cellHeight)
+                    if let value = matrix[displayY][groupIndex] {
+                        context.fill(Path(rect), with: .color(paletteColor(
+                            value, low: 0, high: layout.cellHigh, palette: renderState.palette
+                        )))
+                    } else {
+                        drawMissingHatch(context: &context, path: Path(rect))
+                    }
                 }
             }
         }
@@ -980,7 +969,7 @@ private func drawTimelineMiniMapFrames(
         context.draw(
             Text(renderState.timeGroupLabels[mini.bin])
                 .font(.system(size: 8, weight: inSelectedRange ? .semibold : .regular))
-                .foregroundStyle(inSelectedRange ? Color.green : Color.secondary),
+                .foregroundStyle(inSelectedRange ? Color(red: 0.02, green: 0.42, blue: 0.2) : plotInk),
             at: CGPoint(x: mini.x0, y: mini.y0 + mini.gridHeight + layout.labelGap),
             anchor: .topLeading
         )

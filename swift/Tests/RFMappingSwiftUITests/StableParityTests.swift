@@ -93,6 +93,20 @@ final class StableParityTests: XCTestCase {
         XCTAssertTrue(viewer.tooltipText(missing).contains("\(viewer.currentMatrixLabel()): n/a spikes"))
     }
 
+    func testCSVReportsOnlyTheSnappedWindowsUsedByTheDisplayedMatrix() throws {
+        let viewer = store(try data([[1, 2, 3]], edges: [-0.05, 0, 0.08, 0.16]))
+        viewer.setRFSubtractEnabled(true)
+        viewer.plotRangeStartMS = 77
+        viewer.plotRangeEndMS = 154
+        viewer.subtractRangeStartMS = -41
+        viewer.subtractRangeEndMS = 12
+        let difference = viewer.exportCSV()
+        XCTAssertTrue(difference.contains("Spike count: (80 ms – 160 ms) − (-50 ms – 0 ms)"))
+        XCTAssertTrue(difference.contains(",True,-50.0,0.0,A - B\r\n"))
+        viewer.setRFSubtractEnabled(false)
+        XCTAssertTrue(viewer.exportCSV().contains(",False,,,sum\r\n"))
+    }
+
     func testModesRestoreIndependentWindowsAndSavedTimingDefaults() throws {
         let source = try data([[2, 5, 8]], edges: [0, 0.08, 0.16, 0.24])
         let preferences = UserDefaults(suiteName: UUID().uuidString)!
@@ -196,6 +210,23 @@ final class StableParityTests: XCTestCase {
         XCTAssertEqual(viewer.timeGroups(), nativeGroups)
         XCTAssertEqual(viewer.timelineSnapshot().matrices, [[[5]], [[8]], [[3]]])
         XCTAssertEqual(viewer.delayHeatmapPlot(floor: 0).matrix, [[5]])
+    }
+
+    func testResolutionMatchesSourceClockAtHalfStepsAndIrregularEdgeBoundaries() throws {
+        // Replayed with the Python viewer. Its smallest source interval is
+        // slightly below 0.1 s, so a 250 ms request resolves to three steps.
+        let regular = store(try data([[1, 2, 3, 4, 5]], edges: [-0.2, -0.1, 0, 0.1, 0.2, 0.3]))
+        regular.setTimeResolution(250)
+        XCTAssertEqual(regular.timeResolutionMS, 300)
+        XCTAssertEqual(regular.timelineSnapshot().matrices, [[[6]], [[9]]])
+        XCTAssertEqual(regular.cachedRGBPlot().delay, [[200]])
+
+        let irregular = store(try data([[1, 1, 1, 1, 1, 1, 1, 1, 1]],
+                                        edges: [-0.125, -0.08, -0.05, -0.045, 0, 0.038, 0.08, 0.16, 0.17, 0.3]))
+        irregular.setTimeResolution(360)
+        XCTAssertEqual(irregular.timeGroups(), [AxisGroup(start: 0, end: 8)])
+        XCTAssertEqual(irregular.timelineSnapshot().matrices, [[[9]]])
+        XCTAssertEqual(irregular.cachedRGBPlot().delay, [[87.5]])
     }
 
     func testResolutionChangeExpandsTimelineSelectionToWholeGroups() throws {

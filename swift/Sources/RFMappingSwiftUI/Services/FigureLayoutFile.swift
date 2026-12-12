@@ -196,9 +196,7 @@ struct FigureLayoutFile: Codable {
         if let loaded = workspace.layoutSettings {
             snapshot = loaded
         } else {
-            let store = RFMappingStore(initialData: data, loadDefault: false, discoverJSONChoices: false,
-                                       discoverCompanions: false, unitQualityFilterEnabled: false)
-            store.applyFigureSnapshot(workspace.renderSettings, groups: workspace.layoutGroups)
+            let store = RFMappingStore(figureData: data, snapshot: workspace.renderSettings, groups: workspace.layoutGroups)
             snapshot = Snapshot(store: store, waveform: workspace.companions.waveformChannelMode)
         }
         pages = workspace.pages.map { Page(name: $0.name, plots: $0.plots.map(\.kind), frames: $0.frames) }

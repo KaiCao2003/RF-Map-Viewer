@@ -24,13 +24,47 @@ struct ViewerAddOn: Codable, Identifiable, Equatable {
     var output_enabled: Bool? = nil
 
     var capabilities: [String] { contributes ?? ["command"] }
+    var shortcutKey: Character? {
+        guard compatible, capabilities.contains("command"), (api_version ?? 0) >= 4,
+              let shortcut, shortcut.hasPrefix("Primary+"),
+              let key = shortcut.last, "BDGIJKLU".contains(key),
+              shortcut == "Primary+" + String(key) else { return nil }
+        return Character(key.lowercased())
+    }
+
+    static func shortcuts(for commands: [ViewerAddOn]) -> [String: Character] {
+        let keys = Dictionary(grouping: commands, by: \.shortcutKey)
+        var shortcuts: [String: Character] = [:]
+        for (key, matches) in keys where matches.count == 1 {
+            shortcuts[matches[0].id] = key
+        }
+        return shortcuts
+    }
     var isOutputProvider: Bool { compatible && output_enabled != false && capabilities.contains("output_workspace") }
-    var origin: String { source_url == AddOnRepository.officialSource.absoluteString ? "" : source_url ?? "" }
+    var origin: String {
+        guard let source_url, !AddOnRepository.officialURLs.contains(where: { $0.absoluteString == source_url }) else { return "" }
+        return source_url
+    }
+    var installationWarning: String? {
+        if let install_message, !install_message.isEmpty { return install_message }
+        guard id == "file_labels", origin.isEmpty else { return nil }
+        return "Back up your RF file before saving labels. Saving changes the file itself. Removing the add-on leaves those changes in place. Without a backup, you’ll need to run the analysis again to recover the original."
+    }
+    var requiresUpdate: Bool {
+        version == "1.0.0" && (id == "window_sync" || id == "advanced_output")
+    }
+    var minimumRuntime: String {
+        switch api_version ?? 0 {
+        case 7...: return "1.12.8"
+        case 2...: return "1.12.7"
+        default: return AddOnRepository.minimumRuntime
+        }
+    }
     var compatible: Bool {
         let api = api_version ?? 0
-        if id == "window_sync", version == "1.0.0" { return false }
+        if requiresUpdate { return false }
         if api == 0 { return capabilities == ["command"] }
-        return (1...6).contains(api) && !capabilities.isEmpty
+        return (1...7).contains(api) && !capabilities.isEmpty
             && Set(capabilities).isSubset(of: ["command", "workspace", "file_labels", "output_workspace"])
             && (!capabilities.contains("workspace") || api >= 3)
             && (!capabilities.contains("output_workspace") || api >= 6)
@@ -52,6 +86,8 @@ struct AddOnRepository {
             let name: String
             let size: Int64
             let digest: String?
+            let state: String?
+            var uploaded: Bool { state == nil || state == "uploaded" }
         }
 
         let tag_name: String
@@ -69,7 +105,10 @@ struct AddOnRepository {
         let addons: [ViewerAddOn]
     }
 
-    static let officialSource = URL(string: "https://research.kaicao.me/static/rfmapping/addon_list.json")!
+    static let officialSource = URL(string: "https://research.kaicao.me/static/rfmapping/addons-api7.json")!
+    static let compatibilitySource = URL(string: "https://research.kaicao.me/static/rfmapping/addon_list.json")!
+    static let officialURLs = [officialSource, compatibilitySource]
+    static let developerGuide = URL(string: "https://github.com/KaiCao2003/RF-Map-Viewer/blob/5e69b3423d52f7c8a4a0a081af05d49669640c7f/contracts/python-addons.md#build-and-try-your-first-add-on")!
     static let api = URL(string: "https://api.github.com/repos/KaiCao2003/RF-Map-Viewer")!
     static let downloads = URL(string: "https://github.com/KaiCao2003/RF-Map-Viewer/releases/download")!
     static let minimumRuntime = "1.11.19"
@@ -88,7 +127,7 @@ struct AddOnRepository {
     static func check(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-            throw addOnError("GitHub returned HTTP \(code).")
+            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "The server returned HTTP \(code)."])
         }
     }
 
@@ -127,14 +166,23 @@ struct AddOnRepository {
         throw addOnError("No compatible \(prefix.dropLast(2)) release is available on GitHub.")
     }
 
+    static func catalogIndex(in release: Release) -> (name: String, schema: Int)? {
+        // During publication a compatibility index may finish uploading before the current one.
+        for (name, schema) in [("addons-api7.json", 3), ("addons-v3.json", 3), ("addons-v2.json", 2), ("addons.json", 1)] {
+            if let asset = release.assets.first(where: { $0.name == name }) {
+                return asset.uploaded ? (name, schema) : nil
+            }
+        }
+        return nil
+    }
+
     static func catalog() async throws -> (String, [ViewerAddOn]) {
         let release = try await latest(prefix: "addons-v") { release, _ in
-            release.assets.contains { $0.name == "addons-v3.json" || $0.name == "addons.json" }
+            catalogIndex(in: release) != nil
         }
-        let assets = Set(release.assets.map(\.name))
-        let modern = assets.contains("addons-v3.json")
-        let index = modern ? "addons-v3.json" : "addons.json"
-        let url = downloads.appendingPathComponent(release.tag_name + "/" + index)
+        guard let index = catalogIndex(in: release) else { throw addOnError("No published catalog is available.") }
+        let assets = Set(release.assets.filter(\.uploaded).map(\.name))
+        let url = downloads.appendingPathComponent(release.tag_name + "/" + index.name)
         let payload = try await data(url)
         let catalog = try JSONDecoder().decode(Catalog.self, from: payload)
         let items = catalog.addons.map { entry in
@@ -143,11 +191,28 @@ struct AddOnRepository {
             item.download_url = nil
             return item
         }
-        guard catalog.schema == (modern ? 3 : 1), items.allSatisfy({ $0.valid && assets.contains($0.asset) }),
+        guard catalog.schema == index.schema, items.allSatisfy({ $0.valid && assets.contains($0.asset) }),
               Set(items.map(\.id)).count == items.count else {
             throw addOnError("GitHub returned an incompatible add-on catalog.")
         }
         return (release.tag_name, items)
+    }
+
+    static func desktopCatalog(
+        fetch: (URL) async throws -> Data = data,
+        github: () async throws -> (String, [ViewerAddOn]) = catalog
+    ) async throws -> (String?, [ViewerAddOn]) {
+        do {
+            return (nil, try decodeSource(await fetch(officialSource), from: officialSource))
+        } catch let error as URLError where error.code != .cancelled {
+            try Task.checkCancellation()
+        }
+        do {
+            return try await github()
+        } catch let error as URLError where error.code != .cancelled {
+            try Task.checkCancellation()
+            return (nil, try decodeSource(await fetch(compatibilitySource), from: compatibilitySource))
+        }
     }
 
     static func runtimeAsset(minimumVersion: String = minimumRuntime) async throws -> (Release, Release.Asset) {
@@ -189,6 +254,29 @@ struct AddOnFiles {
             }
         }
         return installed
+    }
+
+    static func localCatalog(at url: URL) throws -> [ViewerAddOn] {
+        let catalog = try JSONDecoder().decode(AddOnRepository.Catalog.self, from: Data(contentsOf: url))
+        guard catalog.schema == 3, catalog.addons.allSatisfy(\.valid),
+              Set(catalog.addons.map(\.id)).count == catalog.addons.count else {
+            throw addOnError("Expected a schema 3 catalog and versioned ZIPs in the same folder.")
+        }
+        return catalog.addons.map { entry in
+            var item = entry
+            item.source_url = url.standardizedFileURL.absoluteString
+            item.download_url = nil
+            return item
+        }
+    }
+
+    func installLocal(catalog: URL, id: String) throws -> ViewerAddOn {
+        guard let item = try Self.localCatalog(at: catalog).first(where: { $0.id == id }) else {
+            throw addOnError("The selected catalog does not contain \(id).")
+        }
+        let url = catalog.deletingLastPathComponent().appendingPathComponent(item.asset)
+        try install(item, zip: Data(contentsOf: url))
+        return item
     }
 
     func install(_ item: ViewerAddOn, zip: Data) throws {
@@ -280,6 +368,8 @@ final class ViewerAddOns: ObservableObject {
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    func isEnabled(_ id: String) -> Bool { installed[id]?.compatible == true }
+
     init(files: AddOnFiles = AddOnFiles()) {
         self.files = files
         installed = files.installed()
@@ -298,39 +388,19 @@ final class ViewerAddOns: ObservableObject {
             let items: [ViewerAddOn]
             var tag: String?
             if selected.isFileURL {
-                let catalog = try JSONDecoder().decode(AddOnRepository.Catalog.self, from: Data(contentsOf: selected))
-                guard catalog.schema == 3, catalog.addons.allSatisfy({ $0.valid }),
-                      Set(catalog.addons.map(\.id)).count == catalog.addons.count else {
-                    throw addOnError("Expected a schema 3 catalog and versioned ZIPs in the same folder.")
-                }
-                items = catalog.addons.map { entry in
-                    var item = entry
-                    item.source_url = selected.absoluteString
-                    item.download_url = nil
-                    return item
-                }
+                items = try AddOnFiles.localCatalog(at: selected)
+            } else if AddOnRepository.officialURLs.contains(selected) {
+                (tag, items) = try await AddOnRepository.desktopCatalog()
             } else {
-                let payload: Data?
-                do { payload = try await AddOnRepository.data(selected) }
-                catch {
-                    guard selected == AddOnRepository.officialSource, !Task.isCancelled,
-                          (error as? URLError)?.code != .cancelled else { throw error }
-                    payload = nil
-                }
-                if let payload {
-                    items = try AddOnRepository.decodeSource(payload, from: selected)
-                } else {
-                    let release = try await AddOnRepository.catalog()
-                    tag = release.0
-                    items = release.1
-                }
+                items = try AddOnRepository.decodeSource(await AddOnRepository.data(selected), from: selected)
             }
-            if subscribe && selected != AddOnRepository.officialSource {
+            let official = AddOnRepository.officialURLs.contains(selected)
+            if subscribe && !official {
                 let profile = AddOnProfile(root: files.root)
                 try profile.subscription(selected, add: true)
                 sources = try profile.sources()
             }
-            source = selected
+            source = official ? AddOnRepository.officialSource : selected
             releaseTag = tag
             catalog = items
             message = nil
@@ -491,7 +561,9 @@ final class ViewerAddOns: ObservableObject {
         }.value
     }
 
-    func launch(_ item: ViewerAddOn, arguments: [String], environment: [String: String] = [:], showProgress: () -> Void, onExit: @escaping @MainActor () -> Void) async {
+    func launch(_ item: ViewerAddOn, arguments: [String], environment: [String: String] = [:],
+                showProgress: () -> Void, onLaunch: (Process) -> Void,
+                onExit: @escaping @MainActor () -> Void) async {
         guard busy == nil else { onExit(); return }
         busy = "Opening \(item.name)…"
         defer { busy = nil }
@@ -499,17 +571,24 @@ final class ViewerAddOns: ObservableObject {
             guard item.compatible, item.capabilities.contains("command"), files.installed()[item.id] == item else {
                 throw addOnError("The installed utility changed. Select it again from Utilities.")
             }
-            let minimum = (item.api_version ?? 0) >= 2 ? "1.12.7" : AddOnRepository.minimumRuntime
+            let minimum = item.minimumRuntime
             let requiresContext = (item.api_version ?? 0) >= 6
                 || (item.capabilities.contains("workspace") && environment["RF_MAPPING_UTILITY_UNIT_ID"] != nil)
                 || environment["RF_MAPPING_OVERLAY_CHANNEL"] != nil
             guard let executable = try await prepareRuntime(minimumVersion: minimum, requiresContext: requiresContext, showProgress: showProgress) else { onExit(); return }
+            // The owning document may have closed during a runtime download.
+            if let channel = environment["RF_MAPPING_OVERLAY_CHANNEL"],
+               !FileManager.default.fileExists(atPath: channel + "/selection.json") {
+                onExit()
+                return
+            }
             let process = Process()
             process.executableURL = executable
             process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, override in override }
             process.arguments = ["--utility", item.id] + arguments
             process.terminationHandler = { _ in Task { @MainActor in onExit() } }
             try process.run()
+            onLaunch(process)
         } catch {
             onExit()
             NSApp.presentError(error)

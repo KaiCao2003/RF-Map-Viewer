@@ -73,6 +73,49 @@ final class StartupBehaviorTests: XCTestCase {
         XCTAssertNil(router.takePreparedDocument(for: request.id))
     }
 
+    func testLaunchOptionsKeepFinderDefaultsOutOfRecordingPaths() throws {
+        XCTAssertEqual(try ViewerCommand.parse(["-psn_0_11", "-NSDocumentRevisionsDebugMode", "YES"]), .show(.init()))
+        let rf = URL(fileURLWithPath: "/tmp/RF file.rfmap")
+        XCTAssertEqual(try ViewerCommand.parse(["-ApplePersistenceIgnoreState", "YES", rf.path]), .show(.init(rf: rf)))
+        XCTAssertEqual(try ViewerCommand.parse(["--utility", "acg"]), .show(.init(utility: "acg")))
+        XCTAssertEqual(try ViewerCommand.parse(["--self-test", rf.path]), .check(rf))
+        let probe = URL(fileURLWithPath: "/tmp/positions.probe")
+        let channels = URL(fileURLWithPath: "/tmp/explicit.csv")
+        let tuning = URL(fileURLWithPath: "/tmp/hd.json")
+        XCTAssertEqual(try ViewerCommand.parse(["--utility", "roi", "--rf", rf.path, "--probe", probe.path,
+                                                "--channels", channels.path, "--tuning", tuning.path]),
+                       .show(.init(rf: rf, utility: "roi", probe: probe, channels: channels, tuning: tuning)))
+        for args in [["--utility", "roi"], ["--rf", rf.path], [rf.path, rf.path], [probe.path], ["--install-addon", "invalid"],
+                     ["--utility", "acg", "--probe", probe.path], ["--utility", "roi", rf.path, "--channels", channels.path]] {
+            XCTAssertThrowsError(try ViewerCommand.parse(args), "\(args)")
+        }
+    }
+
+    func testLaunchUtilityIsConsumedOnceByItsRequestedDocument() async throws {
+        let command = try makeRFDocument()
+        let finder = try makeRFDocument()
+        let router = WindowRouter()
+        let launch = ViewerLaunchRequest(rf: command, utility: "acg")
+        router.launchRequest = launch
+        var opened: [DocumentWindowRequest] = []
+        router.install { opened.append($0) }
+        _ = await external([finder], to: router)
+        var accepted: Bool?
+        router.openExternal([command]) { accepted = $0 }
+        XCTAssertNil(accepted)
+        _ = await router.openAtLaunch()
+        _ = await router.openAtLaunch()
+        XCTAssertEqual(accepted, true)
+        XCTAssertEqual(opened.map(\.path), [finder.path, command.path])
+        let first = try XCTUnwrap(opened.first)
+        let second = try XCTUnwrap(opened.last)
+        XCTAssertNil(router.takeLaunchUtility(for: first.id))
+        XCTAssertEqual(router.takeLaunchUtility(for: second.id), launch)
+        XCTAssertNil(router.takeLaunchUtility(for: second.id))
+        let summary = try await ViewerCommand.checkRecording(command)
+        XCTAssertTrue(summary.contains("Validated"))
+    }
+
     func testExternalOpensUseSeparatePreparedDocumentWindows() async throws {
         let url = try makeRFDocument()
         defer { try? FileManager.default.removeItem(at: url) }
@@ -198,13 +241,61 @@ final class StartupBehaviorTests: XCTestCase {
 
         documents.activate(second)
         XCTAssertTrue(group.selectedWindow === middleTab)
-        documents.move(third, before: first)
+        documents.place(third, afterGroup: [first, independent])
+        XCTAssertEqual(documents.siblings(of: first), [first, third, second])
+        XCTAssertTrue(group.selectedWindow === middleTab)
+        documents.place(first, afterGroup: [second])
+        XCTAssertEqual(documents.siblings(of: first), [third, second, first])
+        XCTAssertTrue(group.selectedWindow === middleTab)
+        documents.place(third, afterGroup: [first])
+        documents.place(second, afterGroup: [first])
+        XCTAssertEqual(documents.siblings(of: first), [first, second, third])
+        XCTAssertEqual(documents.siblings(of: independent), [independent])
+        XCTAssertTrue(documents.select(.number(9), from: second))
+        XCTAssertTrue(group.selectedWindow === lastTab)
+        XCTAssertTrue(documents.select(.next, from: third))
+        XCTAssertTrue(group.selectedWindow === firstTab)
+        XCTAssertTrue(documents.select(.previous, from: first))
+        XCTAssertTrue(group.selectedWindow === lastTab)
+        XCTAssertFalse(documents.select(.number(4), from: third))
+        XCTAssertFalse(documents.select(.next, from: independent))
+        documents.move(third, onto: first)
         XCTAssertEqual(documents.siblings(of: second), [third, first, second])
-        middleTab.close()
+        documents.move(third, onto: second)
+        XCTAssertEqual(documents.siblings(of: second), [first, second, third])
+        XCTAssertTrue(group.selectedWindow === lastTab)
+        documents.move(third, onto: first)
+        documents.close(second)
         XCTAssertEqual(documents.siblings(of: first), [third, first])
         documents.activate(third)
         XCTAssertTrue(group.selectedWindow === lastTab)
         XCTAssertEqual(documents.siblings(of: independent), [independent])
+    }
+
+    func testFoldingActiveGroupFindsNextVisibleTabAndSelectionExpandsIt() throws {
+        let groups = DocumentTabGroups()
+        let a = UUID(), b = UUID(), c = UUID(), d = UUID()
+        let tabs = [a, b, c, d]
+        groups.create(name: "First", color: .red, including: c)
+        let first = try XCTUnwrap(groups.group(for: c)?.id)
+        groups.assign(d, to: first)
+        groups.create(name: "Second", color: .blue, including: a)
+        let second = try XCTUnwrap(groups.group(for: a)?.id)
+        XCTAssertNil(groups.toggleFold(second, active: c, tabs: tabs))
+        XCTAssertEqual(groups.toggleFold(first, active: c, tabs: tabs), b)
+        groups.reveal(c)
+        XCTAssertFalse(try XCTUnwrap(groups.group(for: d)).folded)
+        groups.assign(b, to: second)
+        XCTAssertNil(groups.toggleFold(first, active: c, tabs: tabs))
+        XCTAssertTrue(try XCTUnwrap(groups.group(for: d)).folded)
+    }
+
+    func testAutomaticGroupNamesRespectRenamedGroups() {
+        let groups = DocumentTabGroups()
+        let first = UUID(), second = UUID()
+        groups.create(name: "Group 2", color: .red, including: first)
+        groups.createDefault(including: second)
+        XCTAssertEqual(groups.group(for: second)?.name, "Group 3")
     }
 
     func testMixedFinderBatchAttachesCompanionsToFirstRecordingRegardlessOfOrder() async throws {

@@ -179,13 +179,20 @@ struct RFMap: Sendable {
         self.sourceURL = sourceURL.standardizedFileURL
     }
 
+    /// Reuse the validated immutable tensor if a reload moved this recorded ID.
+    func reindexed(to index: Int) -> RFMap {
+        RFMap(copying: self, unitIndex: index, spikeCounts: spikeCounts,
+              timeBinEdgesSeconds: timeBinEdgesSeconds, metadata: metadata)
+    }
+
     private init(
-        summedFrom source: RFMap,
+        copying source: RFMap,
+        unitIndex: Int,
         spikeCounts: [[[Double]]],
         timeBinEdgesSeconds: [Double],
         metadata: [String: RFMapJSONValue]
     ) {
-        unitIndex = source.unitIndex
+        self.unitIndex = unitIndex
         unitID = source.unitID
         self.spikeCounts = spikeCounts
         xPositions = source.xPositions
@@ -243,7 +250,8 @@ struct RFMap: Sendable {
         // The equal-endpoint result deliberately has [t, t] edges. It is the
         // sole valid zero-width RFMap representation.
         return RFMap(
-            summedFrom: self,
+            copying: self,
+            unitIndex: unitIndex,
             spikeCounts: summed,
             timeBinEdgesSeconds: [resolved.canonicalStart, resolved.canonicalStop],
             metadata: summedMetadata

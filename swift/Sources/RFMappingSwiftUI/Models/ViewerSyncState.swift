@@ -37,6 +37,38 @@ struct ViewerSyncFields: OptionSet, Codable, Sendable {
     ]
 }
 
+/// Border style is an application preference. Colors and width travel with
+/// the RF overlay controls, even when two stimulus types use different masks.
+struct RFOverlayAppearance: Equatable, Sendable {
+    var width: Double
+    var excitatory2D: String
+    var excitatory1D: String
+    var excitatoryOverlap: String
+    var inhibitory2D: String
+    var inhibitory1D: String
+    var inhibitoryOverlap: String
+}
+
+extension ViewerDisplayDefaults {
+    var overlayAppearance: RFOverlayAppearance {
+        get {
+            RFOverlayAppearance(width: overlayWidth, excitatory2D: overlay2DColor,
+                excitatory1D: overlay1DColor, excitatoryOverlap: overlayIntersectionColor,
+                inhibitory2D: overlayInhibitory2DColor, inhibitory1D: overlayInhibitory1DColor,
+                inhibitoryOverlap: overlayInhibitoryIntersectionColor)
+        }
+        set {
+            overlayWidth = newValue.width
+            overlay2DColor = newValue.excitatory2D
+            overlay1DColor = newValue.excitatory1D
+            overlayIntersectionColor = newValue.excitatoryOverlap
+            overlayInhibitory2DColor = newValue.inhibitory2D
+            overlayInhibitory1DColor = newValue.inhibitory1D
+            overlayInhibitoryIntersectionColor = newValue.inhibitoryOverlap
+        }
+    }
+}
+
 /// The durable viewer controls shared by paired windows. File identity,
 /// transient hover state, dialogs, errors, and window geometry intentionally
 /// remain local to each window.
@@ -82,6 +114,10 @@ struct ViewerSyncState: Equatable, Sendable {
     var waveformChannels = WaveformChannelMode.sameXColumn
     var showTuning = true
     var showProbe = true
+    var autoLoadTuning = true
+    var autoLoadProbe = true
+    var showProbeUnitInfo = true
+    var overlayAppearance = ViewerDisplayDefaults().overlayAppearance
     var overlayLayers: Set<RFOverlayLayer> = []
     var overlayEnabled = true
 
@@ -128,8 +164,12 @@ struct ViewerSyncState: Equatable, Sendable {
             || tuningSigmaDegrees != baseline.tuningSigmaDegrees || tuningSharedScale != baseline.tuningSharedScale
             || tuningSession != baseline.tuningSession { fields.insert(.tuningDisplay) }
         if showTuning != baseline.showTuning || showProbe != baseline.showProbe || showWaveform != baseline.showWaveform
+            || autoLoadTuning != baseline.autoLoadTuning || autoLoadProbe != baseline.autoLoadProbe
+            || showProbeUnitInfo != baseline.showProbeUnitInfo
             || waveformChannels != baseline.waveformChannels { fields.insert(.panelOptions) }
-        if overlayLayers != baseline.overlayLayers { fields.insert(.overlayLayers) }
+        if overlayLayers != baseline.overlayLayers || overlayAppearance != baseline.overlayAppearance {
+            fields.insert(.overlayLayers)
+        }
         if overlayEnabled != baseline.overlayEnabled { fields.insert(.overlayVisibility) }
         return fields
     }
@@ -175,6 +215,10 @@ struct ViewerSyncState: Equatable, Sendable {
             waveformChannels: fields.contains(.panelOptions) ? incoming.waveformChannels : waveformChannels,
             showTuning: fields.contains(.panelOptions) ? incoming.showTuning : showTuning,
             showProbe: fields.contains(.panelOptions) ? incoming.showProbe : showProbe,
+            autoLoadTuning: fields.contains(.panelOptions) ? incoming.autoLoadTuning : autoLoadTuning,
+            autoLoadProbe: fields.contains(.panelOptions) ? incoming.autoLoadProbe : autoLoadProbe,
+            showProbeUnitInfo: fields.contains(.panelOptions) ? incoming.showProbeUnitInfo : showProbeUnitInfo,
+            overlayAppearance: fields.contains(.overlayLayers) ? incoming.overlayAppearance : overlayAppearance,
             overlayLayers: fields.contains(.overlayLayers) ? incoming.overlayLayers : overlayLayers,
             overlayEnabled: fields.contains(.overlayVisibility) ? incoming.overlayEnabled : overlayEnabled
         )

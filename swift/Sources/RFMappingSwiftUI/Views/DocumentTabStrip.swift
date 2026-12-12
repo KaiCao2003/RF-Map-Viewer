@@ -38,7 +38,8 @@ struct DocumentTabStrip: View {
 
     var body: some View {
         let tabs = windows.siblings(of: document)
-        if tabs.count > 1 || registry.groupNumber(for: document) != nil || openInTabs {
+        if tabs.count > 1 || registry.groupNumber(for: document) != nil || openInTabs ||
+            !registry.candidates(for: document).isEmpty {
             tabStrip(tabs)
         }
     }
@@ -51,7 +52,9 @@ struct DocumentTabStrip: View {
                         let group = registry.tabs.group(for: id)
                         if let group, tabs.first(where: { registry.groupNumber(for: $0) == group.id }) == id {
                             Button {
-                                registry.tabs.toggleFold(group.id)
+                                if let next = registry.tabs.toggleFold(group.id, active: document, tabs: tabs) {
+                                    windows.activate(next)
+                                }
                             } label: {
                                 Label(group.name, systemImage: group.folded ? "chevron.right" : "chevron.down")
                                     .foregroundStyle(group.color.tint)
@@ -66,8 +69,7 @@ struct DocumentTabStrip: View {
                                 .dropDestination(for: String.self) { items, _ in
                                     guard let raw = items.first, let moved = UUID(uuidString: raw),
                                           moved != id, registry.store(for: moved) != nil else { return false }
-                                    registry.assign(moved, to: group?.id)
-                                    windows.move(moved, before: id)
+                                    registry.move(moved, onto: id)
                                     return true
                                 }
                                 .help(registry.store(for: id)?.data?.url.path ?? "")
@@ -80,8 +82,10 @@ struct DocumentTabStrip: View {
             Menu {
                 ForEach(tabs, id: \.self) { id in
                     let path = registry.store(for: id)?.data?.url.path ?? title(id)
-                    let labels = addOns.installed["file_labels"] != nil ? registry.fileLabels(for: id) : []
-                    Button(([path] + labels).joined(separator: " · ")) { windows.activate(id) }
+                    let labels = addOns.isEnabled("file_labels") ? registry.fileLabels(for: id) : []
+                    let prefix = registry.tabs.group(for: id).map { [$0.name] } ?? []
+                    Button((prefix + [path] + labels).joined(separator: " · ")) { windows.activate(id) }
+                        .disabled(document == id)
                 }
                 Divider()
                 groupingMenu(for: document)
@@ -113,6 +117,7 @@ struct DocumentTabStrip: View {
             Menu("Move to Group") {
                 ForEach(registry.tabs.groups) { group in
                     Button(group.name) { registry.assign(id, to: group.id) }
+                        .disabled(registry.groupNumber(for: id) == group.id)
                 }
             }
         }
@@ -120,6 +125,8 @@ struct DocumentTabStrip: View {
             Button("Edit Group…") { editGroup(for: id, existing: true) }
             Button("Leave Group") { registry.leave(id) }
         }
+        Divider()
+        Button("Close Tab") { windows.close(id) }
     }
 
     private func title(_ id: UUID) -> String {

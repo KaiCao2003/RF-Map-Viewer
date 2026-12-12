@@ -36,7 +36,7 @@ final class RFMappingStore {
         static let rfZeroBinThreshold = "rfmapping.rfZeroBinThreshold"
     }
 
-    struct TimingDefaults: Codable {
+    struct TimingDefaults: Codable, Equatable {
         var subtract = false
         var sumStart = 0.0
         var sumEnd = 200.0
@@ -200,19 +200,25 @@ final class RFMappingStore {
     }
     @ObservationIgnored private var pendingWaveformRequest: WaveformRequest?
     @ObservationIgnored private var waveformTask: Task<Void, Never>?
+    @ObservationIgnored private var optionalCompanionTask: Task<Void, Never>?
     @ObservationIgnored private var waveformRequestID: UUID?
 
     @ObservationIgnored private var qualityDecisionKey: UnitQualityFilterCacheKey?
     @ObservationIgnored private var qualityDecisions: [Int: Bool] = [:]
     @ObservationIgnored private var loadRequestID: UUID?
+    @ObservationIgnored private var pendingLabelRefresh: URL?
     @ObservationIgnored private var activeDecodeTask: Task<RFMappingData, Error>?
+    @ObservationIgnored private var reloadBackup: RFMappingData?
+    private(set) var isReloading = false
+    private(set) var reloadProgress: (loaded: Int, total: Int)?
     @ObservationIgnored private var tuningSourceRevision = 0
+    @ObservationIgnored private var tuningCleared = false
     @ObservationIgnored private var probeSourceRevision = 0
     @ObservationIgnored var pairingDataDidChange: (() -> Void)?
     @ObservationIgnored var adnSelectionDidChange: (() -> Void)?
     @ObservationIgnored var unitQualityVisibilityDidChange:
         ((UnitQualityVisibilityChangeReason) -> Void)?
-    private let roiPreferenceURL: URL
+    let roiPreferenceURL: URL
     private let preferences: UserDefaults
     private let discoversCompanionsAutomatically: Bool
 
@@ -245,7 +251,7 @@ final class RFMappingStore {
     private(set) var rfSubtractEnabled = false
     var subtractRangeStartMS = 0.0
     var subtractRangeEndMS = 80.0
-    var showDisplayOptions = true
+    var showDisplayOptions = false
     var flipY = false
     var palette: RFPalette = .gray
     var polarRadiusMode: PolarRadiusMode = .displayBottomInner
@@ -292,13 +298,29 @@ final class RFMappingStore {
     private(set) var rfFilterUnitsWithZeroBins = true
     private(set) var rfZeroBinThreshold = 1
     private(set) var hdTuning: HDTuningData? {
-        didSet { tuningCurveCache.removeAll(); tuningScaleCache = nil }
+        didSet {
+            tuningCurveCache.removeAll()
+            tuningScaleCache = nil
+            tuningInput = hdTuning.map { RecordingInput($0.sourceURL) }
+        }
     }
     @ObservationIgnored private var tuningCurveCache: [String: ProcessedHDCurve] = [:]
     @ObservationIgnored private var tuningScaleCache: (key: String, peak: Double)?
     private(set) var hdTuningURL: URL?
     private(set) var hdTuningError: String?
-    private(set) var probeGeometry: ProbeGeometry?
+    private(set) var probeGeometry: ProbeGeometry? {
+        didSet {
+            probeInputs = [probeGeometry?.positionsURL, probeGeometry?.channelsURL].compactMap { $0 }.map(RecordingInput.init)
+        }
+    }
+    @ObservationIgnored private var tuningInput: RecordingInput?
+    @ObservationIgnored private var probeInputs: [RecordingInput] = []
+    @ObservationIgnored private var pendingInput: RecordingInput?
+
+    var recordingInputs: [RecordingInput] {
+        let sources = [data?.sourceInput, reloadBackup?.sourceInput, pendingInput, tuningInput].compactMap { $0 }
+        return sources + probeInputs + (waveformArtifact?.recordingInputs ?? [])
+    }
     private(set) var probeGeometryError: String?
     private(set) var waveformArtifact: WaveformArtifactStore?
     private(set) var waveformPayload: WaveformPayload?
@@ -319,13 +341,21 @@ final class RFMappingStore {
     var timelineScrollFraction = 0.0
 
     var isImporting = false
-    var isExporting = false
     var isLoadingData = false
     private(set) var loadingStage: String?
     var isAwaitingStartupDocument = false
-    var exportDocument: CSVMatrixDocument?
-    var exportFilename = "rf_matrix.csv"
     var errorMessage: String?
+
+    /// Render only the captured inputs. A preview must not reread mutable
+    /// sidecars, subscribe to live preferences or start an archive loader.
+    init(figureData data: RFMappingData, snapshot: ViewerSyncState, groups: FigureLayoutGroups?) {
+        preferences = .standard
+        roiPreferenceURL = ADNSelection.preferenceURL
+        discoversCompanionsAutomatically = false
+        rfFilterUnitsWithZeroBins = false
+        adopt(data, refreshChoices: false, loadCompanions: false, forFigure: true)
+        applyFigureSnapshot(snapshot, groups: groups)
+    }
 
     init(
         initialURL: URL? = nil,
@@ -387,9 +417,9 @@ final class RFMappingStore {
             guard let enabled = notification.userInfo?["enabled"] as? Bool else { return }
             guard let self else { return }
             if let source = notification.userInfo?["source"] as? RFMappingStore,
-               source !== self, source.workspaceManaged && self.workspaceManaged,
+               source !== self, self.workspaceManaged,
                !(self.sharesUnitSelection && self.windowSyncScope != nil && self.windowSyncScope == source.windowSyncScope) { return }
-            self.applyRFUnitQualityFilterEnabled(enabled)
+            self.applyQualityFilter(enabled: enabled, threshold: notification.userInfo?["threshold"] as? Int ?? self.rfZeroBinThreshold)
         }
         displayPreferenceObserver = NotificationCenter.default.addObserver(
             forName: Self.displayPreferenceChanged, object: preferences, queue: .main
@@ -397,11 +427,22 @@ final class RFMappingStore {
             guard let self, let encoded = notification.userInfo?["settings"] as? Data,
                   let settings = try? JSONDecoder().decode(ViewerDisplayDefaults.self, from: encoded) else { return }
             let source = notification.userInfo?["source"] as? RFMappingStore
-            let keepLocal = self.workspaceManaged && source?.workspaceManaged == true && source !== self
-            let previousView = keepLocal ? self.viewerSyncState : nil
+            let keepLocal = self.workspaceManaged && source !== self
             let previousLayers = self.overlayLayers
             let activeTab = self.selectedTab
             let previousPattern = self.displayDefaults.rfResultLayoutPattern
+            if keepLocal {
+                // Only application-wide fields cross document boundaries here.
+                // The sync coordinator propagates the group's selected controls.
+                self.displayDefaults.initialTab = settings.initialTab
+                self.displayDefaults.visibleTabs = settings.visibleTabs
+                self.displayDefaults.overlayBorderStyle = settings.overlayBorderStyle
+                self.displayDefaults.rfResultLayoutPattern = settings.rfResultLayoutPattern
+                if !self.visibleTabs.contains(activeTab) { self.selectedTab = self.visibleTabs[0] }
+                if settings.rfResultLayoutPattern != previousPattern { self.reloadSavedResults() }
+                return
+            }
+            let previous = self.displayDefaults
             self.displayDefaults = settings
             self.applyDisplayDefaults()
             self.selectedTab = self.visibleTabs.contains(activeTab) ? activeTab : self.visibleTabs[0]
@@ -414,8 +455,8 @@ final class RFMappingStore {
                     self.setTimeResolution(settings.timeResolutionMS)
                 }
             }
-            if let previousView { self.applyViewerSyncState(previousView) }
             if self.usesStimulusOverlay { self.overlayLayers = previousLayers }
+            self.discoverNewlyEnabledCompanions(previous: previous)
             if settings.rfResultLayoutPattern != previousPattern { self.reloadSavedResults() }
         }
         overlayPreferenceObserver = NotificationCenter.default.addObserver(
@@ -452,6 +493,7 @@ final class RFMappingStore {
         activeDecodeTask?.cancel()
         unitCacheTask?.cancel()
         waveformTask?.cancel()
+        optionalCompanionTask?.cancel()
     }
 
     func loadLatestJSON() {
@@ -480,7 +522,7 @@ final class RFMappingStore {
         guard let data, let selectedUnitID else { return false }
         _ = cachedUnitCount
         return data.unitIndex(forUnitID: selectedUnitID) == unitIndex
-            && unitIndex >= 0 && data.isUnitCached(unitIndex)
+            && unitIndex >= 0 && data.isUnitAvailable(unitIndex)
     }
 
     var selectedRFMap: RFMap? {
@@ -516,7 +558,7 @@ final class RFMappingStore {
             qualityDecisions.removeAll(keepingCapacity: true)
         }
         let unitIDs = data.unitPool.enumerated().compactMap { unitIndex, unitID in
-            guard data.isUnitCached(unitIndex) else { return unitID }
+            guard data.isUnitAvailable(unitIndex) else { return unitID }
             let visible: Bool
             if let cached = qualityDecisions[unitIndex] {
                 visible = cached
@@ -680,6 +722,8 @@ final class RFMappingStore {
             tuningSharedScale: displayDefaults.tuningSharedScale,
             tuningSession: tuningSessionIndex, showWaveform: showWaveform, waveformChannels: waveformChannelMode,
             showTuning: displayDefaults.showTuning, showProbe: displayDefaults.showProbe,
+            autoLoadTuning: displayDefaults.autoLoadTuning, autoLoadProbe: displayDefaults.autoLoadProbe,
+            showProbeUnitInfo: displayDefaults.showProbeUnitInfo, overlayAppearance: displayDefaults.overlayAppearance,
             overlayLayers: overlayLayers,
             overlayEnabled: overlayEnabled
         )
@@ -786,14 +830,16 @@ final class RFMappingStore {
 
     @MainActor
     @discardableResult
-    func loadJSONAsync(path: String) async -> Bool {
+    func loadJSONAsync(path: String, beforeReplacing: () -> Bool = { true }) async -> Bool {
         guard !path.isEmpty else { return false }
-        return await loadJSONAsync(URL(fileURLWithPath: path))
+        return await loadJSONAsync(URL(fileURLWithPath: path), beforeReplacing: beforeReplacing)
     }
 
     @MainActor
     @discardableResult
-    func loadJSONAsync(_ url: URL) async -> Bool {
+    func loadJSONAsync(_ url: URL, beforeReplacing: () -> Bool = { true }) async -> Bool {
+        discardReloadPreview()
+        pendingInput = RecordingInput(url)
         let requestID = UUID()
         loadRequestID = requestID
         isLoadingData = true
@@ -808,13 +854,7 @@ final class RFMappingStore {
         activeDecodeTask = decodeTask
         defer {
             if accessing { url.stopAccessingSecurityScopedResource() }
-            if loadRequestID == requestID {
-                loadRequestID = nil
-                activeDecodeTask = nil
-                isLoadingData = false
-                loadingStage = nil
-                if data == nil { isAwaitingStartupDocument = false }
-            }
+            finishLoading(requestID)
         }
 
         do {
@@ -823,7 +863,10 @@ final class RFMappingStore {
             } onCancel: {
                 decodeTask.cancel()
             }
-            guard loadRequestID == requestID else { return false }
+            // The previous document and any unsaved annotation stay live if
+            // the replacement cannot be read or the user cancels the switch.
+            guard loadRequestID == requestID, !Task.isCancelled, beforeReplacing(),
+                  loadRequestID == requestID else { return false }
             adopt(loaded, loadCompanions: false)
             await reloadCompanions(for: loaded, requestID: requestID, request: companionReloadRequest())
             return loadRequestID == requestID && data === loaded && !Task.isCancelled
@@ -841,6 +884,9 @@ final class RFMappingStore {
 
     @discardableResult
     func loadJSON(_ url: URL) -> Bool {
+        discardReloadPreview()
+        pendingLabelRefresh = nil
+        pendingInput = nil
         activeDecodeTask?.cancel()
         activeDecodeTask = nil
         loadRequestID = nil
@@ -862,7 +908,8 @@ final class RFMappingStore {
         }
     }
 
-    private func adopt(_ loaded: RFMappingData, refreshChoices: Bool = true, loadCompanions: Bool = true) {
+    private func adopt(_ loaded: RFMappingData, refreshChoices: Bool = true,
+                       loadCompanions: Bool = true, forFigure: Bool = false) {
         isAwaitingStartupDocument = false
         errorMessage = nil
         unitCacheTask?.cancel()
@@ -873,8 +920,10 @@ final class RFMappingStore {
         isCachingUnits = false
         clearDerivedCaches()
         data = loaded
-        roiName = ADNSelection.rememberedName(at: roiPreferenceURL)
-            ?? ADNSelection.defaultName(for: loaded.url)
+        if !forFigure {
+            roiName = ADNSelection.rememberedName(at: roiPreferenceURL)
+                ?? ADNSelection.defaultName(for: loaded.url)
+        }
         onlyADN = false
         adnUnitIDs = []
         cachedUnitCount = loaded.cachedUnitCount
@@ -907,30 +956,31 @@ final class RFMappingStore {
         }
         if refreshChoices { refreshJSONChoices() }
         pairingDataDidChange?()
-        retryUnitCaching()
+        if !forFigure { retryUnitCaching() }
     }
 
-    /// Reload the same recording without resetting the user's display or
-    /// navigation. The old document remains usable until decoding succeeds.
+    /// A compatible indexed replacement can be browsed while loading. Keep
+    /// the complete previous model for rollback until every new unit validates.
     @MainActor
     func reloadDocument() async {
-        guard let previous = data else { return }
+        guard let previous = data, !isReloading, !Task.isCancelled else { return }
         let requestID = UUID()
         let companions = companionReloadRequest()
+        pendingInput = RecordingInput(previous.url)
         loadRequestID = requestID
         activeDecodeTask?.cancel()
+        isReloading = true
         isLoadingData = true
         loadingStage = "RF mapping data"
         let accessing = previous.url.startAccessingSecurityScopedResource()
-        let decodeTask = RFMappingData.makeDecodeTask(url: previous.url)
+        let decodeTask = RFMappingData.makeDecodeTask(url: previous.url, preferredUnitID: selectedUnitID)
         activeDecodeTask = decodeTask
         defer {
             if accessing { previous.url.stopAccessingSecurityScopedResource() }
             if loadRequestID == requestID {
-                loadRequestID = nil
-                activeDecodeTask = nil
-                isLoadingData = false
-                loadingStage = nil
+                discardReloadPreview()
+                finishLoading(requestID)
+                retryUnitCaching()
             }
         }
         do {
@@ -940,26 +990,39 @@ final class RFMappingStore {
                 decodeTask.cancel()
             }
             guard loadRequestID == requestID, !Task.isCancelled, data === previous else { return }
-            let state = viewerSyncState
-            unitCacheTask?.cancel()
-            unitCacheTask = nil
-            unitCacheRequestID = nil
-            priorityUnitIndex = nil
-            unitCacheError = nil
-            isCachingUnits = false
-            clearDerivedCaches()
-            data = loaded
-            cachedUnitCount = loaded.cachedUnitCount
-            unitIndex = selectedUnitID.flatMap(loaded.unitIndex(forUnitID:)) ?? -1
+            if loaded.isIndexed {
+                let first = loaded.rfMaps[0].unitIndex
+                if loaded.retainUnitsForReload(from: previous) {
+                    reloadBackup = previous
+                    installReloadedRF(loaded)
+                }
+                var order = loaded.reloadOrder(startingAt: first).makeIterator()
+                reloadProgress = (loaded.cachedUnitCount, loaded.nUnits)
+                while loaded.cachedUnitCount < loaded.nUnits {
+                    // A new navigation request takes precedence over the next neighbor.
+                    let priority = selectedUnitID.flatMap(loaded.unitIndex(forUnitID:)).flatMap {
+                        loaded.isUnitCached($0) ? nil : $0
+                    }
+                    guard let index = priority ?? order.next() else { break }
+                    if loaded.isUnitCached(index) { continue }
+                    let map = try await loaded.loadUnit(at: index)
+                    try Task.checkCancellation()
+                    guard loadRequestID == requestID else { return }
+                    try loaded.cacheUnit(map)
+                    reloadProgress = (loaded.cachedUnitCount, loaded.nUnits)
+                    if data === loaded { publishCachedUnit(index, in: loaded) }
+                }
+                reloadProgress = nil
+            }
+            guard loadRequestID == requestID, !Task.isCancelled else { return }
+            if data !== loaded { installReloadedRF(loaded) }
+            reloadBackup = nil
             errorMessage = nil
-            savedResults.removeAll()
-            savedResultErrors.removeAll()
-            applyViewerSyncState(state)
+            if !loaded.hasSameGrid(as: previous) {
+                savedResults.removeAll()
+                savedResultErrors.removeAll()
+            }
             refreshROI()
-            reconcileUnitSelection()
-            clearHover()
-            retryUnitCaching()
-            pairingDataDidChange?()
             await reloadCompanions(for: loaded, requestID: requestID, request: companions)
         } catch is CancellationError {
             return
@@ -969,17 +1032,64 @@ final class RFMappingStore {
         }
     }
 
-    private func companionReloadRequest() -> CompanionReloadRequest {
+    private func installReloadedRF(_ replacement: RFMappingData) {
+        let state = viewerSyncState
+        unitCacheTask?.cancel()
+        unitCacheTask = nil
+        unitCacheRequestID = nil
+        priorityUnitIndex = nil
+        unitCacheError = nil
+        isCachingUnits = false
+        clearDerivedCaches()
+        data = replacement
+        cachedUnitCount = replacement.cachedUnitCount
+        unitIndex = selectedUnitID.flatMap(replacement.unitIndex(forUnitID:)) ?? -1
+        applyViewerSyncState(state)
+        reconcileUnitSelection()
+        clearHover()
+        pairingDataDidChange?()
+    }
+
+    private func discardReloadPreview() {
+        if let previous = reloadBackup {
+            reloadBackup = nil
+            installReloadedRF(previous)
+        }
+        isReloading = false
+        reloadProgress = nil
+    }
+
+    private func companionReloadRequest(missingOnly: Bool = false) -> CompanionReloadRequest {
         CompanionReloadRequest(
             tuningURL: hdTuningURL, tuningSession: tuningSessionIndex, tuningRevision: tuningSourceRevision,
             probePaths: probeGeometry.map {
                 ProbeGeometryPaths(probeName: $0.probeName, positionsURL: $0.positionsURL, channelsURL: $0.channelsURL)
             },
             probeRevision: probeSourceRevision,
-            loadTuning: hdTuningURL != nil || discoversCompanionsAutomatically && displayDefaults.autoLoadTuning,
-            loadProbe: probeGeometry != nil || discoversCompanionsAutomatically && displayDefaults.autoLoadProbe,
-            loadWaveform: discoversCompanionsAutomatically && showWaveform
+            loadTuning: hdTuningURL != nil ? !missingOnly : !tuningCleared && discoversCompanionsAutomatically && displayDefaults.showTuning && displayDefaults.autoLoadTuning,
+            loadProbe: probeGeometry != nil ? !missingOnly : discoversCompanionsAutomatically && displayDefaults.showProbe && displayDefaults.autoLoadProbe,
+            loadWaveform: discoversCompanionsAutomatically && showWaveform && (!missingOnly || waveformArtifact == nil)
         )
+    }
+
+    private func discoverNewlyEnabledCompanions(previous: ViewerDisplayDefaults) {
+        if (displayDefaults.showTuning && displayDefaults.autoLoadTuning && (!previous.showTuning || !previous.autoLoadTuning))
+            || (displayDefaults.showProbe && displayDefaults.autoLoadProbe && (!previous.showProbe || !previous.autoLoadProbe)) {
+            discoverMissingCompanions()
+        }
+    }
+
+    private func discoverMissingCompanions() {
+        guard discoversCompanionsAutomatically, let data else { return }
+        optionalCompanionTask?.cancel()
+        let request = companionReloadRequest(missingOnly: true)
+        optionalCompanionTask = Task { @MainActor [weak self] in
+            await self?.reloadCompanions(for: data, requestID: nil, request: request)
+        }
+    }
+
+    func waitForCompanionDiscovery() async {
+        await optionalCompanionTask?.value
     }
 
     @MainActor
@@ -987,25 +1097,31 @@ final class RFMappingStore {
         let requestID = UUID()
         loadRequestID = requestID
         isLoadingData = true
-        defer {
-            if loadRequestID == requestID {
-                loadRequestID = nil
-                isLoadingData = false
-                loadingStage = nil
-            }
-        }
+        defer { finishLoading(requestID) }
         await reloadCompanions(for: loaded, requestID: requestID, request: companionReloadRequest())
     }
 
     @MainActor
-    private func reloadCompanions(for loaded: RFMappingData, requestID: UUID,
+    private func finishLoading(_ requestID: UUID) {
+        guard loadRequestID == requestID else { return }
+        loadRequestID = nil
+        activeDecodeTask = nil
+        pendingInput = nil
+        isLoadingData = false
+        loadingStage = nil
+        if data == nil { isAwaitingStartupDocument = false }
+        if pendingLabelRefresh != nil { scheduleLabelRefresh() }
+    }
+
+    @MainActor
+    private func reloadCompanions(for loaded: RFMappingData, requestID: UUID?,
                                   request: CompanionReloadRequest) async {
         func isCurrent() -> Bool {
-            loadRequestID == requestID && data === loaded && !Task.isCancelled
+            (requestID == nil || loadRequestID == requestID) && data === loaded && !Task.isCancelled
         }
         guard isCurrent() else { return }
         if request.loadTuning {
-            loadingStage = "Tuning curves"
+            if requestID != nil { loadingStage = "Tuning curves" }
             let replacement = await Task.detached(priority: .userInitiated) {
                 Result<(HDTuningData, URL)?, Error> {
                     guard let url = request.tuningURL ?? HDTuningDiscovery.discover(
@@ -1017,7 +1133,7 @@ final class RFMappingStore {
             guard isCurrent() else { return }
             // A session change or manual attachment made while reading wins
             // over this older request, even when it points at the same path.
-            if tuningSourceRevision == request.tuningRevision {
+            if tuningSourceRevision == request.tuningRevision && (requestID != nil || hdTuning == nil) {
                 switch replacement {
                 case .success(let value):
                     if let (tuning, url) = value {
@@ -1032,7 +1148,7 @@ final class RFMappingStore {
             }
         }
         if request.loadProbe {
-            loadingStage = "Probe geometry"
+            if requestID != nil { loadingStage = "Probe geometry" }
             let replacement = await Task.detached(priority: .userInitiated) {
                 Result<ProbeGeometry?, Error> {
                     guard let paths = request.probePaths ?? ProbeGeometryDiscovery.discover(forRFURL: loaded.url) else { return nil }
@@ -1040,7 +1156,7 @@ final class RFMappingStore {
                 }
             }.value
             guard isCurrent() else { return }
-            if probeSourceRevision == request.probeRevision {
+            if probeSourceRevision == request.probeRevision && (requestID != nil || probeGeometry == nil) {
                 switch replacement {
                 case .success(let geometry):
                     if let geometry { probeGeometry = geometry; probeGeometryError = nil }
@@ -1050,7 +1166,7 @@ final class RFMappingStore {
             }
         }
         if request.loadWaveform {
-            loadingStage = "Waveform"
+            if requestID != nil { loadingStage = "Waveform" }
             let requestedUnit = selectedUnitID
             let mode = waveformChannelMode
             let replacement = await Task.detached(priority: .userInitiated) {
@@ -1060,7 +1176,7 @@ final class RFMappingStore {
                     return (artifact, payload)
                 }
             }.value
-            guard isCurrent() else { return }
+            guard isCurrent(), requestID != nil || waveformArtifact == nil else { return }
             switch replacement {
             case .success(let value):
                 if let (artifact, payload) = value {
@@ -1081,24 +1197,37 @@ final class RFMappingStore {
                 waveformReloadError = waveformError
             }
         }
+        guard requestID != nil else { return }
         loadingStage = "Saved RF results"
         let layoutPattern = displayDefaults.rfResultLayoutPattern
         let replacement = await Task.detached(priority: .userInitiated) {
             var results: [String: SavedRFResult] = [:]
             var errors: [String: String] = [:]
+            var invalid: [String] = []
             for polarity in RFResultPolarity.allCases {
                 for dimension in ["2d", "1d"] {
                     let key = dimension + ":" + polarity.rawValue
                     do {
                         results[key] = try SavedRFResult.load(source: loaded, dimension: dimension,
                             polarity: polarity.rawValue, layoutPattern: layoutPattern)
-                    } catch { errors[key] = error.localizedDescription }
+                    } catch {
+                        errors[key] = error.localizedDescription
+                        if let url = try? SavedRFResult.resultURL(source: loaded.url, dimension: dimension,
+                            polarity: polarity.rawValue, layoutPattern: layoutPattern),
+                           FileManager.default.fileExists(atPath: url.path) {
+                            invalid.append(url.lastPathComponent)
+                        }
+                    }
                 }
             }
-            return (results, errors)
+            return (results, errors, invalid)
         }.value
         guard isCurrent() else { return }
         if displayDefaults.rfResultLayoutPattern == layoutPattern {
+            if !replacement.2.isEmpty, !savedResults.isEmpty {
+                errorMessage = "Kept the previous saved RF results. Could not read " + replacement.2.joined(separator: ", ")
+                return
+            }
             savedResults = replacement.0
             savedResultErrors = replacement.1
         }
@@ -1113,13 +1242,26 @@ final class RFMappingStore {
         guard let data, let selectedUnitID,
               let index = data.unitIndex(forUnitID: selectedUnitID) else { return false }
         _ = cachedUnitCount
-        return !data.isUnitCached(index)
+        return !data.isUnitAvailable(index)
+    }
+
+    var canExport: Bool { isUnitCacheComplete && !isLoadingData }
+
+    private func publishCachedUnit(_ index: Int, in source: RFMappingData) {
+        qualityDecisions[index] = nil
+        unitQualityFilterCache = nil
+        if unitIndex == index { clearDerivedCaches() }
+        cachedUnitCount = source.cachedUnitCount
+        reconcileUnitSelection()
+        ensureSelectedCell()
+        pairingDataDidChange?()
+        if unitIndex == index && !isReloading { refreshWaveformPayload() }
     }
 
     /// One sequential worker caches immutable units. Navigation changes only
     /// the next requested index, so repeated clicks cannot queue stale reads.
     func retryUnitCaching() {
-        guard let source = data, source.isIndexed, !isUnitCacheComplete,
+        guard let source = data, source.isIndexed, !isReloading, !isUnitCacheComplete,
               unitCacheTask == nil else { return }
         unitCacheError = nil
         isCachingUnits = true
@@ -1145,13 +1287,7 @@ final class RFMappingStore {
                     try Task.checkCancellation()
                     guard self.data === source, self.unitCacheRequestID == requestID else { return }
                     try source.cacheUnit(map)
-                    self.cachedUnitCount = source.cachedUnitCount
-                    self.unitQualityFilterCache = nil
-                    if self.unitIndex == index { self.clearDerivedCaches() }
-                    self.reconcileUnitSelection()
-                    self.ensureSelectedCell()
-                    self.pairingDataDidChange?()
-                    if self.unitIndex == index { self.refreshWaveformPayload() }
+                    self.publishCachedUnit(index, in: source)
                 } catch is CancellationError {
                     return
                 } catch {
@@ -1165,6 +1301,9 @@ final class RFMappingStore {
     }
 
     func cancelPendingLoads() {
+        discardReloadPreview()
+        pendingLabelRefresh = nil
+        pendingInput = nil
         loadRequestID = nil
         activeDecodeTask?.cancel()
         activeDecodeTask = nil
@@ -1179,6 +1318,8 @@ final class RFMappingStore {
         waveformRequestID = nil
         waveformTask?.cancel()
         waveformTask = nil
+        optionalCompanionTask?.cancel()
+        optionalCompanionTask = nil
     }
 
     /// Applies paired-window state in one normalization pass. A target may use
@@ -1211,11 +1352,17 @@ final class RFMappingStore {
         displayDefaults.tuningSmoothing = state.tuningSmoothing
         displayDefaults.tuningSigmaDegrees = state.tuningSigmaDegrees
         displayDefaults.tuningSharedScale = state.tuningSharedScale
+        let previous = displayDefaults
+        displayDefaults.showTuning = state.showTuning
+        displayDefaults.showProbe = state.showProbe
+        displayDefaults.showProbeUnitInfo = state.showProbeUnitInfo
+        displayDefaults.autoLoadProbe = state.autoLoadProbe
+        displayDefaults.autoLoadTuning = state.autoLoadTuning
+        displayDefaults.overlayAppearance = state.overlayAppearance
         if state.tuningSession != tuningSessionIndex { applyTuningSessionIndex(state.tuningSession, persist: false) }
         if state.waveformChannels != waveformChannelMode { applyWaveformChannelMode(state.waveformChannels, persist: false) }
         if state.showWaveform != showWaveform { applyShowWaveform(state.showWaveform, persist: false) }
-        displayDefaults.showTuning = state.showTuning
-        displayDefaults.showProbe = state.showProbe
+        discoverNewlyEnabledCompanions(previous: previous)
         overlayLayers = state.overlayLayers
         overlayEnabled = state.overlayEnabled
 
@@ -1344,30 +1491,26 @@ final class RFMappingStore {
     }
 
     func setRFUnitQualityFilterEnabled(_ enabled: Bool) {
-        applyRFUnitQualityFilterEnabled(enabled)
-        NotificationCenter.default.post(
-            name: Self.filterPreferenceChanged, object: preferences, userInfo: ["enabled": enabled, "source": self]
-        )
-    }
-
-    private func applyRFUnitQualityFilterEnabled(_ enabled: Bool) {
-        guard enabled != rfFilterUnitsWithZeroBins else { return }
-        let previous = qualityFilteredUnitIDs
-        rfFilterUnitsWithZeroBins = enabled
-        preferences.set(enabled, forKey: PreferenceKey.rfFilterUnitsWithZeroBins)
-        unitQualityFilterCache = nil
-        reconcileUnitSelection()
-        if previous != qualityFilteredUnitIDs {
-            unitQualityVisibilityDidChange?(.filterSettings)
-        }
+        setQualityFilter(enabled: enabled, threshold: rfZeroBinThreshold)
     }
 
     func setRFZeroBinThreshold(_ threshold: Int) {
-        let normalized = max(1, min(rfZeroBinThresholdEditMaximum, threshold))
-        guard normalized != rfZeroBinThreshold else { return }
+        setQualityFilter(enabled: rfFilterUnitsWithZeroBins, threshold: max(1, min(rfZeroBinThresholdEditMaximum, threshold)))
+    }
+
+    private func setQualityFilter(enabled: Bool, threshold: Int) {
+        preferences.set(enabled, forKey: PreferenceKey.rfFilterUnitsWithZeroBins)
+        preferences.set(threshold, forKey: PreferenceKey.rfZeroBinThreshold)
+        applyQualityFilter(enabled: enabled, threshold: threshold)
+        NotificationCenter.default.post(name: Self.filterPreferenceChanged, object: preferences,
+                                        userInfo: ["enabled": enabled, "threshold": threshold, "source": self])
+    }
+
+    private func applyQualityFilter(enabled: Bool, threshold: Int) {
+        guard enabled != rfFilterUnitsWithZeroBins || threshold != rfZeroBinThreshold else { return }
         let previous = qualityFilteredUnitIDs
-        rfZeroBinThreshold = normalized
-        preferences.set(normalized, forKey: PreferenceKey.rfZeroBinThreshold)
+        rfFilterUnitsWithZeroBins = enabled
+        rfZeroBinThreshold = threshold
         unitQualityFilterCache = nil
         reconcileUnitSelection()
         if previous != qualityFilteredUnitIDs {
@@ -1383,9 +1526,10 @@ final class RFMappingStore {
         let normalized = max(1, sessionIndex)
         guard normalized != tuningSessionIndex else { return }
         tuningSessionIndex = normalized
-        tuningSourceRevision += 1
         if persist { preferences.set(normalized, forKey: PreferenceKey.tuningSession) }
-        reloadDiscoveredHDTuning()
+        clearHDTuning()
+        tuningCleared = false
+        if displayDefaults.showTuning && displayDefaults.autoLoadTuning { discoverMissingCompanions() }
     }
 
     func setShowWaveform(_ visible: Bool) {
@@ -1397,7 +1541,8 @@ final class RFMappingStore {
         showWaveform = visible
         if persist { preferences.set(visible, forKey: PreferenceKey.showWaveform) }
         if visible {
-            refreshWaveformPayload()
+            if waveformArtifact == nil && discoversCompanionsAutomatically { discoverMissingCompanions() }
+            else { refreshWaveformPayload() }
         } else {
             waveformPayload = nil
             pendingWaveformRequest = nil
@@ -1455,16 +1600,35 @@ final class RFMappingStore {
 
     @MainActor
     func refreshFileLabels() {
-        guard let data else { return }
-        let url = URL(fileURLWithPath: data.url.path)
-        guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-              modified != data.sourceModificationDate else { return }
-        Task { await reloadDocument() }
+        pendingLabelRefresh = data?.url
+        if loadRequestID == nil { scheduleLabelRefresh() }
     }
 
-    func refreshROI() {
+    // A peer can save after we have opened an older file descriptor. Check
+    // the installed version once the current load has finished or rolled back.
+    @MainActor
+    private func scheduleLabelRefresh() {
+        Task { [weak self] in
+            guard let self, self.loadRequestID == nil, let url = self.pendingLabelRefresh else { return }
+            self.pendingLabelRefresh = nil
+            guard let data = self.data, data.url == url else { return }
+            if let source = data.sourceVersion {
+                guard !source.unchanged else { return }
+            } else {
+                guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                      modified != data.sourceModificationDate else { return }
+            }
+            await self.reloadDocument()
+        }
+    }
+
+    func refreshROI(restorePreference: Bool = true) {
         guard let source = data?.url, let probe = adnProbeName else { return }
-        let name = ADNSelection.rememberedName(at: roiPreferenceURL) ?? ADNSelection.defaultName(for: source)
+        // Editing another window's named region changes the default for new
+        // sessions. Refocusing this window should refresh its own region.
+        let name = restorePreference
+            ? ADNSelection.rememberedName(at: roiPreferenceURL) ?? ADNSelection.defaultName(for: source)
+            : roiName
         guard let url = ADNSelection.selectionURL(forRFURL: source, name: name) else { return }
         do {
             let ids = try ADNSelection.load(from: url, probeName: probe)
@@ -1475,6 +1639,14 @@ final class RFMappingStore {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    func acceptAnnotation(_ ids: Set<Int>, name: String, url: URL, probe: String) {
+        guard let source = data?.url, adnProbeName == probe,
+              ADNSelection.selectionURL(forRFURL: source, name: name) == url else { return }
+        roiName = name
+        applyADNSelection(ids)
+        adnSelectionDidChange?()
     }
 
     func applyADNSelection(_ unitIDs: Set<Int>) {
@@ -1536,13 +1708,15 @@ final class RFMappingStore {
 
     @discardableResult
     func setHDTuningURL(_ url: URL) -> Bool {
-        tuningSourceRevision += 1
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         do {
             hdTuning = try HDTuningData(url: url)
+            tuningSourceRevision += 1
+            tuningCleared = false
             hdTuningURL = url.standardizedFileURL
             hdTuningError = nil
+            tuningExpanded = true
             return true
         } catch {
             if hdTuning == nil { hdTuningError = error.localizedDescription }
@@ -1551,10 +1725,18 @@ final class RFMappingStore {
         }
     }
 
+    func clearHDTuning() {
+        tuningSourceRevision += 1
+        tuningCleared = true
+        hdTuning = nil
+        hdTuningURL = nil
+        hdTuningError = nil
+        tuningExpanded = nil
+    }
+
     @discardableResult
-    func setProbePositionsURL(_ url: URL) -> Bool {
+    func setProbePositionsURL(_ url: URL, channels: URL? = nil) -> Bool {
         guard let data else { return false }
-        probeSourceRevision += 1
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         let probeName = HDTuningDiscovery.probeName(forRFURL: data.url)
@@ -1562,9 +1744,8 @@ final class RFMappingStore {
             ?? "Probe"
         let adjacentChannels = url.deletingLastPathComponent()
             .appendingPathComponent("channels.csv")
-        let channelsURL = FileManager.default.fileExists(atPath: adjacentChannels.path)
-            ? adjacentChannels.standardizedFileURL
-            : nil
+        let channelsURL = channels?.standardizedFileURL ?? (FileManager.default.fileExists(atPath: adjacentChannels.path)
+            ? adjacentChannels.standardizedFileURL : nil)
         do {
             probeGeometry = try ProbeGeometryDiscovery.load(
                 ProbeGeometryPaths(
@@ -1574,6 +1755,7 @@ final class RFMappingStore {
                 ),
                 rfUnitIDs: data.unitPool
             )
+            probeSourceRevision += 1
             probeGeometryError = nil
             setProbeFilteredUnitIDs(nil)
             return true
@@ -1586,8 +1768,8 @@ final class RFMappingStore {
 
     private func discoverCompanions(for loaded: RFMappingData) {
         clearDiscoveredCompanions()
-        if displayDefaults.autoLoadTuning { reloadDiscoveredHDTuning() }
-        if displayDefaults.autoLoadProbe, let paths = ProbeGeometryDiscovery.discover(forRFURL: loaded.url) {
+        if displayDefaults.showTuning && displayDefaults.autoLoadTuning { reloadDiscoveredHDTuning() }
+        if displayDefaults.showProbe && displayDefaults.autoLoadProbe, let paths = ProbeGeometryDiscovery.discover(forRFURL: loaded.url) {
             do {
                 probeGeometry = try ProbeGeometryDiscovery.load(
                     paths,
@@ -1597,6 +1779,7 @@ final class RFMappingStore {
                 probeGeometryError = error.localizedDescription
             }
         }
+        guard showWaveform else { return }
         do {
             waveformArtifact = try WaveformArtifactStore.discover(forRFURL: loaded.url)
         } catch {
@@ -1606,6 +1789,7 @@ final class RFMappingStore {
     }
 
     private func clearDiscoveredCompanions() {
+        tuningCleared = false
         hdTuning = nil
         hdTuningURL = nil
         hdTuningError = nil
@@ -1732,10 +1916,10 @@ final class RFMappingStore {
         responseFloor = max(0.0, responseFloor)
         if !data.supportsMeanFiringRate { valueMode = .spikeCount }
 
-        let base = baseBinMS()
-        let requested = max(base, min(totalTimeMS(), timeResolutionMS))
-        let groupSize = max(1, Int((requested / base).rounded(.toNearestOrEven)))
-        timeResolutionMS = Double(groupSize) * base
+        let duration = Double(timeGroupSize()) * baseBinMS()
+        // Keep control values stable when the measured width is an integer
+        // number of milliseconds within floating point roundoff.
+        timeResolutionMS = abs(duration - duration.rounded()) < 1e-9 ? duration.rounded() : duration
 
         let maximum = max(0, timeGroupCount() - 1)
         binIndex = max(0, min(maximum, binIndex))
@@ -1809,12 +1993,16 @@ final class RFMappingStore {
     }
 
     func saveTimingDefaults() {
-        timingDefaults = TimingDefaults(
+        storeTimingDefaults(TimingDefaults(
             subtract: rfSubtractEnabled,
             sumStart: lastSumRange.0, sumEnd: lastSumRange.1,
             aStart: lastDifferenceRange.0, aEnd: lastDifferenceRange.1,
             bStart: subtractRangeStartMS, bEnd: subtractRangeEndMS
-        )
+        ))
+    }
+
+    private func storeTimingDefaults(_ timing: TimingDefaults) {
+        timingDefaults = timing
         if let encoded = try? JSONEncoder().encode(timingDefaults) {
             preferences.set(encoded, forKey: PreferenceKey.timingDefaults)
         }
@@ -2065,7 +2253,9 @@ final class RFMappingStore {
         let edgesMS = data.timeBinEdges.map { $0 * 1000.0 }
         var base = Double.infinity
         for index in 0..<data.nBins {
-            let width = edgesMS[index + 1] - edgesMS[index]
+            // Python measures each interval in the source clock (seconds).
+            // Converting both edges first changes some half-step decisions.
+            let width = (data.timeBinEdges[index + 1] - data.timeBinEdges[index]) * 1000
             if width > 1e-9 { base = min(base, width) }
         }
         if !base.isFinite { base = 1 }
@@ -2180,6 +2370,12 @@ final class RFMappingStore {
         guard let data else { return (0.0, 1.0) }
         let source = sourceBinsForPlotRange()
         return (data.timeBinEdges[source.start] * 1000.0, data.timeBinEdges[source.end + 1] * 1000.0)
+    }
+
+    private func subtractTimeBoundsMS() -> (Double, Double)? {
+        guard rfSubtractEnabled, let data else { return nil }
+        let source = sourceBinsForSubtractRange()
+        return (data.timeBinEdges[source.start] * 1000, data.timeBinEdges[source.end + 1] * 1000)
     }
 
     func plotDisplayRangeIndices() -> AxisGroup {
@@ -2609,13 +2805,27 @@ final class RFMappingStore {
         return "xIdx \(xStart + 1)-\(xEnd + 1); x \(formatPos(data.xPositions[xStart]))..\(formatPos(data.xPositions[xEnd]))"
     }
 
+    var plotWindowLabel: String {
+        let (start, end) = plotTimeBoundsMS()
+        let range = "\(formatMS(start))–\(formatMS(end))"
+        if rfSubtractEnabled {
+            return "(\(range)) − (\(formatMS(subtractRangeStartMS))–\(formatMS(subtractRangeEndMS))) ms · \(valueMode.unit)"
+        }
+        return "\(range) ms · \(valueMode.unit)"
+    }
+
+    var resultsPlotTitle: String {
+        "Saved RF results · \(resultsPolarity.rawValue.capitalized) \(resultsMode.rawValue)"
+    }
+
     func currentMatrixLabel() -> String {
         let bounds = plotTimeBoundsMS()
-        let window = "\(formatMS(bounds.0))–\(formatMS(bounds.1)) ms"
-        if rfSubtractEnabled {
-            return "\(valueMode.rawValue): (\(window)) − (\(formatMS(subtractRangeStartMS))–\(formatMS(subtractRangeEndMS)) ms)"
+        if let subtract = subtractTimeBoundsMS() {
+            let a = "\(formatMS(bounds.0)) ms – \(formatMS(bounds.1)) ms"
+            let b = "\(formatMS(subtract.0)) ms – \(formatMS(subtract.1)) ms"
+            return "\(valueMode.rawValue): (\(a)) − (\(b))"
         }
-        return "\(valueMode.rawValue): \(window)"
+        return "\(valueMode.rawValue): \(formatMS(bounds.0)) to \(formatMS(bounds.1)) ms"
     }
 
     func cellMetricsText(_ cell: CellRef, displayBin: Int? = nil) -> String {
@@ -2696,19 +2906,13 @@ final class RFMappingStore {
         return analysis
     }
 
-    func prepareExport() {
-        guard let data, hasSelectedUnit else { return }
-        exportDocument = CSVMatrixDocument(text: exportCSV())
-        exportFilename = "unit_\(String(format: "%03d", unitIndex))_cluster_\(data.clusterID(for: unitIndex))_\(valueMode.filenameSlug)_displayed.csv"
-        isExporting = true
-    }
-
     func exportCSV() -> String {
         guard let data, hasSelectedUnit else { return "" }
         return DisplayedMatrixCSV(data: data, unitIndex: unitIndex, plot: currentHeatmapPlot(),
                                   display: viewerSyncState, matrixLabel: currentMatrixLabel(),
                                   timeResolutionMS: Double(timeGroupSize()) * baseBinMS(),
-                                  displayRange: plotDisplayRangeIndices(), timeBounds: plotTimeBoundsMS()).text()
+                                  displayRange: plotDisplayRangeIndices(), timeBounds: plotTimeBoundsMS(),
+                                  subtractBounds: subtractTimeBoundsMS()).text()
     }
 
     func cyclePalette() {
@@ -2760,12 +2964,10 @@ final class RFMappingStore {
     }
 
     func setTabVisible(_ tab: PlotTab, visible: Bool) {
-        var tabs = visibleTabs
-        if visible { if !tabs.contains(tab) { tabs.append(tab) } }
-        else if tabs.count > 1 { tabs.removeAll { $0 == tab } }
-        displayDefaults.visibleTabs = PlotTab.allCases.filter(tabs.contains)
-        if !tabs.contains(selectedTab) { selectedTab = visibleTabs[0] }
-        if !tabs.contains(displayDefaults.initialTab) { displayDefaults.initialTab = visibleTabs[0] }
+        var draft = settingsDraft
+        draft.setVisible(tab, visible)
+        displayDefaults = draft.display
+        if !visibleTabs.contains(selectedTab) { selectedTab = visibleTabs[0] }
     }
 
     private func applyDisplayDefaults() {
@@ -2781,6 +2983,37 @@ final class RFMappingStore {
         selectedTab = visibleTabs.contains(displayDefaults.initialTab) ? displayDefaults.initialTab : visibleTabs[0]
     }
 
+    var settingsDraft: ViewerSettingsDraft {
+        ViewerSettingsDraft(
+            display: displayDefaults, timing: timingDefaults,
+            filterUnits: rfFilterUnitsWithZeroBins, zeroBinThreshold: rfZeroBinThreshold,
+            tuningSession: tuningSessionIndex, showWaveform: showWaveform,
+            waveformChannels: waveformChannelMode,
+            openInTabs: preferences.bool(forKey: "rfmapping.openInTabs")
+        )
+    }
+
+    func saveSettings(_ draft: ViewerSettingsDraft) {
+        guard draft.validationError(maximumThreshold: rfZeroBinThresholdEditMaximum) == nil else { return }
+        preferences.set(draft.openInTabs, forKey: "rfmapping.openInTabs")
+        // Save the requested milliseconds and native-bin sentinel before fitting
+        // either to this file's sampling grid. Other files can have wider axes.
+        let t = draft.timing
+        storeTimingDefaults(t)
+        rfSubtractEnabled = t.subtract
+        lastSumRange = (t.sumStart, t.sumEnd)
+        lastDifferenceRange = (t.aStart, t.aEnd)
+        plotRangeStartMS = t.subtract ? t.aStart : t.sumStart
+        plotRangeEndMS = t.subtract ? t.aEnd : t.sumEnd
+        subtractRangeStartMS = t.bStart
+        subtractRangeEndMS = t.bEnd
+        publishDisplayDefaults(draft.display)
+        setQualityFilter(enabled: draft.filterUnits, threshold: draft.zeroBinThreshold)
+        setTuningSessionIndex(draft.tuningSession)
+        setWaveformChannelMode(draft.waveformChannels)
+        setShowWaveform(draft.showWaveform)
+    }
+
     func saveDisplayDefaults() {
         displayDefaults.valueMode = valueMode
         displayDefaults.xBins = xBins
@@ -2794,14 +3027,19 @@ final class RFMappingStore {
         displayDefaults.delayRGBMode = delayRGBMode
         if !usesStimulusOverlay { displayDefaults.overlayLayers = overlayLayers }
         displayDefaults.overlayEnabled = overlayEnabled
-        displayDefaults.tuningBins = HDTuningData.normalizedDisplayBinCount(displayDefaults.tuningBins)
-        if let encoded = try? JSONEncoder().encode(displayDefaults) {
+        publishDisplayDefaults(displayDefaults)
+        saveTimingDefaults()
+        reloadSavedResults()
+    }
+
+    private func publishDisplayDefaults(_ defaults: ViewerDisplayDefaults) {
+        var settings = defaults
+        settings.tuningBins = HDTuningData.normalizedDisplayBinCount(settings.tuningBins)
+        if let encoded = try? JSONEncoder().encode(settings) {
             preferences.set(encoded, forKey: "rfmapping.displayDefaults")
             NotificationCenter.default.post(name: Self.displayPreferenceChanged, object: preferences,
                                             userInfo: ["settings": encoded, "source": self])
         }
-        saveTimingDefaults()
-        reloadSavedResults()
     }
 
     var isProbeExpanded: Bool { probeExpanded ?? (probeGeometry != nil || probeGeometryError != nil) }
@@ -2864,35 +3102,14 @@ final class RFMappingStore {
         }
     }
 
-    var savedResultInterval: String {
-        activeResultLayers.compactMap { layer in
-            savedResults[layer.resultKey].map { result in
-                "\(layer.title) \(String(format: "%g", result.timeRangeSeconds[0] * 1000))–\(String(format: "%g", result.timeRangeSeconds[1] * 1000)) ms"
-            }
-        }.joined(separator: " · ")
-    }
-
     var savedResultStatus: String {
         guard let unitID = selectedUnitID else { return "No unit selected" }
-        var missing: [String] = [], untestable: [String] = []
-        var anyDetection = false
-        for layer in activeResultLayers {
-            guard let result = savedResults[layer.resultKey], let unit = result.forUnit(unitID) else {
-                missing.append(layer.title)
-                continue
-            }
-            if unit.mask.contains(where: { $0.contains(true) }) {
-                anyDetection = true
-            } else if result.unitQC(unitID)?["keep"] != .bool(false), result.untestableGreyUnits.contains(unitID) {
-                untestable.append(layer.title)
-            }
-        }
-        var notices: [String] = []
-        if !missing.isEmpty { notices.append(missing.joined(separator: "/") + " unavailable · see Inspector") }
-        if !untestable.isEmpty { notices.append(untestable.joined(separator: "/") + " — Not testable (grey SD = 0)") }
-        if !notices.isEmpty { return notices.joined(separator: " · ") }
-        if !activeResultLayers.isEmpty && !anyDetection { return savedResultInterval + " · No detected bins" }
-        return savedResultInterval
+        return activeResultLayers.map { layer in
+            guard let result = savedResults[layer.resultKey] else { return "\(layer.title) unavailable" }
+            let interval = result.timeRangeSeconds.map { formatMS($0 * 1000) }.joined(separator: "–")
+            let warning = result.summaryWarning == nil ? "" : " · QC unavailable"
+            return "\(layer.title) \(interval) ms · \(result.unitStatus(unitID))\(warning)"
+        }.joined(separator: "   •   ")
     }
 
     var savedResultDetails: String {

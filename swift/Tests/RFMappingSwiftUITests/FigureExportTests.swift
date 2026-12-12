@@ -951,6 +951,34 @@ final class FigureExportTests: XCTestCase {
         XCTAssertEqual(workspace.configuration.viewerSnapshot, originalSnapshot)
     }
 
+    func testExportKeepsCloseGuardUntilEveryJobFinishesOrCancels() async throws {
+        let data = try makeData()
+        let seed = FigureExportSeed(data: data, viewerSnapshot: snapshot(), currentUnitID: 22,
+                                    discoversMissingCompanions: false)
+        let first = FigureExportWorkspace(seed: seed)
+        let second = FigureExportWorkspace(seed: seed)
+        first.export()
+        XCTAssertFalse(first.isExporting)
+        XCTAssertEqual(FigureExportWorkspace.activeExportCount, 0)
+        first.destinationDirectory = data.url.deletingLastPathComponent()
+        second.destinationDirectory = first.destinationDirectory
+        second.baseName = "other"
+        first.export()
+        first.export()
+        second.export()
+        XCTAssertEqual(FigureExportWorkspace.activeExportCount, 2)
+        second.cancelExport()
+        XCTAssertTrue(second.isExporting)
+        for _ in 0..<300 where first.isExporting || second.isExporting {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(FigureExportWorkspace.activeExportCount, 0)
+        XCTAssertNil(first.errorMessage)
+        XCTAssertTrue(first.successMessage?.contains("Exported") == true)
+        XCTAssertTrue(second.successMessage?.contains("cancelled") == true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: data.url.deletingLastPathComponent().appendingPathComponent("other.pdf").path))
+    }
+
     func testMountedComposerSurvivesRapidPageRemovalAndReordering() async throws {
         let data = try makeData(unitIDs: [22, 11])
         let workspace = FigureExportWorkspace(seed: FigureExportSeed(
@@ -2107,6 +2135,66 @@ final class FigureExportTests: XCTestCase {
         let keywords = try XCTUnwrap(metadata[kCGPDFContextKeywords] as? String)
         XCTAssertTrue(keywords.hasPrefix("RFMExportManifestSHA256="))
         XCTAssertEqual(keywords.split(separator: "=").last?.count, 64)
+    }
+
+    func testPresentationTrimsSinglePlotsAndPreservesTheMultiPanelCanvas() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let data = try makeData(unitIDs: [22])
+        var single = FigurePageTemplate(name: "Single", plots: [FigurePlotPlacement(kind: .rfCartesian)])
+        single.setFrames([FigureFrame(0, 4, 2, 2)])
+        let pair = FigurePageTemplate(name: "Pair", plots: [
+            FigurePlotPlacement(kind: .rfCartesian), FigurePlotPlacement(kind: .rfPolar)
+        ])
+        var config = configuration(unitIDs: [22], pages: [single, pair])
+        config.destinationDirectory = root
+        config.pageStyle = .presentation
+        config.outputScale = 1
+        let renderer = FigureExportRenderer()
+        var trimmedSize = CGSize.zero
+        for format in [FigureExportFormat.png, .svg, .pdf] {
+            config.format = format
+            config.baseName = "trim-" + format.rawValue
+            let output = try await renderer.export(configuration: config, data: data, companions: FigureExportCompanions())
+            switch format {
+            case .png:
+                let files = output.generatedFiles.filter { $0.pathExtension == "png" }
+                let first = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: files[0])))
+                let second = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: files[1])))
+                trimmedSize = CGSize(width: first.pixelsWide, height: first.pixelsHigh)
+                XCTAssertLessThan(trimmedSize.width, config.pageSize.size.width / 2)
+                XCTAssertLessThan(trimmedSize.height, config.pageSize.size.height / 2)
+                XCTAssertGreaterThan(trimmedSize.height, 40)
+                XCTAssertEqual(CGSize(width: second.pixelsWide, height: second.pixelsHigh), config.pageSize.size)
+                XCTAssertEqual(first.colorAt(x: 0, y: 0)?.alphaComponent, 1)
+                XCTAssertEqual(first.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB)?.redComponent, 1)
+            case .svg:
+                let file = try XCTUnwrap(output.generatedFiles.first { $0.pathExtension == "svg" })
+                let svg = try String(contentsOf: file, encoding: .utf8)
+                XCTAssertTrue(svg.contains("viewBox=\"0 0 \(trimmedSize.width) \(trimmedSize.height)\""))
+            case .pdf:
+                let document = try XCTUnwrap(CGPDFDocument(output.outputURL as CFURL))
+                let first = try XCTUnwrap(document.page(at: 1))
+                XCTAssertEqual(first.getBoxRect(.mediaBox).size, trimmedSize)
+                XCTAssertEqual(document.page(at: 2)?.getBoxRect(.mediaBox).size, config.pageSize.size)
+                let bitmap = try XCTUnwrap(CGContext(data: nil, width: Int(trimmedSize.width), height: Int(trimmedSize.height),
+                    bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+                bitmap.fill(CGRect(origin: .zero, size: trimmedSize))
+                bitmap.drawPDFPage(first)
+                let pixels = try XCTUnwrap(bitmap.data)
+                let ink = (0..<bitmap.height).reduce(0) { total, row in
+                    let values = pixels.advanced(by: row * bitmap.bytesPerRow).assumingMemoryBound(to: UInt32.self)
+                    return total + (0..<bitmap.width).filter { values[$0] != .max }.count
+                }
+                XCTAssertGreaterThan(ink, bitmap.width * bitmap.height / 100)
+                let bounds = try FigureTrim.bounds(of: XCTUnwrap(bitmap.makeImage()))
+                XCTAssertGreaterThan(bounds.width, trimmedSize.width * 0.95)
+                XCTAssertGreaterThan(bounds.height, trimmedSize.height * 0.95)
+            }
+        }
     }
 
     func testPDFExportPublishesOneReadablePageWithoutStagingResidue() async throws {

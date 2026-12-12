@@ -60,7 +60,7 @@ extension AddOnRepository {
                                    version: entry.version, asset: "\(entry.id)-\(entry.version).zip",
                                    sha256: entry.sha256, api_version: entry.api_version,
                                    contributes: entry.contributes,
-                                   source_url: source == officialSource ? "" : source.absoluteString,
+                                   source_url: officialURLs.contains(source) ? "" : source.absoluteString,
                                    download_url: url.absoluteString, install_message: entry.install_message,
                                    symbol: entry.symbol, tint: entry.tint, shortcut: entry.shortcut)
             guard item.valid, ids.insert(item.id).inserted else {
@@ -76,34 +76,10 @@ struct AddOnProfile {
     let root: URL
     private var database: URL { root.appendingPathComponent("sources.sqlite3") }
 
-    private func connected<T>(_ operation: (OpaquePointer) throws -> T) throws -> T {
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        var handle: OpaquePointer?
-        let status = sqlite3_open_v2(database.path, &handle, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE, nil)
-        defer { sqlite3_close(handle) }
-        guard status == SQLITE_OK, let handle else { throw addOnError("Could not open the add-on profile.") }
-        sqlite3_busy_timeout(handle, 5000)
-        return try operation(handle)
-    }
-
-    private func execute(_ sql: String, in db: OpaquePointer) throws {
-        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
-            throw addOnError(String(cString: sqlite3_errmsg(db)))
-        }
-    }
-
     func transaction<T>(_ work: (OpaquePointer) throws -> T) throws -> T {
-        try connected { db in
-            try execute("BEGIN IMMEDIATE", in: db)
-            do {
-                try execute("CREATE TABLE IF NOT EXISTS sources (url TEXT PRIMARY KEY)", in: db)
-                let value = try work(db)
-                try execute("COMMIT", in: db)
-                return value
-            } catch {
-                _ = sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
-                throw error
-            }
+        try ProfileDatabase(url: database).transaction { db in
+            try db.execute("CREATE TABLE IF NOT EXISTS sources (url TEXT PRIMARY KEY)")
+            return try work(db.handle)
         }
     }
 
@@ -119,7 +95,7 @@ struct AddOnProfile {
             var row = sqlite3_step(statement)
             while row == SQLITE_ROW {
                 let url = try AddOnRepository.sourceURL(String(cString: sqlite3_column_text(statement, 0)))
-                if url != AddOnRepository.officialSource { result.append(url) }
+                if !AddOnRepository.officialURLs.contains(url) { result.append(url) }
                 row = sqlite3_step(statement)
             }
             guard row == SQLITE_DONE else { throw addOnError(String(cString: sqlite3_errmsg(db))) }

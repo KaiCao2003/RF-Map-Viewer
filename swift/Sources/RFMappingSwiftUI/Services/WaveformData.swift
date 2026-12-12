@@ -144,6 +144,13 @@ final class WaveformArtifactStore: @unchecked Sendable {
     private let cacheLock = NSLock()
     private var templateCache: [Int: [[Double]]] = [:]
     private var templateCacheOrder: [Int] = []
+    private var inputs = Set<RecordingInput>()
+
+    var recordingInputs: [RecordingInput] {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return Array(inputs)
+    }
 
     convenience init(directory: URL) throws {
         try self.init(directory: directory, scopeRoot: directory, templateCacheCapacity: 8)
@@ -389,6 +396,7 @@ final class WaveformArtifactStore: @unchecked Sendable {
             summaries[summary.unitID] = summary
         }
         unitSummaries = summaries
+        inputs = Set([manifestURL, channelsURL, timeURL, unitsURL].map(RecordingInput.init))
     }
 
     static func discover(
@@ -545,6 +553,10 @@ final class WaveformArtifactStore: @unchecked Sendable {
         if let cached { return cached }
 
         let url = try templateURL(for: summary)
+        let input = RecordingInput(url)
+        cacheLock.lock()
+        inputs.insert(input)
+        cacheLock.unlock()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/gzip")
         process.arguments = ["-dc", "--", url.path]

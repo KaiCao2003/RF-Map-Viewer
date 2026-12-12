@@ -2,6 +2,17 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+private struct FigureLayoutCommandKey: FocusedValueKey {
+    typealias Value = (Bool) -> Void
+}
+
+extension FocusedValues {
+    var chooseFigureLayout: ((Bool) -> Void)? {
+        get { self[FigureLayoutCommandKey.self] }
+        set { self[FigureLayoutCommandKey.self] = newValue }
+    }
+}
+
 struct FigureExportComposerView: View {
     @Bindable var workspace: FigureExportWorkspace
 
@@ -27,6 +38,8 @@ struct FigureExportComposerView: View {
                 .frame(minWidth: 620, maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Figure Export Composer")
+        .windowDismissBehavior(workspace.isExporting ? .disabled : .automatic)
+        .focusedSceneValue(\.chooseFigureLayout, workspace.isExporting ? nil : chooseLayout(saving:))
         .alert(
             "Figure Export",
             isPresented: Binding(
@@ -37,9 +50,6 @@ struct FigureExportComposerView: View {
             Button("OK") { workspace.errorMessage = nil }
         } message: {
             Text(workspace.errorMessage ?? "")
-        }
-        .onDisappear {
-            workspace.cancelExport()
         }
     }
 
@@ -53,6 +63,10 @@ struct FigureExportComposerView: View {
             }
             Picker("Figure style", selection: $workspace.pageStyle) {
                 ForEach(FigurePageStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            if workspace.pageStyle == .presentation {
+                Text("Single-plot pages are trimmed around the plot and labels on export.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Toggle("Normalize per unit", isOn: $workspace.normalizePerUnit)
             Picker("Page size", selection: $workspace.pageSize) {
@@ -227,8 +241,8 @@ struct FigureExportComposerView: View {
             HStack {
                 Text("Per-unit pages").font(.headline)
                 Menu("Layout") {
-                    Button("Save Layout…") { chooseLayout(saving: true) }.keyboardShortcut("s")
-                    Button("Load Layout…") { chooseLayout(saving: false) }.keyboardShortcut("l", modifiers: [.command, .shift])
+                    Button("Save Layout…") { chooseLayout(saving: true) }
+                    Button("Load Layout…") { chooseLayout(saving: false) }
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()

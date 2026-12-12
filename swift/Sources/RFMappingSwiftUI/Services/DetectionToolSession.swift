@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 struct RFDetectionPreview: Codable, Equatable {
     struct Cell: Codable, Equatable {
@@ -35,6 +35,19 @@ final class DetectionToolSession {
     private var selection: Selection?
     private weak var store: RFMappingStore?
     private weak var document: RFMappingData?
+    private var process: Process?
+
+    // A second menu invocation should bring back this document's editor with
+    // its unsaved methods and results intact.
+    func activateIfOpen() -> Bool {
+        guard let process, process.isRunning, let document, document === store?.data else { return false }
+        NSRunningApplication(processIdentifier: process.processIdentifier)?.activate()
+        return true
+    }
+
+    func didLaunch(_ process: Process, for directory: URL) {
+        if directory.path == self.directory?.path { self.process = process }
+    }
 
     func start(for store: RFMappingStore) throws -> URL {
         close()
@@ -70,7 +83,8 @@ final class DetectionToolSession {
     private func writeSelection() throws {
         guard let directory, let store else { return }
         let (start, end) = store.plotTimeBoundsMS()
-        let next = Selection(unitID: store.selectedUnitID, startMS: start, endMS: end, subtraction: store.rfSubtractEnabled)
+        let next = Selection(unitID: store.hasSelectedUnit ? store.selectedUnitID : nil,
+                             startMS: start, endMS: end, subtraction: store.rfSubtractEnabled)
         if selection?.matches(next) == true { return }
         try JSONEncoder().encode(next).write(to: directory.appendingPathComponent("selection.json"), options: .atomic)
         selection = next
@@ -83,7 +97,8 @@ final class DetectionToolSession {
               let preview = try? JSONDecoder().decode(RFDetectionPreview.self, from: bytes),
               let selection, selection.revision == preview.revision else { return }
         guard let unit = preview.unitID else { store.detectedRFPreview = nil; return }
-        guard unit == selection.unitID, !selection.subtraction, preview.rangeSeconds.count == 2,
+        guard unit == selection.unitID, store.hasSelectedUnit, unit == store.selectedUnitID,
+              !selection.subtraction, !store.rfSubtractEnabled, preview.rangeSeconds.count == 2,
               abs(1000 * preview.rangeSeconds[0] - selection.startMS) < 1e-6,
               abs(1000 * preview.rangeSeconds[1] - selection.endMS) < 1e-6,
               preview.cells.allSatisfy({ (0..<data.nY).contains($0.y) && (0..<data.nX).contains($0.x) }) else { return }
@@ -98,6 +113,7 @@ final class DetectionToolSession {
         if let directory { try? FileManager.default.removeItem(at: directory) }
         directory = nil
         selection = nil
+        process = nil
         store?.detectedRFPreview = nil
         store = nil
         document = nil

@@ -30,7 +30,7 @@ struct RGBMapView: View {
                 let layout = makeHeatmapLayout(
                     size: size,
                     plot: rgb.reference,
-                    margins: EdgeInsets(top: 56, leading: 78, bottom: 68, trailing: 188)
+                    margins: EdgeInsets(top: 56, leading: 78, bottom: 68, trailing: 146)
                 )
                 ZStack(alignment: .topLeading) {
                     Canvas { context, _ in
@@ -88,21 +88,17 @@ private func drawRGB(
     drawTitle(
         context: &context,
         title: "RGB composite",
-        subtitle: "R \(store.valueMode.rawValue); G count-peak delay; B count entropy"
+        subtitle: "R \(store.valueMode.rawValue); G count-peak delay; B entropy"
     )
 
     for displayY in rgb.total.indices {
         for groupIndex in rgb.total[displayY].indices {
             let fill = rgbCellColor(rgb: rgb, displayY: displayY, displayX: groupIndex)
-            let rect = CGRect(
-                x: layout.x0 + CGFloat(groupIndex) * layout.cellWidth,
-                y: layout.y0 + CGFloat(displayY) * layout.cellHeight,
-                width: layout.cellWidth,
-                height: layout.cellHeight
-            )
-            context.fill(Path(rect), with: .color(fill))
+            let rect = layout.fillRect(column: groupIndex, row: displayY)
             if rgb.total[displayY][groupIndex] == nil {
-                drawMissingCellMarker(context: &context, center: CGPoint(x: rect.midX, y: rect.midY))
+                drawMissingHatch(context: &context, path: Path(rect))
+            } else {
+                context.fill(Path(rect), with: .color(fill), style: FillStyle(antialiased: false))
             }
         }
     }
@@ -113,16 +109,19 @@ private func drawRGB(
     drawAxes(context: &context, store: store, layout: layout)
 
     let legendX = min(layout.x0 + layout.gridWidth + 34, 10_000)
+    if rgb.total.contains(where: { $0.contains(nil) }) {
+        drawMissingKey(context: &context, x: legendX, y: layout.y0 + 78, label: "No data")
+    }
     let items: [(String, Color)] = [
         ("R \(store.valueMode.unit)", .red),
         ("G delay", .green),
-        ("B count entropy", .blue)
+        ("B entropy", .blue)
     ]
     for (index, item) in items.enumerated() {
         let y = layout.y0 + CGFloat(index * 26)
         context.fill(Path(CGRect(x: legendX, y: y, width: 16, height: 16)), with: .color(item.1))
         context.draw(
-            Text(item.0).font(.system(size: 11)).foregroundStyle(.secondary),
+            Text(item.0).font(.system(size: 11)).foregroundStyle(plotInk),
             at: CGPoint(x: legendX + 24, y: y + 8),
             anchor: .leading
         )
@@ -138,7 +137,7 @@ private func drawPolarRGB(
     drawTitle(
         context: &context,
         title: "Polar RGB composite",
-        subtitle: "R \(store.valueMode.rawValue); G count-peak delay; B count entropy"
+        subtitle: "R \(store.valueMode.rawValue); G count-peak delay; B entropy"
     )
 
     let innerRadius = CGFloat(innerBlankRows) * layout.scale
@@ -149,7 +148,7 @@ private func drawPolarRGB(
         height: innerRadius * 2
     ))
     context.fill(innerCircle, with: .color(Color.white))
-    context.stroke(innerCircle, with: .color(.secondary), lineWidth: 0.5)
+    context.stroke(innerCircle, with: .color(plotInk), lineWidth: 0.5)
 
     let thetaEdges = layout.thetaEdges
     guard !thetaEdges.isEmpty else { return }
@@ -167,12 +166,7 @@ private func drawPolarRGB(
             )
             context.fill(path, with: .color(rgbCellColor(rgb: rgb, displayY: displayRow, displayX: col)))
             if rgb.total[displayRow][col] == nil {
-                let angle = (thetaEdges[col] + thetaEdges[col + 1]) / 2
-                let radius = (rInner + rOuter) / 2 * layout.scale
-                drawMissingCellMarker(context: &context, center: CGPoint(
-                    x: layout.center.x + radius * CGFloat(cos(angle)),
-                    y: layout.center.y - radius * CGFloat(sin(angle))
-                ))
+                drawMissingHatch(context: &context, path: path)
             }
         }
     }
@@ -187,20 +181,23 @@ private func drawPolarRGB(
             width: outer * 2,
             height: outer * 2
         )),
-        with: .color(.secondary),
+        with: .color(plotInk),
         lineWidth: 1
     )
     let legendX = layout.center.x + outer + 28
-    let legendY = layout.center.y - 34
+    let legendY = layout.center.y - 41
+    if rgb.total.contains(where: { $0.contains(nil) }) {
+        drawMissingKey(context: &context, x: legendX, y: legendY + 78, label: "No data")
+    }
     for (index, item) in [
         ("R \(store.valueMode.unit)", Color.red),
         ("G delay", Color.green),
-        ("B count entropy", Color.blue)
+        ("B entropy", Color.blue)
     ].enumerated() {
         let y = legendY + CGFloat(index * 26)
         context.fill(Path(CGRect(x: legendX, y: y, width: 16, height: 16)), with: .color(item.1))
         context.draw(
-            Text(item.0).font(.system(size: 11)).foregroundStyle(.secondary),
+            Text(item.0).font(.system(size: 11)).foregroundStyle(plotInk),
             at: CGPoint(x: legendX + 24, y: y + 8),
             anchor: .leading
         )

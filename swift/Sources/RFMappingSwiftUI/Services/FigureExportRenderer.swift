@@ -81,6 +81,7 @@ struct FigurePageRenderDescriptor: Identifiable, Equatable, Sendable {
     var frames: [FigureFrame] = []
     var layoutGroups: FigureLayoutGroups?
     var pageStyle = FigurePageStyle.detailed
+    var trimsMargins: Bool { pageStyle == .presentation && plots.count == 1 }
 
     var unitLabel: String {
         originalUnitIndex >= 0
@@ -487,11 +488,7 @@ struct FigureExportRenderer {
             page.plots.contains { $0.kind == .rfCartesian || $0.kind == .rfPolar }
         }
         guard needsRF else { return [:] }
-        let store = RFMappingStore(
-            initialData: data, loadDefault: false, discoverJSONChoices: false,
-            discoverCompanions: false, unitQualityFilterEnabled: false
-        )
-        store.applyFigureSnapshot(configuration.viewerSnapshot, groups: configuration.layoutGroups)
+        let store = RFMappingStore(figureData: data, snapshot: configuration.viewerSnapshot, groups: configuration.layoutGroups)
         var ranges: [Int: FigureScalarRange] = [:]
         var low = Double.infinity
         var high = -Double.infinity
@@ -576,13 +573,26 @@ struct FigureExportRenderer {
         do {
             for (pageOffset, page) in pages.enumerated() {
                 try Task.checkCancellation()
-                context.beginPDFPage(nil)
                 let imageRenderer = makeImageRenderer(
                     descriptor: page,
                     data: data,
                     configuration: configuration,
                     scale: 1
                 )
+                if page.trimsMargins {
+                    guard let image = imageRenderer.cgImage else {
+                        throw FigureExportRendererError.couldNotCreateRenderer("Could not measure the PDF page.")
+                    }
+                    let crop = try FigureTrim.bounds(of: image)
+                    // PDF's origin is bottom left. Measure the marks at one
+                    // pixel per point and draw the original vector content.
+                    var box = CGRect(origin: .zero, size: crop.size)
+                    let encoded = Data(bytes: &box, count: MemoryLayout<CGRect>.size)
+                    context.beginPDFPage([kCGPDFContextMediaBox: encoded] as CFDictionary)
+                    context.translateBy(x: -crop.minX, y: crop.maxY - CGFloat(image.height))
+                } else {
+                    context.beginPDFPage(nil)
+                }
                 imageRenderer.render { _, draw in draw(context) }
                 context.endPDFPage()
                 progress?(FigureExportProgress(
@@ -651,11 +661,11 @@ struct FigureExportRenderer {
                 let outputData: Data
                 switch configuration.format {
                 case .png:
-                    outputData = png
+                    outputData = png.data
                 case .svg:
-                    let svg = embeddedSVG(
-                        pngData: png,
-                        size: configuration.pageSize.size,
+                    let svg = Self.embeddedSVG(
+                        pngData: png.data,
+                        size: png.size,
                         scale: configuration.outputScale,
                         title: "\(page.unitLabel) — \(page.pageName)"
                     )
@@ -712,22 +722,27 @@ struct FigureExportRenderer {
         descriptor: FigurePageRenderDescriptor,
         data: RFMappingData,
         configuration: FigureExportConfiguration
-    ) throws -> Data {
+    ) throws -> (data: Data, size: CGSize) {
         let renderer = makeImageRenderer(
             descriptor: descriptor,
             data: data,
             configuration: configuration,
             scale: configuration.outputScale
         )
-        guard let image = renderer.nsImage,
-              let tiff = image.tiffRepresentation,
-              let bitmap = NSBitmapImageRep(data: tiff),
-              let png = bitmap.representation(using: .png, properties: [:]) else {
-            throw FigureExportRendererError.couldNotCreateRenderer(
-                "Could not rasterize \(descriptor.unitLabel), page \(descriptor.pageName)."
-            )
+        let failure = FigureExportRendererError.couldNotCreateRenderer(
+            "Could not rasterize \(descriptor.unitLabel), page \(descriptor.pageName)."
+        )
+        guard var image = renderer.cgImage else { throw failure }
+        if descriptor.trimsMargins {
+            guard let trimmed = image.cropping(to: try FigureTrim.bounds(of: image)) else { throw failure }
+            image = trimmed
         }
-        return png
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        let size = CGSize(width: CGFloat(image.width) / configuration.outputScale,
+                          height: CGFloat(image.height) / configuration.outputScale)
+        bitmap.size = size
+        guard let png = bitmap.representation(using: .png, properties: [:]) else { throw failure }
+        return (png, size)
     }
 
     private func makeImageRenderer(
@@ -743,6 +758,7 @@ struct FigureExportRenderer {
         let renderer = ImageRenderer(content: view)
         renderer.proposedSize = ProposedViewSize(configuration.pageSize.size)
         renderer.scale = scale
+        renderer.isOpaque = true
         return renderer
     }
 
@@ -1263,14 +1279,7 @@ struct FigureExportRenderer {
         data: RFMappingData
     ) -> RFUnitQualityFilterSnapshot {
         if let snapshot = configuration.unitQualityFilter { return snapshot }
-        let store = RFMappingStore(
-            initialData: data,
-            loadDefault: false,
-            discoverJSONChoices: false,
-            discoverCompanions: false,
-            unitQualityFilterEnabled: false
-        )
-        store.applyFigureSnapshot(configuration.viewerSnapshot, groups: configuration.layoutGroups)
+        let store = RFMappingStore(figureData: data, snapshot: configuration.viewerSnapshot, groups: configuration.layoutGroups)
         let source = store.sourceBinsForPlotRange()
         return RFUnitQualityFilterSnapshot(
             enabled: false,
@@ -1922,7 +1931,7 @@ struct FigureExportRenderer {
         return collapsed.isEmpty ? "page" : collapsed
     }
 
-    private func embeddedSVG(
+    static func embeddedSVG(
         pngData: Data,
         size: CGSize,
         scale: CGFloat,

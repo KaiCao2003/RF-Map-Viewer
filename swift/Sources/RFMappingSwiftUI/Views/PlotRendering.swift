@@ -64,6 +64,11 @@ struct HeatmapLayout {
     let xGroups: [AxisGroup]
     let yGroups: [AxisGroup]
 
+    func fillRect(column: Int, row: Int) -> CGRect {
+        plotCellFillRect(in: CGRect(x: x0, y: y0, width: gridWidth, height: gridHeight),
+                         column: column, row: row, width: cellWidth, height: cellHeight)
+    }
+
     func cellRef(at point: CGPoint) -> CellRef? {
         guard x0 <= point.x, point.x < x0 + gridWidth, y0 <= point.y, point.y < y0 + gridHeight else {
             return nil
@@ -92,6 +97,15 @@ struct HeatmapLayout {
     }
 }
 
+/// PDF readers antialias adjacent paths independently. In row-major order
+/// the next opaque bin covers the extra paint at its exact left or top edge.
+/// Limit this to fills so hit testing and detector outlines stay on the grid.
+func plotCellFillRect(in grid: CGRect, column: Int, row: Int, width: CGFloat, height: CGFloat) -> CGRect {
+    let x = grid.minX + CGFloat(column) * width
+    let y = grid.minY + CGFloat(row) * height
+    return CGRect(x: x, y: y, width: min(width + 1, grid.maxX - x), height: min(height + 1, grid.maxY - y))
+}
+
 func makeHeatmapPlot(
     store: RFMappingStore,
     matrix: OptionalMatrix,
@@ -112,8 +126,7 @@ func makeHeatmapLayout(size: CGSize, plot: HeatmapPlot, margins: EdgeInsets = Ed
         availableWidth: plotWidth,
         availableHeight: plotHeight,
         columns: cols,
-        rows: rows,
-        minimumCellWidth: 4
+        rows: rows
     )
     let x0 = margins.leading + (plotWidth - dimensions.gridWidth) / 2.0
     let y0 = margins.top + (plotHeight - dimensions.gridHeight) / 2.0
@@ -146,16 +159,15 @@ func drawHeatmap(
 
     for displayY in plot.matrix.indices {
         for groupIndex in plot.matrix[displayY].indices {
-            let rect = CGRect(
-                x: layout.x0 + CGFloat(groupIndex) * layout.cellWidth,
-                y: layout.y0 + CGFloat(displayY) * layout.cellHeight,
-                width: layout.cellWidth,
-                height: layout.cellHeight
-            )
+            let rect = layout.fillRect(column: groupIndex, row: displayY)
             let value = plot.matrix[displayY][groupIndex]
             let fill = palette?.color(value, low: plot.low, high: plot.high)
                 ?? delayColor(value, low: plot.low, high: plot.high)
-            context.fill(Path(rect), with: .color(resultOnly ? .white : fill))
+            if value == nil && !resultOnly {
+                drawMissingHatch(context: &context, path: Path(rect))
+            } else {
+                context.fill(Path(rect), with: .color(resultOnly ? .white : fill), style: FillStyle(antialiased: false))
+            }
         }
     }
 
@@ -172,7 +184,8 @@ func drawHeatmap(
             low: plot.low,
             high: plot.high,
             palette: palette,
-            suffix: valueSuffix
+            suffix: valueSuffix,
+            hasMissing: plot.matrix.contains { $0.contains(nil) }
         )
     }
 }
@@ -213,84 +226,96 @@ struct RectangularPlotInteractionLayer: View {
     }
 }
 
+let plotInk = Color(red: 0.22, green: 0.26, blue: 0.32)
+
 func drawTitle(context: inout GraphicsContext, title: String, subtitle: String) {
     guard context.environment.figurePageStyle == .detailed else { return }
-    context.draw(
-        Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(.primary),
-        at: CGPoint(x: 20, y: 22),
-        anchor: .leading
-    )
-    context.draw(
-        Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary),
-        at: CGPoint(x: 20, y: 44),
-        anchor: .leading
-    )
+    let available = max(1, context.clipBoundingRect.width - 32)
+    for (line, y, font, color) in [(title, 21.0, Font.system(size: 15, weight: .semibold), Color.black),
+                                  (subtitle, 43.0, Font.system(size: 11), plotInk)] {
+        let text = context.resolve(Text(line).font(font).foregroundStyle(color))
+        let width = text.measure(in: CGSize(width: 10_000, height: 22)).width
+        var drawing = context
+        drawing.translateBy(x: 16, y: y)
+        let scale = min(1, available / max(1, width))
+        drawing.scaleBy(x: scale, y: scale)
+        drawing.draw(text, at: .zero, anchor: .leading)
+    }
 }
 
 func drawAxes(context: inout GraphicsContext, store: RFMappingStore, layout: HeatmapLayout) {
     guard let data = store.data else { return }
     let border = Path(CGRect(x: layout.x0, y: layout.y0, width: layout.gridWidth, height: layout.gridHeight))
-    context.stroke(border, with: .color(.secondary), lineWidth: 1)
+    context.stroke(border, with: .color(plotInk), lineWidth: 1)
 
-    let tickStep = max(1, layout.xGroups.count / 6)
-    for groupIndex in stride(from: 0, to: layout.xGroups.count, by: tickStep) {
-        let group = layout.xGroups[groupIndex]
-        let x = layout.x0 + (CGFloat(groupIndex) + 0.5) * layout.cellWidth
+    let presentation = context.environment.figurePageStyle == .presentation
+    let axes = data.spatialAxes
+    let elevation = presentation && axes.squareStimulus && axes.yUnit == "°"
+    let azimuth = presentation && axes.squareStimulus && axes.xUnit == "°"
+        && data.xPositions[0] < 0 && abs(data.xPositions[0] + data.xPositions[data.nX - 1]) <= abs(data.xPositions[0]) * 1e-9
+    let tickIndices = axisTickIndices(count: layout.xGroups.count, extent: layout.gridWidth, spacing: 42)
+    for index in tickIndices {
+        let group = layout.xGroups[index]
+        let x = layout.x0 + (CGFloat(index) + 0.5) * layout.cellWidth
         var tick = Path()
         tick.move(to: CGPoint(x: x, y: layout.y0 + layout.gridHeight))
         tick.addLine(to: CGPoint(x: x, y: layout.y0 + layout.gridHeight + 5))
-        context.stroke(tick, with: .color(.secondary), lineWidth: 1)
+        context.stroke(tick, with: .color(plotInk), lineWidth: 1)
         let pos = (data.xPositions[group.start] + data.xPositions[group.end]) / 2.0
         context.draw(
-            Text(formatPos(pos)).font(.system(size: 9)).foregroundStyle(.secondary),
+            Text(formatPos(pos)).font(.system(size: 10)).foregroundStyle(plotInk),
             at: CGPoint(x: x, y: layout.y0 + layout.gridHeight + 18),
             anchor: .center
         )
     }
 
-    if let last = layout.xGroups.indices.last, last % tickStep != 0 {
-        let group = layout.xGroups[last]
-        let x = layout.x0 + (CGFloat(last) + 0.5) * layout.cellWidth
-        let pos = (data.xPositions[group.start] + data.xPositions[group.end]) / 2.0
-        context.draw(
-            Text(formatPos(pos)).font(.system(size: 9)).foregroundStyle(.secondary),
-            at: CGPoint(x: x, y: layout.y0 + layout.gridHeight + 18),
-            anchor: .center
-        )
-    }
-
-    for (displayY, group) in layout.yGroups.enumerated() {
+    for displayY in axisTickIndices(count: layout.yGroups.count, extent: layout.gridHeight, spacing: 14) {
+        let group = layout.yGroups[displayY]
         let y = layout.y0 + (CGFloat(displayY) + 0.5) * layout.cellHeight
         var tick = Path()
         tick.move(to: CGPoint(x: layout.x0 - 5, y: y))
         tick.addLine(to: CGPoint(x: layout.x0, y: y))
-        context.stroke(tick, with: .color(.secondary), lineWidth: 1)
+        context.stroke(tick, with: .color(plotInk), lineWidth: 1)
         let pos = (data.yPositions[group.start] + data.yPositions[group.end]) / 2.0
-        let label = group.start == group.end
+        let label = presentation ? formatPos(elevation ? data.yPositions[data.nY / 2] - pos : pos)
+            : group.start == group.end
             ? "\(group.start + 1) / \(formatPos(pos))"
             : "\(group.start + 1)-\(group.end + 1) / \(formatPos(pos))"
         context.draw(
-            Text(label).font(.system(size: 9)).foregroundStyle(.secondary),
+            Text(label).font(.system(size: 9)).foregroundStyle(plotInk),
             at: CGPoint(x: layout.x0 - 10, y: y),
             anchor: .trailing
         )
     }
 
+    let xName = azimuth ? "Azimuth" : "x position"
+    let yName = elevation ? "Elevation" : presentation ? "y position" : "yIdx / y"
+    let xTitle = axes.xUnit.isEmpty ? xName : "\(xName) (\(axes.xUnit))"
+    let yTitle = axes.yUnit.isEmpty ? yName : "\(yName) (\(axes.yUnit))"
     context.drawLayer { layer in
-        layer.translateBy(x: layout.x0 - 58, y: layout.y0 + layout.gridHeight / 2)
+        layer.translateBy(x: layout.x0 - 64, y: layout.y0 + layout.gridHeight / 2)
         layer.rotate(by: .degrees(-90))
         layer.draw(
-            Text("yIdx / y").font(.system(size: 10)).foregroundStyle(.secondary),
+            Text(yTitle).font(.system(size: 10)).foregroundStyle(plotInk),
             at: .zero,
             anchor: .center
         )
     }
 
     context.draw(
-        Text(data.xPositionsArePixels ? "x position (px)" : "x position").font(.system(size: 11)).foregroundStyle(.secondary),
+        Text(xTitle).font(.system(size: 11)).foregroundStyle(plotInk),
         at: CGPoint(x: layout.x0 + layout.gridWidth / 2.0, y: layout.y0 + layout.gridHeight + 44),
         anchor: .center
     )
+}
+
+/// Sample the same palette used by the data cells, including the two endpoints
+/// and the midpoint, then draw one continuous gradient in the PDF or canvas.
+func drawVerticalColorScale(context: inout GraphicsContext, rect: CGRect, color: (Double) -> Color) {
+    let gradient = Gradient(colors: (0...100).map { color(Double($0) / 100) })
+    context.fill(Path(rect), with: .linearGradient(
+        gradient, startPoint: CGPoint(x: rect.midX, y: rect.maxY), endPoint: CGPoint(x: rect.midX, y: rect.minY)
+    ))
 }
 
 func drawColorbar(
@@ -301,38 +326,49 @@ func drawColorbar(
     low: Double,
     high: Double,
     palette: RFMapPalette?,
-    suffix: String
+    suffix: String,
+    hasMissing: Bool
 ) {
-    let steps = 90
     let width: CGFloat = 16
-    for index in 0..<steps {
-        let t = Double(index) / Double(steps)
-        let value = high - (high - low) * t
-        let fill = palette?.color(value, low: low, high: high)
+    let rect = CGRect(x: x, y: y, width: width, height: height)
+    drawVerticalColorScale(context: &context, rect: rect) { fraction in
+        let value = low + (high - low) * fraction
+        return palette?.color(value, low: low, high: high)
             ?? delayColor(value, low: low, high: high)
-        let y1 = y + height * CGFloat(index) / CGFloat(steps)
-        let y2 = y + height * CGFloat(index + 1) / CGFloat(steps)
-        context.fill(Path(CGRect(x: x, y: y1, width: width, height: y2 - y1)), with: .color(fill))
     }
-    context.stroke(Path(CGRect(x: x, y: y, width: width, height: height)), with: .color(.secondary), lineWidth: 1)
-    let labelFormat = palette == .difference ? "%.3g%@" : "%.1f%@"
+    context.stroke(Path(rect), with: .color(plotInk), lineWidth: 1)
+    let unit = suffix.trimmingCharacters(in: .whitespaces)
+    context.draw(Text(unit).font(.system(size: 10, weight: .medium)).foregroundStyle(plotInk),
+                 at: CGPoint(x: x, y: y - 13), anchor: .leading)
+    let labelFormat = "%.3g"
     context.draw(
-        Text(String(format: labelFormat, high, suffix)).font(.system(size: 9)).foregroundStyle(.secondary),
+        Text(String(format: labelFormat, high)).font(.system(size: 9)).foregroundStyle(plotInk),
         at: CGPoint(x: x + width + 8, y: y),
         anchor: .leading
     )
     if palette == .difference {
         context.draw(
-            Text("0" + suffix).font(.system(size: 9)).foregroundStyle(.secondary),
+            Text("0").font(.system(size: 9)).foregroundStyle(plotInk),
             at: CGPoint(x: x + width + 8, y: y + height / 2),
             anchor: .leading
         )
     }
     context.draw(
-        Text(String(format: labelFormat, low, suffix)).font(.system(size: 9)).foregroundStyle(.secondary),
+        Text(String(format: labelFormat, low)).font(.system(size: 9)).foregroundStyle(plotInk),
         at: CGPoint(x: x + width + 8, y: y + height),
         anchor: .leading
     )
+    if hasMissing {
+        let label = palette == nil ? "No peak" : "No data"
+        drawMissingKey(context: &context, x: x, y: y + height + 12, label: label)
+    }
+}
+
+func axisTickIndices(count: Int, extent: CGFloat, spacing: CGFloat) -> [Int] {
+    guard count > 1 else { return count == 1 ? [0] : [] }
+    let intervals = min(count - 1, max(1, Int(extent * CGFloat(count - 1) / CGFloat(count) / spacing)))
+    if extent < spacing * 1.5 { return [count / 2] }
+    return (0...intervals).map { Int((Double($0 * (count - 1)) / Double(intervals)).rounded()) }
 }
 
 func drawSelectionAndHover(context: inout GraphicsContext, store: RFMappingStore, layout: HeatmapLayout) {
@@ -388,12 +424,24 @@ struct PlotTooltip: View {
     }
 }
 
-/// A small cross keeps missing occupancy distinct from genuine zero response.
-func drawMissingCellMarker(context: inout GraphicsContext, center: CGPoint) {
-    var marker = Path()
-    marker.move(to: CGPoint(x: center.x - 3, y: center.y - 3))
-    marker.addLine(to: CGPoint(x: center.x + 3, y: center.y + 3))
-    marker.move(to: CGPoint(x: center.x - 3, y: center.y + 3))
-    marker.addLine(to: CGPoint(x: center.x + 3, y: center.y - 3))
-    context.stroke(marker, with: .color(.gray), lineWidth: 1)
+/// Clip to the exact native cell or annular sector. Keeping missing bins
+/// opaque avoids confusing absent exposure with valid low values.
+func drawMissingHatch(context: inout GraphicsContext, path: Path) {
+    let rect = path.boundingRect
+    guard rect.width > 0, rect.height > 0 else { return }
+    context.fill(path, with: .color(Color(red: 230 / 255, green: 232 / 255, blue: 235 / 255)))
+    var clipped = context
+    clipped.clip(to: path)
+    var lines = Path()
+    for offset in stride(from: CGFloat(0), through: rect.width + rect.height, by: 7) {
+        lines.move(to: CGPoint(x: rect.minX + offset, y: rect.minY))
+        lines.addLine(to: CGPoint(x: rect.minX + offset - rect.height, y: rect.maxY))
+    }
+    clipped.stroke(lines, with: .color(Color(red: 169 / 255, green: 171 / 255, blue: 177 / 255)), lineWidth: 1)
+}
+
+func drawMissingKey(context: inout GraphicsContext, x: CGFloat, y: CGFloat, label: String) {
+    drawMissingHatch(context: &context, path: Path(CGRect(x: x, y: y, width: 13, height: 13)))
+    context.draw(Text(label).font(.system(size: 9)).foregroundStyle(plotInk),
+                 at: CGPoint(x: x + 17, y: y + 6.5), anchor: .leading)
 }
