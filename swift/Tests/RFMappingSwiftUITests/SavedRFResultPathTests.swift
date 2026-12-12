@@ -59,6 +59,44 @@ final class SavedRFResultPathTests: XCTestCase {
 }
 
 extension IndexedRFArchiveTests {
+    func testProjectedQCUsesSourceDetectorThresholdAndDropsTogether() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .appendingPathComponent("regular")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory.deletingLastPathComponent()) }
+        let source = try savedSource(directory, filename: "regular_261026_2.rfmap")
+        let path = try SavedRFResult.resultURL(source: source.url, dimension: "1d")
+        let parameters: [String: Any] = ["alternative": "greater", "cluster_forming_z": 2, "drop_bins": 3]
+        func writeSummary(collapse: Bool = true, z1: Double = 1.5, z2: Double = 2) throws {
+            let summary: [String: Any] = [
+                "source_path": source.url.path,
+                "parameters": ["rf_type": "excitatory", "time_range_s": [0, 0.2], "collapse_from_2d": collapse,
+                               "cluster_forming_z_1d": z1, "drop_bins_1d": 1, "cluster_forming_z_2d": z2, "drop_bins_2d": 3],
+                "kept_unit_ids": [42], "output_paths": ["result_1d": path.path],
+                "bin_qc": ["unit_ids": [17, 42], "zero_bins": [1, 0], "valid_bins": [3, 4], "keep": [false, true]],
+            ]
+            try JSONSerialization.data(withJSONObject: summary).write(to: directory.appendingPathComponent("analysis_ext.json"))
+        }
+        func load() throws -> SavedRFResult { try SavedRFResult.load(source: source, dimension: "1d") }
+        try writeSummary()
+        try savedArchive(shape: [1, 1, 2], mask: [1, 0], center: [1, 0], axis: "x", manifestOverrides: [
+            "parameters": parameters, "projection_source_cache_key": "source-2d",
+        ]).write(to: path)
+        XCTAssertEqual(try load().unitQC(17)?["keep"], .bool(false))
+        XCTAssertEqual(try load().unitStatus(17), "Excluded by QC")
+        XCTAssertEqual(try load().unitStatus(42), "1 detected bin")
+        try writeSummary(collapse: false)
+        XCTAssertNotNil(try load().summaryWarning)
+        XCTAssertNil(try load().unitQC(17))
+        XCTAssertEqual(try load().unitStatus(17), "Unit not saved")
+        try writeSummary()
+        try savedArchive(shape: [1, 2, 2], mask: [1, 0, 0, 0], center: [1, 0, 0, 0],
+                         manifestOverrides: ["parameters": parameters]).write(to: path)
+        XCTAssertTrue(try load().projectedFrom2D)
+        try writeSummary(z1: 2, z2: 3)
+        XCTAssertThrowsError(try load(), "Mixing 2D drop_bins and 1D threshold must not validate a legacy projection")
+    }
+
     func testKindDirectorySummaryUsesDimensionSpecificDropBins() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             .appendingPathComponent("regular")

@@ -3,7 +3,7 @@ import Foundation
 
 /// File Labels combines embedded metadata with already-loaded companions.
 struct RFFileLabels {
-    static func labels(data: RFMappingData, geometry: ProbeGeometry?, waveform: WaveformArtifactStore?, legacy: [String]) -> [String] {
+    static func automatic(data: RFMappingData, geometry: ProbeGeometry?, waveform: WaveformArtifactStore?) -> [String] {
         let metadata = data.metadata
         var probe = text(metadata["probe"] ?? metadata["probeNumber"])?
             .firstMatch(of: #/(?i)^(?:probe[ _-]*)?([a-z]|[0-9]+)$/#).map { String($0.1).uppercased() }
@@ -31,18 +31,31 @@ struct RFFileLabels {
         if !shanks.isEmpty {
             labels.append((shanks.count == 1 ? "Shank " : "Shanks ") + shanks.sorted().map(String.init).joined(separator: ", "))
         }
-        if case .array(let values) = metadata["rfmapFileLabels"] {
-            let custom = values.compactMap { item -> String? in
-                guard case .string(let label) = item else { return nil }
-                return label
-            }
-            if custom.count == values.count {
-                for label in custom where !labels.contains(label) { labels.append(label) }
-            }
+        return labels
+    }
+
+    static func embedded(in data: RFMappingData) throws -> [String]? {
+        guard let field = data.metadata["rfmapFileLabels"] else { return nil }
+        let invalid = RFMappingError.invalidData("The embedded file labels are not an array of strings.")
+        guard case .array(let values) = field else { throw invalid }
+        return try values.map {
+            guard case .string(let label) = $0 else { throw invalid }
+            return label
         }
-        if metadata["rfmapFileLabels"] == nil {
-            for label in legacy where !labels.contains(label) { labels.append(label) }
+    }
+
+    static func normalized(_ text: String) -> [String] {
+        var seen = Set<String>()
+        return text.split(whereSeparator: \.isNewline).compactMap { line in
+            let label = line.trimmingCharacters(in: .whitespaces)
+            return !label.isEmpty && seen.insert(label).inserted ? label : nil
         }
+    }
+
+    static func labels(data: RFMappingData, geometry: ProbeGeometry?, waveform: WaveformArtifactStore?, legacy: [String]) -> [String] {
+        var labels = automatic(data: data, geometry: geometry, waveform: waveform)
+        let custom = (try? embedded(in: data)) ?? (data.metadata["rfmapFileLabels"] == nil ? legacy : [])
+        for label in custom where !labels.contains(label) { labels.append(label) }
         return labels
     }
 

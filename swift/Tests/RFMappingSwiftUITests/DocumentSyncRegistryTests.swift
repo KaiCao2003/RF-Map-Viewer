@@ -78,6 +78,45 @@ final class DocumentSyncRegistryTests: XCTestCase {
         XCTAssertEqual(custom.overlayLayers, [.excitatory1D])
     }
 
+    func testOverlayAppearanceAndOptionalPanelOptionsFollowOnlySelectedFields() throws {
+        let preferences = testPreferences
+        let registry = DocumentSyncRegistry(preferences: preferences)
+        let square = try store([7], name: "regular_ON", preferences: preferences)
+        let bar = try store([7], name: "bar_OFF", preferences: preferences)
+        let custom = try store([7], name: "other", preferences: preferences)
+        let a = UUID(), b = UUID(), c = UUID()
+        registry.register(square, id: a)
+        registry.register(bar, id: b)
+        registry.register(custom, id: c)
+        square.overlayLayers = [.excitatory1D]
+        registry.toggleAll(from: a)
+        var draft = square.settingsDraft
+        draft.display.overlayWidth = 4
+        draft.display.overlayInhibitory1DColor = "#E667AB"
+        draft.display.autoLoadProbe = false
+        draft.display.autoLoadTuning = false
+        draft.display.showProbeUnitInfo = false
+        square.saveSettings(draft)
+        registry.synchronizedStateDidChange(square.viewerSyncState, from: a)
+        XCTAssertEqual(bar.overlayLayers, [.excitatory1D, .inhibitory1D])
+        XCTAssertEqual(custom.overlayLayers, [.excitatory1D])
+        XCTAssertEqual(bar.displayDefaults.overlayWidth, 4)
+        XCTAssertEqual(custom.displayDefaults.overlayInhibitory1DColor, "#E667AB")
+        XCTAssertFalse(bar.displayDefaults.autoLoadProbe)
+        XCTAssertFalse(bar.displayDefaults.autoLoadTuning)
+        XCTAssertFalse(bar.displayDefaults.showProbeUnitInfo)
+        var settings = registry.settings
+        settings.fields.subtract([.panelOptions, .overlayLayers])
+        registry.save(settings, from: square)
+        draft.display.overlayWidth = 6
+        draft.display.autoLoadProbe = true
+        square.saveSettings(draft)
+        registry.synchronizedStateDidChange(square.viewerSyncState, from: a)
+        XCTAssertEqual(bar.displayDefaults.overlayWidth, 4)
+        XCTAssertFalse(bar.displayDefaults.autoLoadProbe)
+        XCTAssertEqual(bar.settingsDraft.display.overlayLayers, [.excitatory1D, .inhibitory1D])
+    }
+
     func testNamedGroupRemainsUsableForFastSwitchWithoutWindowSync() throws {
         let registry = DocumentSyncRegistry(preferences: testPreferences)
         let first = try store([42, 81], name: "map_ON")

@@ -40,6 +40,63 @@ final class ADNFilterTests: XCTestCase {
         )
     }
 
+    func testROIEditorLoadsCompleteProbeAndKeepsPositionedBoundaryUnits() async throws {
+        let store = try makeStore()
+        let url = try XCTUnwrap(store.adnSelectionURL)
+        let file = url.deletingLastPathComponent().appendingPathComponent("units.probe")
+        let csv = "unit_index,unit_id,x_um,y_um\n0,7,0,0\n1,8,10,10\n2,44,20,20\n3,55,nan,nan\n"
+        try Data(csv.utf8).write(to: file)
+        XCTAssertTrue(store.setProbePositionsURL(file))
+        XCTAssertEqual(store.probeGeometry?.units.map(\.unitID), [7, 8])
+        let loaded = try await ROIEditorModel.load(for: store)
+        let editor = try XCTUnwrap(loaded)
+        XCTAssertEqual(editor.visible.map(\.unitID), [7, 8, 44])
+        editor.include([.zero, CGPoint(x: 20, y: 0), CGPoint(x: 20, y: 20), CGPoint(x: 0, y: 20)])
+        XCTAssertEqual(editor.selected, [7, 8, 44])
+        XCTAssertTrue(editor.dirty)
+        editor.toggle(8)
+        try editor.save()
+        XCTAssertFalse(editor.dirty)
+        XCTAssertEqual(store.adnUnitIDs, [7, 44])
+        editor.clear()
+        XCTAssertTrue(editor.selected.isEmpty)
+        editor.undo()
+        XCTAssertEqual(editor.selected, [7, 44])
+        XCTAssertEqual(editor.contours.count, 1)
+        store.setOnlyADN(true)
+        XCTAssertEqual(store.localVisibleUnitIDs, [7])
+        try editor.changeName("Visual")
+        XCTAssertEqual(store.roiName, "Visual")
+        XCTAssertTrue(editor.selected.isEmpty)
+        XCTAssertFalse(editor.canUndo)
+        XCTAssertEqual(ADNSelection.rememberedName(at: store.roiPreferenceURL), "Visual")
+        XCTAssertThrowsError(try editor.changeName("../outside"))
+        XCTAssertEqual(try ADNSelection.load(from: url, probeName: "ProbeA"), [7, 44])
+    }
+
+    func testROIEditorClassFilterZoomAndMergedUndo() throws {
+        let store = try makeStore()
+        let url = try XCTUnwrap(store.adnSelectionURL)
+        let units = [7, 8, 12].map { ProbeUnitPosition(unitID: $0, xMicrometers: Double($0), yMicrometers: 50) }
+        let geometry = ProbeGeometry(probeName: "ProbeA", positionsURL: url, channelsURL: nil, channels: [], units: units)
+        let editor = ROIEditorModel(geometry: geometry, classes: [7: 3, 8: 0], name: "ROI",
+                                    url: url, selected: [], store: store)
+        editor.hiddenClasses = [0, -1]
+        editor.toggle(8)
+        XCTAssertTrue(editor.selected.isEmpty)
+        let vertices = [CGPoint(x: 2, y: 10), CGPoint(x: 14, y: 10), CGPoint(x: 8, y: 80)]
+        for depth in [1.0, 2.0, 8.0] {
+            let transform = ProbeDisplayTransform(annotation: geometry, size: CGSize(width: 600, height: 460 * depth))
+            editor.include(vertices.map { transform.position(at: transform.point(x: $0.x, y: $0.y)) })
+            XCTAssertEqual(editor.selected, [7])
+        }
+        try ADNSelection.save([12], probeName: "ProbeA", to: url)
+        try editor.save()
+        XCTAssertFalse(editor.canUndo)
+        XCTAssertEqual(editor.selected, [7, 12])
+        XCTAssertEqual(store.adnUnitIDs, [7, 12])
+    }
+
     func testExternalROISelectionRefreshesFilterOnReturnAndReload() async throws {
         let store = try makeStore()
         let source = try XCTUnwrap(store.data?.url)
@@ -55,6 +112,9 @@ final class ADNFilterTests: XCTestCase {
         XCTAssertEqual(store.adnSelectionURL?.lastPathComponent, "VPM left_unit.npy")
         XCTAssertEqual(store.localVisibleUnitIDs, [7])
         try externalSave("AV", ids: [8])
+        store.refreshROI(restorePreference: false)
+        XCTAssertEqual(store.roiName, "VPM left")
+        XCTAssertEqual(store.localVisibleUnitIDs, [7])
         await store.reloadDocument()
         XCTAssertEqual(store.roiName, "AV")
         XCTAssertEqual(store.localVisibleUnitIDs, [8])
@@ -166,6 +226,29 @@ final class ADNFilterTests: XCTestCase {
         XCTAssertEqual(try ADNSelection.load(
             from: XCTUnwrap(source.adnSelectionURL), probeName: "ProbeB"
         ), [8])
+    }
+
+    func testROIPropagationAcrossSyncedAndIndependentWindowsKeepsDifferentNames() throws {
+        let source = try makeStore()
+        let url = try XCTUnwrap(source.adnSelectionURL)
+        let session = url.deletingLastPathComponent().deletingLastPathComponent()
+        let other = try makeStore(session: session)
+        let independent = try makeStore(session: session)
+        let registry = DocumentSyncRegistry(preferences: UserDefaults(suiteName: UUID().uuidString)!)
+        let id = UUID(), partner = UUID()
+        registry.register(source, id: id)
+        registry.register(other, id: partner)
+        registry.register(independent, id: UUID())
+        registry.setGroupControlsEnabled(true)
+        registry.setPartners([partner], for: id)
+        XCTAssertNotNil(source.windowSyncScope)
+        XCTAssertNil(independent.windowSyncScope)
+        let av = try XCTUnwrap(ADNSelection.selectionURL(forRFURL: XCTUnwrap(other.data?.url), name: "AV"))
+        other.acceptAnnotation([8], name: "AV", url: av, probe: "ProbeA")
+        source.acceptAnnotation([7], name: source.roiName, url: url, probe: "ProbeA")
+        XCTAssertEqual(independent.adnUnitIDs, [7])
+        XCTAssertEqual(other.roiName, "AV")
+        XCTAssertEqual(other.adnUnitIDs, [8])
     }
 
     func testOnlyADNHidesPairedHDCompanionAndDisablingRestoresCurve() throws {

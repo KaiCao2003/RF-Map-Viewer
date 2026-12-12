@@ -137,7 +137,7 @@ func makePolarLayout(size: CGSize, store: RFMappingStore, plot: HeatmapPlot) -> 
     let radiusUnits = CGFloat(innerBlankRows + polarPadRows)
         + CGFloat(rowCount) * ringSpan
     let scale = max(
-        4.0,
+        0.01,
         min(
             (size.width - 180.0) / (2.0 * radiusUnits),
             (size.height - 130.0) / (2.0 * radiusUnits)
@@ -175,8 +175,8 @@ private func drawPolar(
         context: &context,
         title: isDelay
             ? "Polar delay map - peak displayed bin center"
-            : (resultOnly ? "Saved RF results · \(store.savedResultInterval)" : "Polar RF map - \(store.currentMatrixLabel())"),
-        subtitle: "total_deg inferred: \(String(format: "%.0f", layout.totalDegrees)); radius: \(store.polarRadiusMode.rawValue)"
+            : (resultOnly ? store.resultsPlotTitle : "Polar RF map · \(store.plotWindowLabel)"),
+        subtitle: "\(String(format: "%.1f", layout.totalDegrees))° span · \(store.polarRadiusMode.rawValue)"
     )
 
     let innerRadius = CGFloat(innerBlankRows) * layout.scale
@@ -186,7 +186,7 @@ private func drawPolar(
     )
     context.stroke(
         Path(ellipseIn: CGRect(x: layout.center.x - innerRadius, y: layout.center.y - innerRadius, width: innerRadius * 2, height: innerRadius * 2)),
-        with: .color(.secondary),
+        with: .color(plotInk),
         lineWidth: 0.5
     )
 
@@ -212,7 +212,8 @@ private func drawPolar(
                 thetaStart: thetaEdges[col],
                 thetaEnd: thetaEdges[col + 1]
             )
-            context.fill(path, with: .color(resultOnly ? .white : fill))
+            if value == nil && !resultOnly { drawMissingHatch(context: &context, path: path) }
+            else { context.fill(path, with: .color(resultOnly ? .white : fill)) }
         }
     }
 
@@ -230,18 +231,18 @@ private func drawPolar(
     ) * layout.scale
     context.stroke(
         Path(ellipseIn: CGRect(x: layout.center.x - outer, y: layout.center.y - outer, width: outer * 2, height: outer * 2)),
-        with: .color(.secondary),
+        with: .color(plotInk),
         lineWidth: 1
     )
     context.draw(
-        Text("x columns span visual angle").font(.system(size: 11)).foregroundStyle(.secondary),
+        Text("x columns span visual angle").font(.system(size: 11)).foregroundStyle(plotInk),
         at: CGPoint(x: layout.center.x, y: layout.center.y - outer - 18),
         anchor: .center
     )
     context.draw(
-        Text(isDelay ? "Delay: peak time" : "RF values: \(store.valueMode.rawValue)")
+        Text(isDelay ? "Peak time" : resultOnly ? "Saved detection masks" : store.valueMode.rawValue)
             .font(.system(size: 11))
-            .foregroundStyle(.secondary),
+            .foregroundStyle(plotInk),
         at: CGPoint(x: layout.center.x, y: layout.center.y + outer + 22),
         anchor: .center
     )
@@ -253,7 +254,8 @@ private func drawPolar(
         low: plot.low,
         high: plot.high,
         palette: isDelay ? nil : store.rfMapPalette,
-        suffix: isDelay ? " ms" : store.valueMode.suffix
+        suffix: isDelay ? " ms" : store.valueMode.suffix,
+        hasMissing: plot.matrix.contains { $0.contains(nil) }
     ) }
 }
 

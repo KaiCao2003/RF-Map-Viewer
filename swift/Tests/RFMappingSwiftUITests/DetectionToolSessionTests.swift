@@ -33,7 +33,28 @@ final class DetectionToolSessionTests: XCTestCase {
         try JSONEncoder().encode(preview).write(to: output, options: .atomic)
         try await Task.sleep(nanoseconds: 30_000_000)
         XCTAssertNil(store.detectedRFPreview)
+        store.setPairedUnitIDs([13, 72, 99])
+        store.selectUnitID(99)
+        XCTAssertEqual(store.selectedUnitID, 99)
+        XCTAssertFalse(store.hasSelectedUnit)
+        session.selectionChanged()
+        let unavailable = try Data(contentsOf: directory.appendingPathComponent("selection.json"))
+        let missing = try XCTUnwrap(JSONSerialization.jsonObject(with: unavailable) as? [String: Any])
+        XCTAssertNil(missing["unitID"])
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["10"]
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        session.didLaunch(process, for: directory)
+        XCTAssertTrue(session.activateIfOpen())
+        let newer = try session.start(for: store)
+        session.didLaunch(process, for: directory)
+        session.close(ifCurrent: directory)
+        XCTAssertFalse(session.activateIfOpen())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: newer.path))
         session.close()
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: newer.path))
     }
 }

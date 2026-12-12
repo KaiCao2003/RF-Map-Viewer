@@ -277,13 +277,29 @@ struct SavedRFResult: Sendable {
               case .object(let savedParameters) = manifest["parameters"] else {
             throw failure("Analysis summary source, polarity or time range differs from the saved result.")
         }
-        guard (parameters["drop_bins_\(dimension)"] ?? parameters["drop_bins"]) == savedParameters["drop_bins"] else {
-            throw failure("Analysis summary drop_bins_\(dimension) differs from the saved result.")
+        // A projected mask retains the detector parameters of its 2-D source.
+        // Legacy full-grid projections may label both parameters as 1-D instead.
+        func drops(_ key: String) -> RFMapJSONValue? { parameters["drop_bins_\(key)"] ?? parameters["drop_bins"] }
+        var detector = dimension
+        if dimension == "1d" {
+            if case .string(let key) = manifest["projection_source_cache_key"], !key.isEmpty {
+                guard parameters["collapse_from_2d"] != .bool(false) else {
+                    throw failure("Analysis summary projection mode differs from the saved 1-D result.")
+                }
+                detector = "2d"
+            } else if (manifest["collapse_axis"] ?? .null) == .null, parameters["collapse_from_2d"] == .bool(true),
+                      drops("2d") == savedParameters["drop_bins"],
+                      parameters["cluster_forming_z_2d"] == savedParameters["cluster_forming_z"] {
+                detector = "2d"
+            }
+        }
+        guard drops(detector) == savedParameters["drop_bins"] else {
+            throw failure("Analysis summary drop_bins_\(detector) differs from the saved result.")
         }
         for key in ["wrap_x", "is_shuffle", "exclude_zero_bins"] where parameters[key] != savedParameters[key] {
             throw failure("Analysis summary \(key) differs from the saved result.")
         }
-        guard parameters["cluster_forming_z_\(dimension)"] == savedParameters["cluster_forming_z"],
+        guard parameters["cluster_forming_z_\(detector)"] == savedParameters["cluster_forming_z"],
               try ids(summary["kept_unit_ids"]) == Set(unitIDs),
               case .object(let outputs) = summary["output_paths"], case .string(let resultPath) = outputs["result_\(dimension)"],
               URL(fileURLWithPath: resultPath).lastPathComponent == path.lastPathComponent,

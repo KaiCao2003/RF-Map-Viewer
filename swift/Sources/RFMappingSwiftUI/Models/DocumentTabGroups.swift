@@ -40,9 +40,23 @@ final class DocumentTabGroups {
         groups[index].color = color
     }
 
-    func toggleFold(_ id: Int) {
-        guard let index = groups.firstIndex(where: { $0.id == id }) else { return }
+    func reveal(_ document: UUID) {
+        if let index = groups.firstIndex(where: { $0.id == membership[document] && $0.folded }) {
+            groups[index].folded = false
+        }
+    }
+
+    /// Cycle once, keeping the active document on screen if every tab is folded.
+    func toggleFold(_ id: Int, active: UUID, tabs: [UUID]) -> UUID? {
+        guard let index = groups.firstIndex(where: { $0.id == id }) else { return nil }
         groups[index].folded.toggle()
+        guard groups[index].folded, membership[active] == id,
+              let start = tabs.firstIndex(of: active) else { return nil }
+        for offset in 1..<tabs.count {
+            let candidate = tabs[(start + offset) % tabs.count]
+            if group(for: candidate)?.folded != true { return candidate }
+        }
+        return nil
     }
 
     func assign(_ document: UUID, to id: Int?) {
@@ -50,15 +64,11 @@ final class DocumentTabGroups {
         prune()
     }
 
-    func setPartners(_ partners: Set<UUID>, for source: UUID) {
-        if membership[source] == nil {
-            create(name: "Group \(nextID)", color: TabGroupColor.allCases[(nextID - 1) % TabGroupColor.allCases.count], including: source)
-        }
-        guard let id = membership[source] else { return }
-        let selected = partners.union([source])
-        for released in members(of: id).subtracting(selected) { membership[released] = nil }
-        for assigned in selected { membership[assigned] = id }
-        prune()
+    func createDefault(including document: UUID) {
+        let names = Set(groups.map(\.name))
+        while names.contains("Group \(nextID)") { nextID += 1 }
+        let colors = TabGroupColor.allCases
+        create(name: "Group \(nextID)", color: colors[(nextID - 1) % colors.count], including: document)
     }
 
     private func prune() {

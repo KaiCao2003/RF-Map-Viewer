@@ -2,6 +2,25 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension RFMappingStore {
+    @MainActor
+    func chooseCompanion(_ kind: RFMappingFileTypes.CompanionKind) {
+        let panel = NSOpenPanel()
+        panel.title = kind == .probe ? "Choose probe positions (.probe or CSV)" : "Choose tuning curve (.tc or JSON)"
+        panel.prompt = "Load"
+        panel.allowedContentTypes = kind == .probe ? UTType.rfProbeReadableTypes : UTType.rfTuningCurveReadableTypes
+        let current = kind == .probe ? probeGeometry?.positionsURL : hdTuningURL
+        panel.directoryURL = (current ?? data?.url)?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        switch kind {
+        case .probe:
+            if setProbePositionsURL(url) { displayDefaults.showProbe = true; probeExpanded = true }
+        case .tuning:
+            if setHDTuningURL(url) { displayDefaults.showTuning = true }
+        }
+    }
+}
+
 struct ProbeSidebarSection: View {
     @Bindable var store: RFMappingStore
     @State private var dragStart: CGPoint?
@@ -11,18 +30,17 @@ struct ProbeSidebarSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                Text("Probe").font(.headline)
-                Spacer()
-                if store.probeGeometry != nil {
-                    Button("Choose…", action: chooseProbePositions).controlSize(.small)
-                        .help("Replace the attached probe positions")
-                }
-                Button("Clear") { store.setProbeFilteredUnitIDs(nil) }
-                    .controlSize(.small)
-                    .disabled(store.probeFilteredUnitIDs == nil)
-            }
             if let geometry = store.probeGeometry {
+                HStack {
+                    Text(geometry.probeName).font(.headline)
+                    Spacer()
+                    Button("Choose…") { store.chooseCompanion(.probe) }.controlSize(.small)
+                        .help("Replace the attached probe positions")
+                    Button("Clear") { store.setProbeFilteredUnitIDs(nil) }
+                        .controlSize(.small)
+                        .disabled(store.probeFilteredUnitIDs == nil)
+                        .help("Clear the selected probe region")
+                }
                 GeometryReader { proxy in
                     let transform = ProbeDisplayTransform(
                         geometry: geometry,
@@ -102,7 +120,7 @@ struct ProbeSidebarSection: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Choose Probe Positions…", action: chooseProbePositions)
+                Button("Choose Probe Positions…") { store.chooseCompanion(.probe) }
                     .controlSize(.small)
             }
         }
@@ -232,19 +250,6 @@ struct ProbeSidebarSection: View {
             + " · drag to filter, click to select\(suffix)"
     }
 
-    private func chooseProbePositions() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose probe positions (.probe or CSV)"
-        panel.prompt = "Load"
-        panel.allowedContentTypes = UTType.rfProbeReadableTypes
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = store.data?.url.deletingLastPathComponent()
-        if panel.runModal() == .OK, let url = panel.url {
-            store.setProbePositionsURL(url)
-        }
-    }
 }
 
 func drawProbeUnitTooltip(
@@ -403,12 +408,8 @@ struct WaveformHeatmapCanvas: View {
             let limit = max(amplitudeLimitMicrovolts, Double.leastNonzeroMagnitude)
             for row in payload.valuesMicrovolts.indices {
                 for column in payload.valuesMicrovolts[row].indices {
-                    let rect = CGRect(
-                        x: plotRect.minX + CGFloat(column) * columnWidth,
-                        y: plotRect.minY + CGFloat(row) * rowHeight,
-                        width: columnWidth + 0.5,
-                        height: rowHeight + 0.5
-                    )
+                    let rect = plotCellFillRect(in: plotRect, column: column, row: row,
+                                                width: columnWidth, height: rowHeight)
                     context.fill(
                         Path(rect),
                         with: .color(waveformDivergingColor(
@@ -417,7 +418,7 @@ struct WaveformHeatmapCanvas: View {
                     )
                 }
             }
-            context.stroke(Path(plotRect), with: .color(.secondary.opacity(0.6)), lineWidth: 1)
+            context.stroke(Path(plotRect), with: .color(plotInk.opacity(0.6)), lineWidth: 1)
             let bestRect = CGRect(
                 x: plotRect.minX,
                 y: plotRect.minY + CGFloat(payload.bestChannelRow) * rowHeight,
@@ -430,7 +431,7 @@ struct WaveformHeatmapCanvas: View {
                     Text((row == payload.bestChannelRow ? "★ " : "")
                         + "ch \(payload.channels[row].channelID)")
                         .font(.system(size: compact ? 7 : 10, weight: row == payload.bestChannelRow ? .bold : .regular))
-                        .foregroundStyle(row == payload.bestChannelRow ? .red : .secondary),
+                        .foregroundStyle(row == payload.bestChannelRow ? .red : plotInk),
                     at: CGPoint(
                         x: plotRect.minX - 5,
                         y: plotRect.minY + (CGFloat(row) + 0.5) * rowHeight
@@ -452,7 +453,7 @@ struct WaveformHeatmapCanvas: View {
                 context.draw(
                     Text(String(format: compact ? "%.1f" : "%.2f ms", value))
                         .font(.system(size: compact ? 7 : 10))
-                        .foregroundStyle(.secondary),
+                        .foregroundStyle(plotInk),
                     at: CGPoint(
                         x: plotRect.minX + plotRect.width * CGFloat(fraction),
                         y: plotRect.maxY + (compact ? 10 : 17)
@@ -470,28 +471,16 @@ struct WaveformHeatmapCanvas: View {
             }
             let barX = plotRect.maxX + (compact ? 8 : 16)
             let barWidth: CGFloat = compact ? 8 : 13
-            let steps = 64
-            for step in 0..<steps {
-                let fraction = Double(step) / Double(steps - 1)
-                let rect = CGRect(
-                    x: barX,
-                    y: plotRect.minY + CGFloat(step) * plotRect.height / CGFloat(steps),
-                    width: barWidth,
-                    height: plotRect.height / CGFloat(steps) + 0.5
-                )
-                context.fill(
-                    Path(rect),
-                    with: .color(waveformDivergingColor(1 - 2 * fraction))
-                )
-            }
+            let bar = CGRect(x: barX, y: plotRect.minY, width: barWidth, height: plotRect.height)
+            drawVerticalColorScale(context: &context, rect: bar) { waveformDivergingColor(2 * $0 - 1) }
             context.stroke(
-                Path(CGRect(x: barX, y: plotRect.minY, width: barWidth, height: plotRect.height)),
-                with: .color(.secondary),
+                Path(bar),
+                with: .color(plotInk),
                 lineWidth: 0.8
             )
             let legendFont: CGFloat = compact ? 6.5 : 9
             context.draw(
-                Text("µV").font(.system(size: legendFont)).foregroundStyle(.secondary),
+                Text("µV").font(.system(size: legendFont)).foregroundStyle(plotInk),
                 at: CGPoint(x: barX, y: plotRect.minY - (compact ? 3 : 8)),
                 anchor: .bottomLeading
             )
@@ -503,19 +492,20 @@ struct WaveformHeatmapCanvas: View {
                 context.draw(
                     Text(String(format: "%.2g", value))
                         .font(.system(size: legendFont))
-                        .foregroundStyle(.secondary),
+                        .foregroundStyle(plotInk),
                     at: CGPoint(x: barX + barWidth + 3, y: y),
                     anchor: .leading
                 )
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Color.white)
         .overlay(RoundedRectangle(cornerRadius: 5).stroke(.secondary.opacity(0.4)))
     }
 }
 
 struct HDTuningCompanionView: View {
     @Bindable var store: RFMappingStore
+    var close: (() -> Void)? = nil
     @State private var showsProvenance = false
 
     var body: some View {
@@ -546,9 +536,11 @@ struct HDTuningCompanionView: View {
                             }.frame(width: 420, height: 360)
                         }
                 }
-                Button { store.tuningExpanded = false } label: { Image(systemName: "sidebar.right") }
-                    .help("Fold HD tuning curve")
-                Button("Choose…", action: chooseHDTuning)
+                Button {
+                    if let close { close() } else { store.tuningExpanded = false }
+                } label: { Image(systemName: close == nil ? "sidebar.right" : "xmark") }
+                    .help("Close HD tuning curve").accessibilityLabel("Close HD tuning curve")
+                Button("Choose…") { store.chooseCompanion(.tuning) }
                     .controlSize(.small)
             }
             .padding(10)
@@ -577,7 +569,7 @@ struct HDTuningCompanionView: View {
                         ? "The selected unit is hidden by Only \(store.roiName)."
                         : store.hdTuningError ?? "The selected RF unit is absent from the tuning curve.")
                 } actions: {
-                    Button("Choose Tuning Curve…", action: chooseHDTuning)
+                    Button("Choose Tuning Curve…") { store.chooseCompanion(.tuning) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -611,7 +603,7 @@ struct HDTuningCompanionView: View {
                              at: CGPoint(x: rect.minX + rect.width * CGFloat(angle + 180) / 360, y: rect.maxY + 14))
             }
             for fraction in [0.0, 0.5, 1.0] {
-                context.draw(Text(String(format: "%g", high * fraction)).font(.system(size: 9)).foregroundStyle(.black),
+                context.draw(Text(String(format: "%.3g", high * fraction)).font(.system(size: 9)).foregroundStyle(.black),
                              at: CGPoint(x: rect.minX - 5, y: rect.maxY - rect.height * fraction), anchor: .trailing)
             }
         }
@@ -637,26 +629,21 @@ struct HDTuningCompanionView: View {
         }
     }
 
-    private func chooseHDTuning() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose tuning curve (.tc or JSON)"
-        panel.prompt = "Load"
-        panel.allowedContentTypes = UTType.rfTuningCurveReadableTypes
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = store.hdTuningURL?.deletingLastPathComponent()
-            ?? store.data?.url.deletingLastPathComponent()
-        if panel.runModal() == .OK, let url = panel.url {
-            store.setHDTuningURL(url)
-        }
-    }
 }
 
 struct ProbeDisplayTransform {
     let plotRect: CGRect
     let xRange: ClosedRange<Double>
     let yRange: ClosedRange<Double>
+
+    init(annotation geometry: ProbeGeometry, size: CGSize) {
+        // Use the same fixed margins in micrometres as the desktop annotation tool.
+        let x = geometry.channels.map(\.xMicrometers) + geometry.positionedUnits.compactMap(\.xMicrometers)
+        let y = geometry.channels.map(\.yMicrometers) + geometry.positionedUnits.compactMap(\.yMicrometers)
+        plotRect = CGRect(x: 74, y: 28, width: max(1, size.width - 104), height: max(1, size.height - 76))
+        xRange = ((x.min() ?? 0) - 20)...((x.max() ?? 0) + 40)
+        yRange = ((y.min() ?? 0) - 20)...((y.max() ?? 0) + 20)
+    }
 
     init(geometry: ProbeGeometry, unitIDs: Set<Int>, size: CGSize, axes: Bool = false) {
         plotRect = axes

@@ -1,6 +1,20 @@
 import AppKit
 import Observation
 
+enum DocumentTabSelection: Equatable {
+    case next, previous, number(Int)
+
+    func target(in tabs: [UUID], current: UUID) -> UUID? {
+        guard tabs.count > 1, let index = tabs.firstIndex(of: current) else { return nil }
+        switch self {
+        case .next: return tabs[(index + 1) % tabs.count]
+        case .previous: return tabs[(index + tabs.count - 1) % tabs.count]
+        case .number(9): return tabs.last
+        case .number(let n): return (1...8).contains(n) && n <= tabs.count ? tabs[n - 1] : nil
+        }
+    }
+}
+
 /// Keeps native tab placement separate from the named groups used for comparison.
 @MainActor
 @Observable
@@ -18,6 +32,8 @@ final class NativeDocumentWindows {
     private(set) var revision = 0
 
     var activeID: UUID? {
+        _ = revision
+        guard !entries.isEmpty else { return nil }
         let window = NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow ?? NSApp.mainWindow
         if let focused = entries.first(where: { $0.value.window === window }) { return focused.key }
         for window in NSApp.orderedWindows {
@@ -75,20 +91,45 @@ final class NativeDocumentWindows {
 
     func activate(_ id: UUID) {
         guard let window = entries[id]?.window else { return }
+        DocumentSyncRegistry.shared.tabs.reveal(id)
         window.tabGroup?.selectedWindow = window
         window.deminiaturize(nil)
         window.makeKeyAndOrderFront(nil)
     }
 
-    func move(_ id: UUID, before other: UUID) {
+    @discardableResult
+    func select(_ selection: DocumentTabSelection, from current: UUID) -> Bool {
+        guard let target = selection.target(in: siblings(of: current), current: current) else { return false }
+        activate(target)
+        return true
+    }
+
+    func move(_ id: UUID, onto other: UUID) {
         guard id != other, let window = entries[id]?.window, let target = entries[other]?.window else { return }
         if let group = target.tabGroup, let targetIndex = group.windows.firstIndex(of: target) {
-            let fromIndex = group.windows.firstIndex(of: window)
-            let index = fromIndex.map { $0 < targetIndex ? targetIndex - 1 : targetIndex } ?? targetIndex
-            group.insertWindow(window, at: index)
+            // Use the target's original slot even when dragging toward the last tab.
+            group.insertWindow(window, at: targetIndex)
         } else {
             target.addTabbedWindow(window, ordered: .below)
         }
+        activate(id)
         revision &+= 1
+    }
+
+    /// Menu and sync-picker assignments keep siblings together without
+    /// pulling a tab out of a different window or changing the active tab.
+    func place(_ id: UUID, afterGroup peers: Set<UUID>) {
+        guard let window = entries[id]?.window, let group = window.tabGroup else { return }
+        let others = group.windows.filter { $0 !== window }
+        let neighbors = Set(peers.compactMap { entries[$0]?.window })
+        guard let last = others.lastIndex(where: neighbors.contains), group.windows[last + 1] !== window else { return }
+        let current = group.selectedWindow
+        group.insertWindow(window, at: last + 1)
+        if let current { group.selectedWindow = current }
+        revision &+= 1
+    }
+
+    func close(_ id: UUID) {
+        entries[id]?.window?.performClose(nil)
     }
 }

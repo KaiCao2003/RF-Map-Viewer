@@ -56,6 +56,6 @@ python release/build_addons.py dist/python-api7-candidate/addons
 rfmapping-viewer --install-addon dist/python-api7-candidate/addons/addons-v3.json advanced_output
 ```
 
-The current Swift viewer accepts add-on APIs through version 6. To use Advanced Output in both viewers on macOS, install version 1.0.1 from an API 6 catalog via **Utilities → Manage Add-ons… → Sources → Open Local Catalog…**. The default macOS profile keeps one installed version per package ID. Replacing it with version 1.1.0 makes that provider available only in the API 7 Python viewer.
+The [Swift 1.12.10 viewer](../swift/README.md) reads API 7 catalogs. Advanced Output 1.1.0 works in both desktop viewers. Swift reads the verified `output.json` recipe and prepares figures natively. The Python viewer runs the provider’s Python code. Older API 6 builds can use Advanced Output 1.0.1 from a local catalog. The default macOS profile keeps one installed version per package ID.
 
 Both installers verify the archive against the catalog SHA-256. A local installation records its catalog file URL as its publisher. Update it from the same path with a higher package version. Remove the local copy before switching to a different publisher. Use the publisher’s HTTP(S) catalog URL to subscribe to future online updates. The [Python desktop add-on API](python-addons.md) documents catalog generation and hosting for other providers.

@@ -8,6 +8,49 @@ final class PlotLayoutTests: XCTestCase {
     private let referenceAspect = CGFloat(singletonYReferenceColumns)
         / CGFloat(singletonYReferenceRows)
 
+    func testPDFColorbarAndAdjacentBinsHaveNoWhiteSeams() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var pageBox = CGRect(x: 0, y: 0, width: 160, height: 160)
+        let grid = CGRect(x: 6.25, y: 12, width: 80.5, height: 136)
+        let image = ImageRenderer(content: Canvas { context, _ in
+            for row in 0..<5 {
+                for column in 0..<3 {
+                    let cell = plotCellFillRect(in: grid, column: column, row: row,
+                                                width: grid.width / 3, height: grid.height / 5)
+                    context.fill(Path(cell), with: .color(.black), style: FillStyle(antialiased: false))
+                }
+            }
+            drawColorbar(context: &context, x: 100, y: 12, height: 136, low: 0, high: 1,
+                         palette: .sequential(.gray), suffix: "", hasMissing: false)
+        }.frame(width: 160, height: 160).background(Color.white))
+        let pdf = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &pageBox, nil))
+        pdf.beginPDFPage(nil)
+        image.render { _, draw in draw(pdf) }
+        pdf.endPDFPage()
+        pdf.closePDF()
+        let document = try XCTUnwrap(CGPDFDocument(url as CFURL))
+        let page = try XCTUnwrap(document.page(at: 1))
+        for scale in [1.0, 1.375, 2.0] {
+            let side = Int(160 * scale)
+            let output = try XCTUnwrap(CGContext(
+                data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ))
+            output.scaleBy(x: scale, y: scale)
+            output.drawPDFPage(page)
+            let pixels = try XCTUnwrap(output.data).assumingMemoryBound(to: UInt8.self)
+            let rows = Int(16 * scale)..<Int(144 * scale)
+            let ramp = rows.map { Int(pixels[$0 * output.bytesPerRow + 4 * Int(108 * scale)]) }
+            XCTAssertGreaterThan(abs(try XCTUnwrap(ramp.last) - XCTUnwrap(ramp.first)), 190)
+            XCTAssertTrue(zip(ramp, ramp.dropFirst()).allSatisfy { abs($0 - $1) < 5 })
+            let columns = Int(9 * scale)..<Int(84 * scale)
+            XCTAssertTrue(rows.allSatisfy { row in
+                columns.allSatisfy { pixels[row * output.bytesPerRow + 4 * $0] < 4 }
+            })
+        }
+    }
+
     private func makePlot(columns: Int, rows: Int) -> HeatmapPlot {
         HeatmapPlot(
             matrix: Array(
@@ -66,6 +109,37 @@ final class PlotLayoutTests: XCTestCase {
         XCTAssertTrue(moving.pixels)
         XCTAssertEqual(try XCTUnwrap(moving.edges.last) - (try XCTUnwrap(moving.edges.first)), 360, accuracy: 1e-9)
         XCTAssertEqual((moving.edges[480] + moving.edges[481]) / 2, 0, accuracy: 1e-9)
+    }
+
+    func testNativePixelAndExplicitAngularCalibrationsMatchViewerRules() {
+        let source = URL(fileURLWithPath: "/tmp/regular_261201_1.rfmap")
+        let square = RFMappingData.spatialAxis([-90, 0, 90], metadata: [:], url: source)
+        XCTAssertEqual(square.xUnit, "°")
+        XCTAssertTrue(square.squareStimulus)
+        let grouped = RFMappingData.spatialAxis([40, 80], metadata: [
+            "xUnits": .string("pixels"), "total_deg": .number(100), "screenDeg": .number(300)
+        ], url: source)
+        XCTAssertEqual(grouped.edges, [-50, 0, 50])
+        let moving = URL(fileURLWithPath: "/tmp/rotation_261201_1.rfmap")
+        let fallback = RFMappingData.spatialAxis([0, 1], metadata: [
+            "screenDeg": .number(400), "total_deg": .number(90)
+        ], url: moving)
+        XCTAssertEqual(fallback.edges, [-67.5, -22.5, 22.5])
+        XCTAssertEqual(RFMappingData.spatialAxis([0, 1], metadata: ["screenWidthPix": .number(0)], url: moving).edges, [])
+        XCTAssertEqual(RFMappingData.spatialAxis([0], metadata: ["total_deg": .number(180)], url: source).edges, [-180, 180])
+    }
+
+    func testDenseGridFitsACompactWindowAndKeepsEndpointTicks() throws {
+        let data = try makeData(columns: 960, rows: 1, bins: 1)
+        let store = RFMappingStore(initialData: data, loadDefault: false, discoverJSONChoices: false,
+                                   discoverCompanions: false, unitQualityFilterEnabled: false)
+        let layout = makeHeatmapLayout(size: CGSize(width: 480, height: 360), plot: store.currentHeatmapPlot())
+        XCTAssertGreaterThanOrEqual(layout.x0, 0)
+        XCTAssertLessThanOrEqual(layout.x0 + layout.gridWidth, 480)
+        let indices = axisTickIndices(count: 960, extent: layout.gridWidth, spacing: 42)
+        XCTAssertEqual(indices.first, 0)
+        XCTAssertEqual(indices.last, 959)
+        XCTAssertLessThan(indices.count, 10)
     }
 
     func testTimelineChartCentersAndHitTargetsUsePhysicalTime() throws {

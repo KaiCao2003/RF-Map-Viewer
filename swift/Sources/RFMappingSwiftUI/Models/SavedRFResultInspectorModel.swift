@@ -65,14 +65,7 @@ struct SavedRFInspectorRow: Identifiable {
         statistics = result.map { SavedRFResultStatistics.calculate(result: $0, source: source, unitID: unitID) }
     }
 
-    var status: String {
-        guard let result else { return "Unavailable" }
-        if result.unitQC(unitID)?["keep"] == .bool(false) { return "Excluded by QC" }
-        guard let unit = result.forUnit(unitID) else { return "Unit not saved" }
-        let count = unit.mask.joined().filter { $0 }.count
-        if count == 0, result.untestableGreyUnits.contains(unitID) { return "Not testable (grey SD = 0)" }
-        return count == 0 ? "No RF detected" : "\(count) detected \(count == 1 ? "bin" : "bins")"
-    }
+    var status: String { result?.unitStatus(unitID) ?? "Unavailable" }
 
     var centers: String {
         guard let result, let unit = result.forUnit(unitID) else { return "" }
@@ -95,5 +88,15 @@ struct SavedRFInspectorRow: Identifiable {
     var details: String {
         guard let result else { return error ?? "No saved result" }
         return (statistics.map { $0.detailsText + "\n\n" } ?? "") + result.diagnostics(for: unitID)
+    }
+}
+
+extension SavedRFResult {
+    func unitStatus(_ unitID: Int) -> String {
+        if unitQC(unitID)?["keep"] == .bool(false) { return "Excluded by QC" }
+        guard let unit = forUnit(unitID) else { return "Unit not saved" }
+        let count = unit.mask.joined().filter { $0 }.count
+        if count == 0, untestableGreyUnits.contains(unitID) { return "Not testable (grey SD = 0)" }
+        return count == 0 ? "No RF detected" : "\(count) detected \(count == 1 ? "bin" : "bins")"
     }
 }

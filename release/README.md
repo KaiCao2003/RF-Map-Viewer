@@ -47,12 +47,18 @@ component tag and artifact name:
 | --- | --- | --- | --- |
 | Python stable (macOS Apple Silicon) | `1.12.10` | `python-v1.12.10` | stable |
 | Python stable (Windows x64) | `1.12.10` | `python-v1.12.10` | stable |
-| Swift stable | `1.11.2` | `swift-v1.11.2` | stable |
+| Swift stable | `1.12.10` | `swift-v1.12.10` | stable |
 | Web | `1.10.4` | `web-v1.10.4` | stable |
 
 Published downloads and checksums are available from the repository
 [Releases page](https://github.com/KaiCao2003/RF-Map-Viewer/releases). The root
 [`README.md`](../README.md#downloads) links directly to each component archive.
+
+Swift 1.12.10 (macOS build 112010) aligns the viewer with Python 1.12.10.
+It supports the API 7 catalog, native ROI and File Labels editors, ACG and
+CCG, companion generation, Figure Studio and live Detect RF overlays.
+Detect RF uses the full Python desktop runtime. See the
+[Swift release notes](swift-stable.md) and [comparison checks](../swift/PARITY.md).
 
 Web 1.10.4 adds optional CCG, ROI annotation, and probe/waveform generation through **Add-ons…** on the welcome screen and in each document.
 
@@ -121,7 +127,7 @@ selection, the schema-v4 SpikeInterface waveform viewer/exporter, and matching
 rectangle/polar and palette keyboard shortcuts.
 
 Each active component records a `feature_generation_offset` from the Python
-stable reference. Swift uses offset `-1` for its `1.11.x` release, and Web
+stable reference. Swift uses offset `0` for its `1.12.x` release, and Web
 uses offset `-2` for its `1.10.x` release. The manifest records released
 versions independently of unreleased source updates.
 
@@ -154,7 +160,7 @@ commit in the release notes.
 
 ## Detect RF analysis runtime
 
-The macOS and Windows builds bundle the analysis revision pinned in
+The Python macOS and Windows builds bundle the analysis revision pinned in
 `python/requirements-detect-rf.txt`. Detect RF uses the bundled whole-map,
 bottom-two-row and Gaussian detectors. When updating the pinned revision,
 keep the source-install extra in `python/pyproject.toml` in sync.

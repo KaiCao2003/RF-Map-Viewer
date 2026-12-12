@@ -69,6 +69,76 @@ final class ViewerParityTests: XCTestCase {
         XCTAssertTrue(store.dataSummary.contains("Hz is unavailable"))
     }
 
+    func testWelcomeDraftCanBeCancelledAndNativeDefaultsSurviveShorterFiles() throws {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let welcome = RFMappingStore(loadDefault: false, discoverJSONChoices: false,
+                                     discoverCompanions: false, preferences: defaults)
+        var draft = welcome.settingsDraft
+        draft.display.palette = .viridis
+        draft.display.timeResolutionMS = 10
+        draft.display.tuningBins = 29
+        draft.display.initialTab = .timeline
+        draft.timing = .init(subtract: true, sumStart: -100, sumEnd: 500, aStart: 100, aEnd: 400,
+                             bStart: 0, bEnd: 100)
+        draft.zeroBinThreshold = 2
+        draft.filterUnits = false
+        draft.showWaveform = false
+        draft.openInTabs = true
+        draft.tuningSession = 3
+        XCTAssertNotEqual(welcome.settingsDraft, draft)
+        XCTAssertFalse(defaults.bool(forKey: "rfmapping.openInTabs"))
+        welcome.saveSettings(draft)
+        let file = try source(presentations: false)
+        let viewer = RFMappingStore(initialData: file, loadDefault: false, discoverJSONChoices: false,
+                                    discoverCompanions: false, preferences: defaults)
+        XCTAssertEqual(viewer.valueMode, .spikeCount)
+        XCTAssertEqual(viewer.settingsDraft.display.valueMode, .meanFiringRate)
+        XCTAssertEqual(viewer.selectedTab, .timeline)
+        XCTAssertEqual(viewer.palette, .viridis)
+        XCTAssertEqual(viewer.xBins, 2)
+        XCTAssertEqual(viewer.settingsDraft.display.xBins, 0)
+        XCTAssertEqual(viewer.settingsDraft.timing, draft.timing)
+        XCTAssertEqual(viewer.plotRangeStartMS, 100)
+        XCTAssertEqual(viewer.plotRangeEndMS, 300)
+        XCTAssertEqual(viewer.tuningSessionIndex, 3)
+        XCTAssertEqual(viewer.settingsDraft.display.tuningBins, 20)
+        XCTAssertFalse(viewer.showWaveform)
+        XCTAssertFalse(viewer.rfFilterUnitsWithZeroBins)
+        XCTAssertEqual(viewer.rfZeroBinThreshold, 2)
+        XCTAssertTrue(viewer.settingsDraft.openInTabs)
+        var changed = viewer.settingsDraft
+        changed.timing.subtract = false
+        changed.timing.sumEnd = 100
+        viewer.saveSettings(changed)
+        XCTAssertFalse(viewer.rfSubtractEnabled)
+        XCTAssertEqual(viewer.plotRangeEndMS, 100)
+        XCTAssertEqual(viewer.settingsDraft.timing.sumStart, -100)
+        XCTAssertEqual(viewer.settingsDraft.display.timeResolutionMS, 10)
+    }
+
+    func testSettingsRejectInvalidRangesAndPreserveAVisibleTab() throws {
+        let store = viewer(try source())
+        let original = store.settingsDraft
+        var draft = original
+        for tab in PlotTab.allCases { draft.setVisible(tab, false) }
+        XCTAssertEqual(draft.visibleTabs.count, 1)
+        XCTAssertEqual(draft.display.initialTab, draft.visibleTabs.first)
+        draft.timing.bStart = draft.timing.bEnd
+        XCTAssertNotNil(draft.validationError(maximumThreshold: 2))
+        store.saveSettings(draft)
+        XCTAssertEqual(store.settingsDraft, original)
+        draft.timing.bStart = -.infinity
+        XCTAssertNotNil(draft.validationError(maximumThreshold: 2))
+        draft.timing = original.timing
+        draft.zeroBinThreshold = 3
+        XCTAssertNotNil(draft.validationError(maximumThreshold: store.rfZeroBinThresholdEditMaximum))
+        XCTAssertNil(draft.validationError(maximumThreshold: 100_000))
+        draft.display.rfResultLayoutPattern = "["
+        XCTAssertNotNil(draft.validationError(maximumThreshold: 100_000))
+    }
+
     func testDefaultsRestoreVisibleTabsAndDisplayControls() throws {
         let preferences = UserDefaults(suiteName: UUID().uuidString)!
         let data = try source()

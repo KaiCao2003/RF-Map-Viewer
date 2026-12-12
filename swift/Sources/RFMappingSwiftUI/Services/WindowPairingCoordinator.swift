@@ -53,6 +53,9 @@ final class WindowPairingCoordinator {
         settings = newSettings
         guard isPairingEnabled else { return }
         for (id, store) in loadedStores() {
+            if store.usesStimulusOverlay && !settings.fields.contains(.overlayLayers) {
+                store.displayDefaults.overlayLayers = store.overlayLayers
+            }
             store.usesStimulusOverlay = settings.fields.contains(.overlayLayers) && stimulus(for: store) != nil
             guard store.usesStimulusOverlay else { continue }
             guard let type = stimulus(for: store) else { continue }
@@ -176,16 +179,20 @@ final class WindowPairingCoordinator {
         var changedFields = (baseline.map(state.changedFields) ?? .all).intersection(settings.fields)
         expectedAppliedStates[sourceID] = state
         guard !changedFields.isEmpty else { return }
+        var outgoing = state
         if changedFields.contains(.overlayLayers), let store = stores[sourceID]?.value, let type = stimulus(for: store) {
-            settings[type] = state.overlayLayers
-            if let stimulusLayersChanged { stimulusLayersChanged(type, state.overlayLayers) }
-            else { refreshStimulusLayers(settings) }
+            if settings[type] != state.overlayLayers {
+                settings[type] = state.overlayLayers
+                if let stimulusLayersChanged { stimulusLayersChanged(type, state.overlayLayers) }
+                else { refreshStimulusLayers(settings) }
+            }
             // A bar/square profile never replaces the shared fallback on an unidentified stimulus.
-            changedFields.remove(.overlayLayers)
+            outgoing.overlayLayers = canonicalState?.overlayLayers ?? store.displayDefaults.overlayLayers
+            if state.overlayAppearance == baseline?.overlayAppearance { changedFields.remove(.overlayLayers) }
             if changedFields.isEmpty { return }
         }
-        canonicalState = canonicalState?.merging(state, fields: changedFields) ?? state
-        broadcast(state, fields: changedFields, excluding: sourceID)
+        canonicalState = canonicalState?.merging(outgoing, fields: changedFields) ?? outgoing
+        broadcast(outgoing, fields: changedFields, excluding: sourceID)
         if changedFields.contains(.plotRange) {
             // Every target now evaluates the same physical RF window on its
             // own source bins. Rebuild the union only after those final local

@@ -4,6 +4,17 @@ import XCTest
 
 @MainActor
 final class FigureLayoutTests: XCTestCase {
+    func testFrameDragSnapsToCellsAndResizeUsesNearestInspectorPreset() {
+        let start = FigureFrame(4, 4, 2, 2)
+        let size = CGSize(width: 600, height: 300)
+        XCTAssertEqual(FigureGrid.draggedFrame(start, translation: CGSize(width: -175, height: -105),
+                                               in: size, resizing: false), FigureFrame(2, 2, 2, 2))
+        XCTAssertEqual(FigureGrid.draggedFrame(start, translation: CGSize(width: 187, height: 10),
+                                               in: size, resizing: true), FigureFrame(2, 4, 4, 2))
+        XCTAssertEqual(FigureGrid.draggedFrame(start, translation: CGSize(width: 520, height: 230),
+                                               in: size, resizing: true), FigureFrame(0, 0, 6, 6))
+    }
+
     func testMoveAndResizeKeepTheAnchorAndReflowNeighbours() throws {
         let original = [FigureFrame(0, 0, 2, 2), FigureFrame(2, 0, 2, 2), FigureFrame(4, 4, 2, 2)]
         let swapped = try FigureGrid.placing(original[1], at: 0, in: original)

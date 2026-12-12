@@ -26,6 +26,9 @@ final class WindowRouter {
     private var companionsByRequest: [UUID: [URL]] = [:]
     private var latestUnattachedRequest: UUID?
     private var drainingExternalOpens = false
+    var launchRequest: ViewerLaunchRequest?
+    private var launchUtility: (id: UUID, request: ViewerLaunchRequest)?
+    private var launchReply: ((Bool) -> Void)?
 
     init(activeStore: @escaping @MainActor () -> RFMappingStore? = {
         NativeDocumentWindows.shared.activeID.flatMap { DocumentSyncRegistry.shared.store(for: $0) }
@@ -35,6 +38,16 @@ final class WindowRouter {
     private var pending: [DocumentWindowRequest] = []
     private var pendingExternalOpens: [PendingExternalOpen] = []
     private var preparedDocuments: [UUID: RFMappingData] = [:]
+    private var opening: [UUID: [RecordingInput]] = [:]
+    private var mounting: [UUID: RecordingInput] = [:]
+
+    var pendingRecordingInputs: [RecordingInput] {
+        var queued = pendingExternalOpens.flatMap(\.urls) + pendingCompanions + companionsByRequest.values.flatMap { $0 }
+        if let request = launchUtility?.request {
+            queued += [request.probe, request.channels, request.tuning].compactMap { $0 }
+        }
+        return opening.values.flatMap { $0 } + mounting.values + queued.map(RecordingInput.init)
+    }
     private weak var welcomeWindow: NSWindow?
     private var dismissWelcomeImporter: (() -> Void)?
     var openWelcomeWindow: (() -> Void)?
@@ -77,9 +90,38 @@ final class WindowRouter {
         await openDocuments([url], beside: owner)
     }
 
+    /// Commands belong to the requested document even if another file opens
+    /// through Finder first. Never repeat a utility on scene restoration.
+    func openAtLaunch() async -> String? {
+        guard let startup = launchRequest else { return nil }
+        launchRequest = nil
+        guard let url = startup.rf else { return startup.utility }
+        let request = DocumentWindowRequest(url: url)
+        if startup.utility != nil { launchUtility = (request.id, startup) }
+        opening[request.id] = [RecordingInput(url)]
+        let accepted = await prepare(request, url: url, companions: [])
+        opening[request.id] = nil
+        if !accepted {
+            launchUtility = nil
+            showWelcome { openWelcomeWindow?() }
+        }
+        launchReply?(accepted)
+        launchReply = nil
+        return nil
+    }
+
+    func takeLaunchUtility(for id: UUID) -> ViewerLaunchRequest? {
+        guard launchUtility?.id == id else { return nil }
+        defer { launchUtility = nil }
+        return launchUtility?.request
+    }
+
     /// All successful files in a tab-opening batch follow the same owner, even before its window mounts.
     @discardableResult
     func openDocuments(_ urls: [URL], beside owner: UUID? = nil, attaching companions: [URL] = []) async -> Bool {
+        let batch = UUID()
+        opening[batch] = (urls + companions).map(RecordingInput.init)
+        defer { opening[batch] = nil }
         let useTabs = owner != nil || UserDefaults.standard.bool(forKey: NativeDocumentWindows.openInTabsKey)
         var anchor = owner ?? (useTabs ? NativeDocumentWindows.shared.activeID : nil)
         var accepted = true
@@ -95,6 +137,7 @@ final class WindowRouter {
     private func prepare(_ request: DocumentWindowRequest, url: URL, companions: [URL]) async -> Bool {
         do {
             preparedDocuments[request.id] = try await loadDocumentAsync(url)
+            mounting[request.id] = preparedDocuments[request.id]?.sourceInput
             latestUnattachedRequest = request.id
             let attachments = pendingCompanions + companions
             if !attachments.isEmpty { companionsByRequest[request.id] = attachments }
@@ -117,6 +160,11 @@ final class WindowRouter {
 
     /// Finder opens can precede the welcome scene's installation of openWindow.
     func openExternal(_ urls: [URL], completion: @escaping (Bool) -> Void) {
+        if launchReply == nil, let rf = launchRequest?.rf, urls.count == 1, urls[0].standardizedFileURL == rf {
+            // AppKit forwards a bare command-line path as an open event, too.
+            launchReply = completion
+            return
+        }
         guard !urls.isEmpty else {
             completion(true)
             return
@@ -157,11 +205,14 @@ final class WindowRouter {
 
     func documentReady(id: UUID, store: RFMappingStore) {
         guard store.hasData else { return }
+        mounting[id] = nil
         if latestUnattachedRequest == id { latestUnattachedRequest = nil }
         if let companions = companionsByRequest.removeValue(forKey: id) { _ = attach(companions, to: store) }
     }
 
     func documentClosed(id: UUID) {
+        if launchUtility?.id == id { launchUtility = nil }
+        mounting[id] = nil
         companionsByRequest[id] = nil
         if latestUnattachedRequest == id { latestUnattachedRequest = nil }
     }

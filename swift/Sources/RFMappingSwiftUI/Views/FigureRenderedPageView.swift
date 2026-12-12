@@ -25,12 +25,12 @@ struct FigureRenderedPageView: View {
                             .font(.system(size: 18, weight: .bold))
                         Text(descriptor.unitLabel)
                             .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(plotInk)
                     }
                     Spacer()
                     Text("Page \(descriptor.pageIndex + 1)")
                         .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(plotInk)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
@@ -48,22 +48,25 @@ struct FigureRenderedPageView: View {
                     } else {
                         ForEach(Array(descriptor.plots.enumerated()), id: \.element.id) { index, plot in
                             let box = boxes[index]
-                            FigureExportPlotView(
-                                plot: plot,
-                                descriptor: descriptor,
-                                data: data
-                            )
-                            .frame(width: box.width, height: box.height)
-                            .clipped()
-                            .overlay {
-                                if let editor, frames.indices.contains(index) {
-                                    FigureFrameHandle(id: plot.id, title: plot.kind.label, frame: frames[index], gridSize: proxy.size, workspace: editor)
-                                }
+                            let scale = min(1, box.width / 440, box.height / 320)
+                            let panel = FigureExportPlotView(plot: plot, descriptor: descriptor, data: data)
+                                .frame(width: box.width / scale, height: box.height / scale)
+                                .scaleEffect(scale)
+                                .frame(width: box.width, height: box.height)
+                                .background(Color.white)
+                                .clipped()
+                            if let editor, frames.indices.contains(index) {
+                                panel.modifier(FigureFrameHandle(id: plot.id, title: plot.kind.label,
+                                    frame: frames[index], gridSize: proxy.size, workspace: editor))
+                                    .position(x: box.midX, y: box.midY)
+                                    .zIndex(editor.selectedPlotID == plot.id ? 1 : 0)
+                            } else {
+                                panel.position(x: box.midX, y: box.midY)
                             }
-                            .position(x: box.midX, y: box.midY)
                         }
                     }
                 }
+                .coordinateSpace(name: "figurePageGrid")
             }
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
@@ -124,7 +127,7 @@ private struct FigureExportPlotView: View {
 }
 
 private struct ExistingRFExportPlotView: View {
-    @State private var store: RFMappingStore
+    private let store: RFMappingStore
     let kind: FigureExportPlotKind
     let rfValueRange: FigureScalarRange?
 
@@ -136,19 +139,12 @@ private struct ExistingRFExportPlotView: View {
         kind: FigureExportPlotKind,
         rfValueRange: FigureScalarRange?
     ) {
-        let isolated = RFMappingStore(
-            initialData: data,
-            loadDefault: false,
-            discoverJSONChoices: false,
-            discoverCompanions: false,
-            unitQualityFilterEnabled: false
-        )
-        isolated.applyFigureSnapshot(snapshot, groups: groups)
+        let isolated = RFMappingStore(figureData: data, snapshot: snapshot, groups: groups)
         isolated.selectUnitID(unitID, resetInteraction: false)
         isolated.clearHover()
         if kind == .rgbCartesian { isolated.spatialPlotFormat = .rectangular }
         if kind == .rgbPolar { isolated.spatialPlotFormat = .polar }
-        _store = State(initialValue: isolated)
+        store = isolated
         self.kind = kind
         self.rfValueRange = rfValueRange
     }
@@ -199,7 +195,7 @@ private struct FigureExportPlaceholderView: View {
             Text(title).font(.headline)
             Text(message)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(plotInk)
                 .multilineTextAlignment(.center)
                 .textSelection(.enabled)
         }
@@ -237,7 +233,7 @@ private struct HDCurveExportView: View {
 
     private func drawLineCurve(context: inout GraphicsContext, size: CGSize) {
         let rect = CGRect(x: 52, y: 66, width: max(10, size.width - 76), height: max(10, size.height - 102))
-        context.stroke(Path(rect), with: .color(.secondary.opacity(0.6)), lineWidth: 1)
+        context.stroke(Path(rect), with: .color(plotInk.opacity(0.6)), lineWidth: 1)
         let high = max(curve.ratesHz.filter(\.isFinite).max() ?? 0, 1e-12)
         let centered = curve.centeredOnZero()
         drawHDSegments(context: &context, curve: centered, circular: false) { angle, rate in
@@ -247,13 +243,13 @@ private struct HDCurveExportView: View {
         for (angle, label) in [(-180, "180°"), (-90, "270°"), (0, "0°"), (90, "90°"), (180, "180°")] {
             let x = rect.minX + rect.width * CGFloat(angle + 180) / 360
             context.draw(
-                Text(label).font(.system(size: 9)).foregroundStyle(.secondary),
+                Text(label).font(.system(size: 9)).foregroundStyle(plotInk),
                 at: CGPoint(x: x, y: rect.maxY + 16),
                 anchor: .center
             )
         }
         context.draw(
-            Text(String(format: "%.2f Hz", high)).font(.system(size: 9)).foregroundStyle(.secondary),
+            Text(String(format: "%.2f Hz", high)).font(.system(size: 9)).foregroundStyle(plotInk),
             at: CGPoint(x: rect.minX - 6, y: rect.minY),
             anchor: .trailing
         )
@@ -267,7 +263,7 @@ private struct HDCurveExportView: View {
             let r = radius * CGFloat(fraction)
             context.stroke(
                 Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
-                with: .color(.secondary.opacity(0.25)),
+                with: .color(plotInk.opacity(0.25)),
                 lineWidth: 1
             )
         }
@@ -279,7 +275,7 @@ private struct HDCurveExportView: View {
         for angle in [0, 90, 180, 270] {
             let vector = hdScreenVector(angleDegrees: Double(angle))
             context.draw(
-                Text("\(angle)°").font(.system(size: 9)).foregroundStyle(.secondary),
+                Text("\(angle)°").font(.system(size: 9)).foregroundStyle(plotInk),
                 at: CGPoint(
                     x: center.x + (radius + 15) * CGFloat(vector.x),
                     y: center.y + (radius + 15) * CGFloat(vector.y)
@@ -325,19 +321,15 @@ private struct WaveformExportView: View {
         for row in payload.valuesMicrovolts.indices {
             for column in payload.valuesMicrovolts[row].indices {
                 let value = payload.valuesMicrovolts[row][column]
-                let rect = CGRect(
-                    x: plotRect.minX + CGFloat(column) * columnWidth,
-                    y: plotRect.minY + CGFloat(row) * rowHeight,
-                    width: columnWidth + 0.5,
-                    height: rowHeight + 0.5
-                )
+                let rect = plotCellFillRect(in: plotRect, column: column, row: row,
+                                            width: columnWidth, height: rowHeight)
                 context.fill(
                     Path(rect),
                     with: .color(waveformDivergingColor(value / limit))
                 )
             }
         }
-        context.stroke(Path(plotRect), with: .color(.secondary.opacity(0.65)), lineWidth: 1)
+        context.stroke(Path(plotRect), with: .color(plotInk.opacity(0.65)), lineWidth: 1)
         let bestRect = CGRect(
             x: plotRect.minX,
             y: plotRect.minY + CGFloat(payload.bestChannelRow) * rowHeight,
@@ -350,7 +342,7 @@ private struct WaveformExportView: View {
                 Text((row == payload.bestChannelRow ? "★ " : "")
                     + "ch \(payload.channels[row].channelID)")
                     .font(.system(size: 8, weight: row == payload.bestChannelRow ? .bold : .regular))
-                    .foregroundStyle(row == payload.bestChannelRow ? .red : .secondary),
+                    .foregroundStyle(row == payload.bestChannelRow ? .red : plotInk),
                 at: CGPoint(
                     x: plotRect.minX - 6,
                     y: plotRect.minY + (CGFloat(row) + 0.5) * rowHeight
@@ -372,7 +364,7 @@ private struct WaveformExportView: View {
             context.draw(
                 Text(String(format: "%.2f", value))
                     .font(.system(size: 8))
-                    .foregroundStyle(.secondary),
+                    .foregroundStyle(plotInk),
                 at: CGPoint(
                     x: plotRect.minX + plotRect.width * CGFloat(fraction),
                     y: plotRect.maxY + 13
@@ -381,7 +373,7 @@ private struct WaveformExportView: View {
             )
         }
         context.draw(
-            Text("time (ms)").font(.system(size: 9)).foregroundStyle(.secondary),
+            Text("time (ms)").font(.system(size: 9)).foregroundStyle(plotInk),
             at: CGPoint(x: plotRect.midX, y: plotRect.maxY + 29),
             anchor: .center
         )
@@ -395,27 +387,15 @@ private struct WaveformExportView: View {
         }
         let barX = plotRect.maxX + 20
         let barWidth: CGFloat = 13
-        let steps = 96
-        for step in 0..<steps {
-            let fraction = Double(step) / Double(steps - 1)
-            let rect = CGRect(
-                x: barX,
-                y: plotRect.minY + CGFloat(step) * plotRect.height / CGFloat(steps),
-                width: barWidth,
-                height: plotRect.height / CGFloat(steps) + 0.5
-            )
-            context.fill(
-                Path(rect),
-                with: .color(waveformDivergingColor(1 - 2 * fraction))
-            )
-        }
+        let bar = CGRect(x: barX, y: plotRect.minY, width: barWidth, height: plotRect.height)
+        drawVerticalColorScale(context: &context, rect: bar) { waveformDivergingColor(2 * $0 - 1) }
         context.stroke(
-            Path(CGRect(x: barX, y: plotRect.minY, width: barWidth, height: plotRect.height)),
-            with: .color(.secondary),
+            Path(bar),
+            with: .color(plotInk),
             lineWidth: 1
         )
         context.draw(
-            Text("µV").font(.system(size: 8)).foregroundStyle(.secondary),
+            Text("µV").font(.system(size: 8)).foregroundStyle(plotInk),
             at: CGPoint(x: barX, y: plotRect.minY - 7),
             anchor: .bottomLeading
         )
@@ -427,7 +407,7 @@ private struct WaveformExportView: View {
             context.draw(
                 Text(String(format: "%.3g", value))
                     .font(.system(size: 8))
-                    .foregroundStyle(.secondary),
+                    .foregroundStyle(plotInk),
                 at: CGPoint(x: barX + barWidth + 4, y: y),
                 anchor: .leading
             )
@@ -499,7 +479,7 @@ private struct ProbeGeometryExportView: View {
 
         context.stroke(
             Path(plotRect),
-            with: .color(.secondary.opacity(0.55)),
+            with: .color(plotInk.opacity(0.55)),
             lineWidth: 1
         )
         drawAxisLabels(
@@ -603,7 +583,7 @@ private struct ProbeGeometryExportView: View {
             context.draw(
                 Text(String(format: "%.1f", value))
                     .font(.system(size: 8))
-                    .foregroundStyle(.secondary),
+                    .foregroundStyle(plotInk),
                 at: CGPoint(x: x, y: plotRect.maxY + 13),
                 anchor: .center
             )
@@ -613,13 +593,13 @@ private struct ProbeGeometryExportView: View {
             context.draw(
                 Text(String(format: "%.1f", yValue))
                     .font(.system(size: 8))
-                    .foregroundStyle(.secondary),
+                    .foregroundStyle(plotInk),
                 at: CGPoint(x: plotRect.minX - 6, y: y),
                 anchor: .trailing
             )
         }
         context.draw(
-            Text("x (µm)").font(.system(size: 9)).foregroundStyle(.secondary),
+            Text("x (µm)").font(.system(size: 9)).foregroundStyle(plotInk),
             at: CGPoint(x: plotRect.midX, y: plotRect.maxY + 29),
             anchor: .center
         )
@@ -627,7 +607,7 @@ private struct ProbeGeometryExportView: View {
             layer.translateBy(x: plotRect.minX - 37, y: plotRect.midY)
             layer.rotate(by: .degrees(-90))
             layer.draw(
-                Text("y (µm)").font(.system(size: 9)).foregroundStyle(.secondary),
+                Text("y (µm)").font(.system(size: 9)).foregroundStyle(plotInk),
                 at: .zero,
                 anchor: .center
             )
@@ -665,7 +645,7 @@ private struct ProbeGeometryExportView: View {
         let boxHeight = CGFloat(entries.count * 16 + 7)
         let box = CGRect(x: origin.x - 8, y: origin.y - 8, width: 128, height: boxHeight)
         context.fill(Path(box), with: .color(.white.opacity(0.84)))
-        context.stroke(Path(box), with: .color(.secondary.opacity(0.35)), lineWidth: 1)
+        context.stroke(Path(box), with: .color(plotInk.opacity(0.35)), lineWidth: 1)
         for (index, entry) in entries.enumerated() {
             let y = origin.y + CGFloat(index) * 16
             context.fill(

@@ -18,6 +18,26 @@ final class ADNSelectionTests: XCTestCase {
         return try XCTUnwrap(Data(base64Encoded: XCTUnwrap(fixtures[version])))
     }
 
+    func testConcurrentEditorsMergeDeltasUnderPythonsSiblingLock() throws {
+        let url = try selectionURL().deletingLastPathComponent().appendingPathComponent("ROI_unit.npy")
+        try ADNSelection.save([10, 22], probeName: "ProbeA", to: url)
+        try ADNSelection.save([99], probeName: "ProbeB", to: url)
+        let first = try ADNSelection.saveEdits(original: [10, 22], edited: [10, 31], probeName: "ProbeA", to: url)
+        XCTAssertEqual(first, [10, 31])
+        let second = try ADNSelection.saveEdits(original: [10, 22], edited: [10, 22, 41], probeName: "ProbeA", to: url)
+        XCTAssertEqual(second, [10, 31, 41])
+        XCTAssertEqual(try ADNSelection.load(from: url, probeName: "ProbeB"), [99])
+        let lock = url.deletingLastPathComponent().appendingPathComponent(".ROI_unit.npy.lock")
+        let fd = open(lock.path, O_RDWR)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        defer { close(fd) }
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertThrowsError(try ADNSelection.saveEdits(original: second, edited: [], probeName: "ProbeA", to: url)) {
+            XCTAssertTrue($0.localizedDescription.contains("Another editor"))
+        }
+        XCTAssertEqual(try ADNSelection.load(from: url, probeName: "ProbeA"), second)
+    }
+
     func testSelectionPathUsesNearestRFRecordingSession() {
         let source = URL(fileURLWithPath: "/recordings/m21/261006/261006_3/data/rfmapping/ProbeA/regular.rfmap")
         XCTAssertEqual(

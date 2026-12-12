@@ -3,8 +3,8 @@ import CoreFoundation
 import CryptoKit
 import zlib
 
-/// A read-only NPZ directory. Each request inflates just one NPY entry; no
-/// extraction, Python runtime, or shared mutable ZIP cursor is involved.
+/// Each request inflates just one NPY entry. Only the File Labels writer
+/// may produce a new archive, preserving every other member verbatim.
 struct IndexedRFArchive: Sendable {
     private struct Entry: Sendable {
         let method: UInt64
@@ -12,10 +12,19 @@ struct IndexedRFArchive: Sendable {
         let compressedSize: Int
         let size: Int
         let offset: Int
+        let directoryRange: Range<Int>
+        let offsetField: Range<Int>
+    }
+
+    private struct Directory: Sendable {
+        let start: Int
+        let entries: [String: Entry]
+        let comment: Data
     }
 
     private let source: RFArchiveSource
-    private let entries: [String: Entry]
+    private let directory: Directory
+    private var entries: [String: Entry] { directory.entries }
     var byteCount: Int { source.count }
     var arrayNames: Set<String> { Set(entries.keys) }
 
@@ -26,13 +35,13 @@ struct IndexedRFArchive: Sendable {
     init(data: Data) throws {
         let source = RFArchiveSource(data: data)
         self.source = source
-        entries = try Self.readDirectory(source)
+        directory = try Self.readDirectory(source)
     }
 
     init(url: URL) throws {
         let source = try RFArchiveSource(url: url)
         self.source = source
-        entries = try Self.readDirectory(source)
+        directory = try Self.readDirectory(source)
         try source.verify()
     }
 
@@ -167,6 +176,130 @@ struct IndexedRFArchive: Sendable {
         return try RFNPYArray(data: unpacked)
     }
 
+    /// Move the new metadata to the end of the local records. This makes every
+    /// other offset smaller or equal, so its existing 32/64-bit field always fits.
+    func writeReplacingMetadata(_ json: Data, to file: FileHandle) throws {
+        guard let old = entries["metadata"] else { throw invalid("Missing metadata.npy.") }
+        let ordered = entries.values.sorted { $0.offset < $1.offset }
+        guard ordered.first?.offset == 0 else { throw invalid("Unexpected archive prefix.") }
+        let directorySize = ordered.map(\.directoryRange.upperBound).max() ?? 0
+        let records = try source.read(offset: directory.start, count: directorySize)
+        var central = Data()
+        var written = 0
+        for (index, entry) in ordered.enumerated() {
+            let end = index + 1 < ordered.count ? ordered[index + 1].offset : directory.start
+            let local = try source.read(offset: entry.offset, count: 30)
+            let nameLength = try local.int(at: 26, width: 2)
+            let extraLength = try local.int(at: 28, width: 2)
+            guard try local.integer(at: 0, width: 4) == 0x04034b50,
+                  try checkedSum(entry.offset, 30, nameLength, extraLength, entry.compressedSize) <= end else {
+                throw invalid("Overlapping or truncated ZIP members.")
+            }
+            var record = records.subdata(in: entry.directoryRange)
+            let name = try source.read(offset: entry.offset + 30, count: nameLength)
+            guard try record.int(at: 28, width: 2) == nameLength,
+                  record[46..<(46 + nameLength)] == name else { throw invalid("Inconsistent ZIP member names.") }
+            if entry.offset == old.offset {
+                guard name == Data("metadata.npy".utf8) else { throw invalid("Expected metadata.npy.") }
+                continue
+            }
+            for i in entry.offsetField.indices {
+                record[i] = UInt8(truncatingIfNeeded: written >> (8 * (i - entry.offsetField.lowerBound)))
+            }
+            central.append(record)
+            for offset in stride(from: entry.offset, to: end, by: 1_048_576) {
+                let bytes = try source.read(offset: offset, count: min(end - offset, 1_048_576))
+                try file.write(contentsOf: bytes)
+                written += bytes.count
+            }
+        }
+
+        let metadata = try Self.metadataMember(json, at: written)
+        try file.write(contentsOf: metadata.local)
+        central.append(metadata.central)
+        written += metadata.local.count
+        try file.write(contentsOf: central)
+        let footer = Self.directoryFooter(start: written, size: central.count, count: ordered.count, comment: directory.comment)
+        try file.write(contentsOf: footer)
+        try source.verify()
+    }
+
+    private static func metadataMember(_ json: Data, at offset: Int) throws -> (local: Data, central: Data) {
+        var header = "{'descr': '|u1', 'fortran_order': False, 'shape': (\(json.count),), }"
+        header += String(repeating: " ", count: (64 - (11 + header.utf8.count) % 64) % 64) + "\n"
+        var array = Data([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 1, 0])
+        array.appendLE(UInt16(header.utf8.count))
+        array.append(contentsOf: header.utf8)
+        array.append(json)
+        guard array.count < UInt32.max else { throw invalid("Label metadata is too large.") }
+        let checksum = array.withUnsafeBytes { raw in
+            UInt32(crc32(0, raw.bindMemory(to: Bytef.self).baseAddress, uInt(raw.count)))
+        }
+        let name = Data("metadata.npy".utf8)
+        let wide = offset >= UInt32.max
+        // Store the metadata NPY uncompressed. Scientific members retain their
+        // original headers, checksums, compression and byte order.
+        var fields = Data()
+        fields.appendLE(UInt16(wide ? 45 : 20))
+        fields.appendLE(UInt16(0)) // flags
+        fields.appendLE(UInt16(0)) // stored
+        fields.appendLE(UInt16(0))
+        fields.appendLE(UInt16(0x21)) // DOS date, 1980-01-01
+        fields.appendLE(checksum)
+        fields.appendLE(UInt32(array.count))
+        fields.appendLE(UInt32(array.count))
+        fields.appendLE(UInt16(name.count))
+        var local = Data()
+        local.appendLE(UInt32(0x04034b50))
+        local.append(fields)
+        local.appendLE(UInt16(0))
+        local.append(name)
+        local.append(array)
+
+        var central = Data()
+        central.appendLE(UInt32(0x02014b50))
+        central.appendLE(UInt16(45))
+        central.append(fields)
+        central.appendLE(UInt16(wide ? 12 : 0))
+        central.append(Data(count: 10)) // comment length, disk, attributes
+        central.appendLE(wide ? UInt32.max : UInt32(offset))
+        central.append(name)
+        if wide {
+            central.appendLE(UInt16(1))
+            central.appendLE(UInt16(8))
+            central.appendLE(UInt64(offset))
+        }
+        return (local, central)
+    }
+
+    private static func directoryFooter(start: Int, size: Int, count: Int, comment: Data) -> Data {
+        var footer = Data()
+        if start >= UInt32.max || size >= UInt32.max || count >= UInt16.max {
+            footer.appendLE(UInt32(0x06064b50))
+            footer.appendLE(UInt64(44))
+            footer.appendLE(UInt16(45))
+            footer.appendLE(UInt16(45))
+            footer.append(Data(count: 8))
+            footer.appendLE(UInt64(count))
+            footer.appendLE(UInt64(count))
+            footer.appendLE(UInt64(size))
+            footer.appendLE(UInt64(start))
+            footer.appendLE(UInt32(0x07064b50))
+            footer.appendLE(UInt32(0))
+            footer.appendLE(UInt64(start + size))
+            footer.appendLE(UInt32(1))
+        }
+        footer.appendLE(UInt32(0x06054b50))
+        footer.appendLE(UInt32(0))
+        footer.appendLE(UInt16(clamping: count))
+        footer.appendLE(UInt16(clamping: count))
+        footer.appendLE(UInt32(clamping: size))
+        footer.appendLE(UInt32(clamping: start))
+        footer.appendLE(UInt16(comment.count))
+        footer.append(comment)
+        return footer
+    }
+
     private static func inflate(_ source: Data, size: Int) throws -> Data {
         var stream = z_stream()
         guard inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION,
@@ -216,7 +349,7 @@ struct IndexedRFArchive: Sendable {
         return output
     }
 
-    private static func readDirectory(_ source: RFArchiveSource) throws -> [String: Entry] {
+    private static func readDirectory(_ source: RFArchiveSource) throws -> Directory {
         guard source.count >= 22 else { throw invalid("Truncated ZIP archive.") }
         let tailOffset = max(0, source.count - 65_557)
         let tail = try source.read(offset: tailOffset, count: source.count - tailOffset)
@@ -284,6 +417,7 @@ struct IndexedRFArchive: Sendable {
             var unpacked = try data.int(at: offset + 24, width: 4)
             var compressed = try data.int(at: offset + 20, width: 4)
             var local = try data.int(at: offset + 42, width: 4)
+            var offsetField = 42..<46
             var disk = try data.int(at: offset + 34, width: 2)
             if [unpacked, compressed, local].contains(0xffffffff) || disk == 0xffff {
                 var extra = extraStart
@@ -302,7 +436,10 @@ struct IndexedRFArchive: Sendable {
                         }
                         if unpacked == 0xffffffff { unpacked = try nextValue(8) }
                         if compressed == 0xffffffff { compressed = try nextValue(8) }
-                        if local == 0xffffffff { local = try nextValue(8) }
+                        if local == 0xffffffff {
+                            offsetField = (cursor - offset)..<(cursor - offset + 8)
+                            local = try nextValue(8)
+                        }
                         if disk == 0xffff { disk = try nextValue(4) }
                         found = true
                         break
@@ -319,12 +456,12 @@ struct IndexedRFArchive: Sendable {
                 crc: try data.integer(at: offset + 16, width: 4),
                 compressedSize: compressed,
                 size: unpacked,
-                offset: local
+                offset: local, directoryRange: offset..<next, offsetField: offsetField
             )
             offset = next
         }
         guard offset == directoryEnd else { throw invalid("Unexpected data in ZIP directory.") }
-        return result
+        return Directory(start: directoryOffset, entries: result, comment: tail.subdata(in: (end + 22)..<tail.count))
     }
 }
 
@@ -406,15 +543,16 @@ private struct RFArchiveSource: Sendable {
 
 /// NPY's axis order is independent of its C/Fortran byte order. Decode the
 /// strides explicitly, retaining singleton axes and the full time dimension.
-struct RFNPYArray {
+private struct RFNPYHeader: Sendable {
     let shape: [Int]
     let kind: Character
     let itemSize: Int
-    let bytes: Data
-    private let littleEndian: Bool
-    private let fortranOrder: Bool
+    let offset: Int
+    let count: Int
+    let littleEndian: Bool
+    let fortranOrder: Bool
 
-    init(data: Data) throws {
+    static func bodyOffset(_ data: Data) throws -> Int {
         guard data.count >= 10, data.prefix(6) == Data([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59]) else {
             throw invalid("Invalid NPY magic bytes.")
         }
@@ -422,7 +560,13 @@ struct RFNPYArray {
         guard (1...3).contains(major), data[7] == 0 else { throw invalid("Unsupported NPY version.") }
         let start = major == 1 ? 10 : 12
         let headerLength = try data.int(at: 8, width: major == 1 ? 2 : 4)
-        let body = try checkedSum(start, headerLength)
+        return try checkedSum(start, headerLength)
+    }
+
+    init(data: Data, fileSize: Int, allowEmpty: Bool = false) throws {
+        let body = try Self.bodyOffset(data)
+        let major = data[6]
+        let start = major == 1 ? 10 : 12
         guard body <= data.count,
               let header = String(data: data.subdata(in: start..<body),
                                   encoding: major == 3 ? .utf8 : .isoLatin1) else {
@@ -461,7 +605,7 @@ struct RFNPYArray {
         for (index, part) in parts.enumerated() {
             let token = part.trimmingCharacters(in: .whitespacesAndNewlines)
             if token.isEmpty && index == parts.count - 1 { continue }
-            guard let value = Int(token), value > 0 else { throw invalid("Invalid NPY dimensions.") }
+            guard let value = Int(token), value >= (allowEmpty ? 0 : 1) else { throw invalid("Invalid NPY dimensions.") }
             parsed.append(value)
         }
         shape = parsed
@@ -472,10 +616,102 @@ struct RFNPYArray {
             count = product.partialValue
         }
         let byteCount = count.multipliedReportingOverflow(by: itemSize)
-        guard !byteCount.overflow, byteCount.partialValue == data.count - body else {
+        guard !byteCount.overflow, byteCount.partialValue == fileSize - body else {
             throw invalid("NPY data size does not match its declared dimensions.")
         }
-        bytes = data.subdata(in: body..<data.count)
+        offset = body
+        self.count = count
+    }
+
+}
+
+/// Reads long standalone Kilosort vectors in bounded chunks. The same NPY
+/// header and numeric decoder are used for RF archive members.
+struct RFNPYFile: Sendable {
+    static let chunkSize = 262_144
+    private let source: RFArchiveSource
+    private let header: RFNPYHeader
+    var count: Int { header.count }
+    var shape: [Int] { header.shape }
+    let url: URL
+
+    init(_ url: URL, integerVector: Bool = false) throws {
+        self.url = url
+        let source = try RFArchiveSource(url: url.resolvingSymlinksInPath())
+        let prefix = try source.read(offset: 0, count: min(12, source.count))
+        let body = try RFNPYHeader.bodyOffset(prefix)
+        guard body <= 1_048_576 else { throw invalid("NPY vector header is too large.") }
+        let header = try RFNPYHeader(data: source.read(offset: 0, count: body), fileSize: source.count, allowEmpty: true)
+        if integerVector {
+            guard "iu".contains(header.kind), header.shape.count == 1 ||
+                (header.shape.count == 2 && header.shape.contains(1)) else {
+                throw invalid("\(url.lastPathComponent) must be an integer vector.")
+            }
+        }
+        self.source = source
+        self.header = header
+    }
+
+    func values(in range: Range<Int>) throws -> RFNPYArray {
+        guard range.lowerBound >= 0, range.upperBound <= count else { throw invalid("Invalid spike range.") }
+        let chunk = try source.read(offset: header.offset + range.lowerBound * header.itemSize,
+                                    count: range.count * header.itemSize)
+        return RFNPYArray(vectorHeader: header, bytes: chunk)
+    }
+
+    func positions(in rows: Range<Int>, allowNonfinite: Bool = false) throws -> [CGPoint] {
+        guard shape.count == 2, shape[1] == 2, rows.lowerBound >= 0, rows.upperBound <= shape[0] else {
+            throw invalid("\(url.lastPathComponent) must contain x/y coordinate pairs.")
+        }
+        if header.fortranOrder {
+            let x = try values(in: rows).doubleValues(allowNonfinite: allowNonfinite)
+            let y = try values(in: (shape[0] + rows.lowerBound)..<(shape[0] + rows.upperBound))
+                .doubleValues(allowNonfinite: allowNonfinite)
+            return x.indices.map { CGPoint(x: x[$0], y: y[$0]) }
+        }
+        let xy = try values(in: (2 * rows.lowerBound)..<(2 * rows.upperBound)).doubleValues(allowNonfinite: allowNonfinite)
+        return stride(from: 0, to: xy.count, by: 2).map { CGPoint(x: xy[$0], y: xy[$0 + 1]) }
+    }
+
+    static func unitIDs(in url: URL) throws -> [Int] {
+        let clusters = try RFNPYFile(url, integerVector: true)
+        var units = Set<Int>()
+        for start in stride(from: 0, to: clusters.count, by: chunkSize) {
+            let range = start..<min(clusters.count, start + chunkSize)
+            units.formUnion(try clusters.values(in: range).integerValues())
+        }
+        try clusters.verify()
+        return units.sorted()
+    }
+
+    func verify() throws { try source.verify() }
+}
+
+struct RFNPYArray {
+    let shape: [Int]
+    let kind: Character
+    let itemSize: Int
+    let bytes: Data
+    private let littleEndian: Bool
+    private let fortranOrder: Bool
+
+    init(data: Data) throws {
+        let header = try RFNPYHeader(data: data, fileSize: data.count)
+        shape = header.shape
+        kind = header.kind
+        itemSize = header.itemSize
+        littleEndian = header.littleEndian
+        fortranOrder = header.fortranOrder
+        bytes = data.subdata(in: header.offset..<data.count)
+    }
+
+    fileprivate init(vectorHeader header: RFNPYHeader, bytes: Data) {
+        shape = [bytes.count / header.itemSize]
+        kind = header.kind
+        itemSize = header.itemSize
+        littleEndian = header.littleEndian
+        fortranOrder = false
+        self.bytes = bytes
     }
 
     func integerValues() throws -> [Int] {
@@ -491,7 +727,7 @@ struct RFNPYArray {
         }
     }
 
-    func doubleValues(allowBoolean: Bool = false) throws -> [Double] {
+    func doubleValues(allowBoolean: Bool = false, allowNonfinite: Bool = false) throws -> [Double] {
         guard "uif".contains(kind) || (allowBoolean && kind == "b") else {
             throw invalid("Expected numeric NPY data.")
         }
@@ -512,7 +748,7 @@ struct RFNPYArray {
                     throw invalid("Integer NPY value cannot be represented losslessly as a viewer count.")
                 }
             }
-            guard value.isFinite else { throw invalid("NPY values must be finite.") }
+            guard value.isFinite || allowNonfinite else { throw invalid("NPY values must be finite.") }
             return value
         }
     }
@@ -583,6 +819,11 @@ private func checkedSum(_ values: Int...) throws -> Int {
 }
 
 private extension Data {
+    mutating func appendLE<T: FixedWidthInteger>(_ value: T) {
+        var little = value.littleEndian
+        Swift.withUnsafeBytes(of: &little) { append(contentsOf: $0) }
+    }
+
     func integer(at offset: Int, width: Int) throws -> UInt64 {
         guard offset >= 0, width <= count, offset <= count - width else {
             throw invalid("Truncated archive header.")

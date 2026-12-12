@@ -56,6 +56,12 @@ enum ADNSelection {
         return try? normalizedName(name)
     }
 
+    static func remember(_ input: String, at url: URL) throws {
+        let name = try normalizedName(input)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(name).write(to: url, options: .atomic)
+    }
+
     static func defaultName(for sourceURL: URL) -> String {
         guard let adn = selectionURL(forRFURL: sourceURL, name: "adn"),
               FileManager.default.fileExists(atPath: existingSelection(for: adn).path) else { return "ROI" }
@@ -64,6 +70,24 @@ enum ADNSelection {
 
     static func load(from url: URL, probeName: String) throws -> Set<Int> {
         Set(try rows(from: existingSelection(for: url)).filter { $0.probe == probeName }.map(\.unitID))
+    }
+
+    static func saveEdits(original: Set<Int>, edited: Set<Int>, probeName: String, to url: URL) throws -> Set<Int> {
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        // Share Python's sibling lock. The selection itself changes inode on replacement.
+        let lock = directory.appendingPathComponent(".\(url.lastPathComponent).lock")
+        let fd = open(lock.path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o666)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            if errno == EWOULDBLOCK { throw RFMappingError.invalidData("Another editor is saving this ROI. Try Save again.") }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        let current = try load(from: url, probeName: probeName)
+        let merged = current.subtracting(original.subtracting(edited)).union(edited.subtracting(original))
+        try save(merged, probeName: probeName, to: url)
+        return merged
     }
 
     static func save(_ unitIDs: Set<Int>, probeName: String, to url: URL) throws {

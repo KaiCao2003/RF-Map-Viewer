@@ -64,6 +64,26 @@ enum FigureGrid {
         Preset(name: "Full", width: 6, height: 6)
     ]
 
+    /// Movement follows the nearest cell. The resize handle uses the same
+    /// available dimensions as the inspector's size picker.
+    static func draggedFrame(_ frame: FigureFrame, translation: CGSize, in size: CGSize, resizing: Bool) -> FigureFrame {
+        let dx = translation.width * 6 / max(1, size.width)
+        let dy = translation.height * 6 / max(1, size.height)
+        if resizing {
+            func distance(_ option: Preset) -> CGFloat {
+                let x = CGFloat(option.width - frame.width) - dx
+                let y = CGFloat(option.height - frame.height) - dy
+                return x * x + y * y
+            }
+            guard let best = presets.min(by: { distance($0) < distance($1) }) else { return frame }
+            return FigureFrame(min(frame.column, 6 - best.width), min(frame.row, 6 - best.height),
+                               best.width, best.height)
+        }
+        let x = max(0, min(6 - frame.width, frame.column + Int(dx.rounded(.toNearestOrEven))))
+        let y = max(0, min(6 - frame.height, frame.row + Int(dy.rounded(.toNearestOrEven))))
+        return FigureFrame(x, y, frame.width, frame.height)
+    }
+
     /// Older Swift export requests can contain more panels than the editable layout format.
     static func panelBoxes(_ frames: [FigureFrame], count: Int, in size: CGSize) -> [CGRect] {
         if frames.count == count { return frames.map { $0.box(in: size, gap: 8) } }

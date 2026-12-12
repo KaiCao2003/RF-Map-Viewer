@@ -280,6 +280,8 @@ final class RFMappingData: @unchecked Sendable {
     }
 
     let url: URL
+    let sourceInput: RecordingInput
+    let sourceVersion: RecordingFileVersion?
     let sourceModificationDate: Date?
     /// Source-indexed slots. An empty unit is unavailable, never a zero RF map.
     private(set) var counts: [[[[Double]]]]
@@ -291,8 +293,9 @@ final class RFMappingData: @unchecked Sendable {
     let unitPool: [Int]
     private let unitIndexLookup: [Int: Int]
     let xPositions: [Double]
-    let azimuthEdges: [Double]
-    let xPositionsArePixels: Bool
+    let spatialAxes: SpatialAxes
+    var azimuthEdges: [Double] { spatialAxes.edges }
+    var xPositionsArePixels: Bool { spatialAxes.pixels }
     let yPositions: [Double]
     let timeBinEdges: [Double]
     let occupancyTimeSeconds: [[Double]]
@@ -306,6 +309,7 @@ final class RFMappingData: @unchecked Sendable {
     /// because priority loading can leave gaps between available units.
     private(set) var rfMaps: RFMapList
     private(set) var loadedUnitIndices: Set<Int>
+    private var retainedUnits: [Int: RFMap] = [:]
     private let indexedArchive: IndexedRFArchive?
     var isIndexed: Bool { indexedArchive != nil }
     var cachedUnitCount: Int { loadedUnitIndices.count }
@@ -321,8 +325,9 @@ final class RFMappingData: @unchecked Sendable {
     private var countWindowCaches: [CountWindowCache] = []
     private var spatialExposureCaches: [SpatialExposureCache] = []
 
-    convenience init(url: URL) throws {
+    convenience init(url: URL, preferredUnitID: Int? = nil) throws {
         let file = try FileHandle(forReadingFrom: url)
+        let sourceVersion = RecordingFileVersion(url: url, descriptor: file.fileDescriptor)
         let magic: Data
         do {
             magic = try file.read(upToCount: 4) ?? Data()
@@ -332,20 +337,23 @@ final class RFMappingData: @unchecked Sendable {
             throw error
         }
         if IndexedRFArchive.isArchive(magic) {
-            try self.init(jsonData: Data(), archive: IndexedRFArchive(url: url), url: url)
+            try self.init(jsonData: Data(), archive: IndexedRFArchive(url: url.resolvingSymlinksInPath()), url: url,
+                          sourceVersion: sourceVersion,
+                          preferredUnitID: preferredUnitID)
         } else {
-            try self.init(data: Data(contentsOf: url, options: .mappedIfSafe), url: url)
+            try self.init(jsonData: Data(contentsOf: url, options: .mappedIfSafe), archive: nil, url: url, sourceVersion: sourceVersion)
         }
     }
 
-    static func makeDecodeTask(url: URL) -> Task<RFMappingData, Error> {
+    static func makeDecodeTask(url: URL, preferredUnitID: Int? = nil) -> Task<RFMappingData, Error> {
         Task.detached(priority: .userInitiated) {
             try Task.checkCancellation()
-            let decoded = try RFMappingData(url: url)
+            let decoded = try RFMappingData(url: url, preferredUnitID: preferredUnitID)
             try Task.checkCancellation()
-            _ = decoded.metrics(for: 0)
+            let index = decoded.rfMaps[0].unitIndex
+            _ = decoded.metrics(for: index)
             try Task.checkCancellation()
-            _ = decoded.prefixValues(for: 0)
+            _ = decoded.prefixValues(for: index)
             try Task.checkCancellation()
             return decoded
         }
@@ -366,7 +374,10 @@ final class RFMappingData: @unchecked Sendable {
         try self.init(jsonData: jsonData, archive: archive, url: url)
     }
 
-    private init(jsonData: Data, archive: IndexedRFArchive?, url: URL) throws {
+    private init(jsonData: Data, archive: IndexedRFArchive?, url: URL, sourceVersion: RecordingFileVersion? = nil,
+                 preferredUnitID: Int? = nil) throws {
+        sourceInput = RecordingInput(url)
+        self.sourceVersion = sourceVersion
         sourceModificationDate = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         self.url = url.standardizedFileURL
         if archive == nil {
@@ -436,18 +447,23 @@ final class RFMappingData: @unchecked Sendable {
             presentations = nil
         }
         let sourceMetadata = payload.metadata
-        let initialCounts: [[[[Double]]]]
+        var initialCounts: [[[[Double]]]]
+        let initialIndices: Range<Int>
         if let archive {
-            initialCounts = [try archive.counts(unitID: payload.unitPool[0], shape: [nY, nX, nBins])]
+            let first = preferredUnitID.flatMap { payload.unitPool.firstIndex(of: $0) } ?? 0
+            initialIndices = first..<(first + 1)
+            initialCounts = Array(repeating: [], count: nUnits)
+            initialCounts[first] = try archive.counts(unitID: payload.unitPool[first], shape: [nY, nX, nBins])
         } else {
             initialCounts = payload.unitsSpikeCounts
+            initialIndices = initialCounts.indices
         }
-        let perUnitMaps = try initialCounts.enumerated().map { unitIndex, unitCounts in
+        let perUnitMaps = try initialIndices.map { unitIndex in
             try Task.checkCancellation()
             return try RFMap(
                 unitIndex: unitIndex,
                 unitID: payload.unitPool[unitIndex],
-                spikeCounts: unitCounts,
+                spikeCounts: initialCounts[unitIndex],
                 xPositions: payload.xPositions,
                 yPositions: payload.yPositions,
                 timeBinEdgesSeconds: payload.timeBinEdges,
@@ -457,13 +473,11 @@ final class RFMappingData: @unchecked Sendable {
                 sourceURL: url
             )
         }
-        counts = archive == nil ? initialCounts : initialCounts + Array(repeating: [], count: nUnits - 1)
+        counts = initialCounts
         unitPool = payload.unitPool
         unitIndexLookup = Dictionary(uniqueKeysWithValues: payload.unitPool.enumerated().map { ($0.element, $0.offset) })
         xPositions = payload.xPositions
-        let axis = Self.spatialAxis(payload.xPositions, metadata: sourceMetadata, url: url)
-        azimuthEdges = axis.edges
-        xPositionsArePixels = axis.pixels
+        spatialAxes = Self.spatialAxis(payload.xPositions, metadata: sourceMetadata, url: url)
         yPositions = payload.yPositions
         timeBinEdges = payload.timeBinEdges
         occupancyTimeSeconds = normalizedOccupancyTime
@@ -494,6 +508,37 @@ final class RFMappingData: @unchecked Sendable {
 
     func isUnitCached(_ index: Int) -> Bool {
         loadedUnitIndices.contains(index)
+    }
+
+    func isUnitAvailable(_ index: Int) -> Bool {
+        isUnitCached(index) || retainedUnits[index] != nil
+    }
+
+    func hasSameGrid(as other: RFMappingData) -> Bool {
+        xPositions == other.xPositions && yPositions == other.yPositions && timeBinEdges == other.timeBinEdges
+    }
+
+    /// Retained plots may be browsed, but never count as cached replacements or qualify for export.
+    func retainUnitsForReload(from previous: RFMappingData) -> Bool {
+        guard isIndexed, url == previous.url, hasSameGrid(as: previous),
+              occupancyTimeSeconds == previous.occupancyTimeSeconds,
+              stimulusPresentationCounts == previous.stimulusPresentationCounts,
+              metadata == previous.metadata else { return false }
+        for map in previous.rfMaps {
+            guard let index = unitIndexLookup[map.unitID], !isUnitCached(index) else { continue }
+            retainedUnits[index] = map.reindexed(to: index)
+            counts[index] = map.spikeCounts
+        }
+        return true
+    }
+
+    func reloadOrder(startingAt first: Int) -> [Int] {
+        var order = [first]
+        for distance in 1..<nUnits {
+            if first >= distance { order.append(first - distance) }
+            if first + distance < nUnits { order.append(first + distance) }
+        }
+        return order
     }
 
     /// Freeze source provenance only when needed for an export. Cached RF
@@ -561,61 +606,92 @@ final class RFMappingData: @unchecked Sendable {
         }
         guard !isUnitCached(map.unitIndex) else { return }
         try rfMaps.insertInOriginalOrder(map)
+        if retainedUnits.removeValue(forKey: map.unitIndex) != nil {
+            metricsCache[map.unitIndex] = nil
+            prefixCaches.removeAll { $0.unitIndex == map.unitIndex }
+            countWindowCaches.removeAll { $0.unitIndex == map.unitIndex }
+        }
         counts[map.unitIndex] = map.spikeCounts
         loadedUnitIndices.insert(map.unitIndex)
     }
 
     private func cachedCounts(for unitIndex: Int) -> [[[Double]]] {
-        precondition(isUnitCached(unitIndex), "RF unit must be cached before plotting.")
+        precondition(isUnitAvailable(unitIndex), "RF unit must be available before plotting.")
         return counts[unitIndex]
     }
 
     func rfMap(byOriginalIndex unitIndex: Int) throws -> RFMap {
-        try rfMaps.byOriginalIndex(unitIndex)
+        if let retained = retainedUnits[unitIndex] { return retained }
+        return try rfMaps.byOriginalIndex(unitIndex)
     }
 
     func rfMap(byUnitID unitID: Int) throws -> RFMap {
-        try rfMaps.byUnitID(unitID)
+        if let index = unitIndexLookup[unitID], let retained = retainedUnits[index] { return retained }
+        return try rfMaps.byUnitID(unitID)
     }
 
     func binCenterMS(_ binIndex: Int) -> Double {
         (timeBinEdges[binIndex] + timeBinEdges[binIndex + 1]) * 500.0
     }
 
-    /// Raw coordinates remain authoritative for Cartesian maps and saved masks.
-    /// Each angular sector extends halfway to its neighbouring stimulus centers.
-    static func spatialAxis(_ positions: [Double], metadata: [String: RFMapJSONValue], url: URL)
-        -> (edges: [Double], pixels: Bool) {
+    struct SpatialAxes: Equatable, Sendable {
+        let xUnit: String
+        let yUnit: String
+        let squareStimulus: Bool
+        let edges: [Double]
+        var pixels: Bool { xUnit == "px" }
+    }
+
+    /// Keep the native coordinates for rectangular maps. Only calibrated
+    /// pixel coordinates can be converted to individual polar sector centers.
+    static func spatialAxis(_ positions: [Double], metadata: [String: RFMapJSONValue], url: URL) -> SpatialAxes {
         let name = url.deletingPathExtension().lastPathComponent.lowercased()
         let movingFile = name.hasPrefix("rotation_") || name.hasPrefix("egocentric_")
         let moving = (metadata["isRotation"] ?? .bool(name.hasPrefix("rotation_"))) == .bool(true)
             || (metadata["isBackgroundMoving"] ?? .bool(name.hasPrefix("egocentric_"))) == .bool(true)
-        let fine = (metadata["isFineResolution"] ?? .bool(movingFile && !name.hasPrefix("rotation_30_")
-            && !name.hasPrefix("egocentric_30_"))) == .bool(true)
-        let pixels: Bool
-        if case .string(let text) = metadata["xUnits"] {
-            let unit = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            pixels = ["px", "pixel", "pixels"].contains(unit)
-            if !pixels && !["", "°", "deg", "degree", "degrees"].contains(unit) { return ([], false) }
-        } else { pixels = moving && fine }
-        func positive(_ key: String) -> Double? {
-            guard case .number(let value) = metadata[key], value.isFinite, value > 0 else { return nil }
+        let fine = metadata["isFineResolution"] ?? (movingFile
+            ? .bool(!name.hasPrefix("rotation_30_") && !name.hasPrefix("egocentric_30_")) : nil)
+        let known = moving || ["regular_", "bar_", "allocentric_pixelbins_"].contains(where: name.hasPrefix)
+            || ["isRotation", "isBackgroundMoving", "isVerticalBar", "isAllocentricPixelBins"].contains { metadata[$0] != nil }
+        let isBar = (metadata["isVerticalBar"] ?? .bool(name.hasPrefix("bar_") || name.contains("vertical_bar"))) == .bool(true)
+        func unit(_ key: String, fallback: String) -> String {
+            guard case .string(let raw) = metadata[key] else { return fallback }
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch value.lowercased() {
+            case "px", "pixels", "pixel": return "px"
+            case "deg", "degree", "degrees": return "°"
+            default: return value
+            }
+        }
+        let standard = known ? "°" : ""
+        let xUnit = unit("xUnits", fallback: moving && fine != .bool(false) ? (fine == .bool(true) ? "px" : "") : standard)
+        let yUnit = unit("yUnits", fallback: standard)
+        func axes(_ edges: [Double]) -> SpatialAxes {
+            SpatialAxes(xUnit: xUnit, yUnit: yUnit, squareStimulus: known && !isBar, edges: edges)
+        }
+        if xUnit.isEmpty || xUnit == "°" { return axes(angularEdges(positions)) }
+        let nativeScreen = xUnit == "px" && moving && fine == .bool(true)
+        func span(_ key: String) -> Double? {
+            guard case .number(let value) = metadata[key], value > 0, value <= 360 else { return nil }
             return value
         }
-        let extent = positive("screenDeg") ?? positive("total_deg")
-        var centers = positions
-        var singletonSpan = min(extent ?? 360, 360)
-        if pixels {
-            guard let span = extent ?? (moving && fine && movingFile ? 360 : nil),
-                  let width = positive("screenWidthPix") ?? (moving && fine ? positions.max().map { $0 + 1 } : nil),
-                  span <= 360, width > 0 else { return ([], true) }
-            centers = positions.map { $0 * span / width - span / 2 }
-            singletonSpan = span / width
+        guard let extent = (nativeScreen ? span("screenDeg") : nil) ?? span("total_deg")
+                ?? (nativeScreen && movingFile ? 360 : nil), !positions.isEmpty else { return axes([]) }
+        guard nativeScreen else {
+            return axes((0...positions.count).map { -extent / 2 + extent * Double($0) / Double(positions.count) })
         }
-        guard let first = centers.first else { return ([], pixels) }
+        guard case .number(let width) = metadata["screenWidthPix"] ?? .number((positions.max() ?? 0) + 1),
+              width.isFinite, width > 0 else { return axes([]) }
+        let centers = positions.map { $0 * extent / width - extent / 2 }
+        return axes(angularEdges(centers, singletonSpan: extent / width))
+    }
+
+    private static func angularEdges(_ positions: [Double], singletonSpan: Double = 360) -> [Double] {
+        var centers = positions
+        guard let first = centers.first else { return [] }
         if centers.count == 1 {
             let halfSpan = singletonSpan / 2
-            return ([first - halfSpan, first + halfSpan], pixels)
+            return [first - halfSpan, first + halfSpan]
         }
         var steps = zip(centers.dropFirst(), centers).map { $0 - $1 }
         func isMonotonic(_ steps: [Double]) -> Bool {
@@ -628,21 +704,21 @@ final class RFMappingData: @unchecked Sendable {
                 let remainder = (step + 180).truncatingRemainder(dividingBy: 360)
                 return (remainder < 0 ? remainder + 360 : remainder) - 180
             }
-            guard isMonotonic(steps) else { return ([], pixels) }
+            guard isMonotonic(steps) else { return [] }
             for index in steps.indices { centers[index + 1] = centers[index] + steps[index] }
         }
         let last = centers[centers.count - 1]
         var edges = [first - steps[0] / 2]
         edges += zip(centers, steps).map { $0 + $1 / 2 }
         edges.append(last + steps[steps.count - 1] / 2)
-        guard edges.allSatisfy(\.isFinite), abs(last - first) < 360 else { return ([], pixels) }
+        guard edges.allSatisfy(\.isFinite), abs(last - first) < 360 else { return [] }
         // On irregular circular grids the seam is the midpoint across the wrap.
         if abs(edges[edges.count - 1] - edges[0]) > 360 {
             let turn = last > first ? 360.0 : -360.0
             edges[0] = (first + last - turn) / 2
             edges[edges.count - 1] = edges[0] + turn
         }
-        return (edges, pixels)
+        return edges
     }
 
     func inferTotalDeg() -> Double {

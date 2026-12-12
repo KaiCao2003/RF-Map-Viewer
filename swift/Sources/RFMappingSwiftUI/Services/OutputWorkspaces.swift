@@ -53,6 +53,10 @@ extension AddOnFiles {
 @MainActor
 extension ViewerAddOns {
     func openOutput(from store: RFMappingStore, openWindow: OpenWindowAction) {
+        guard store.canExport else {
+            store.errorMessage = "Wait for the recording to finish loading before opening Figure Studio."
+            return
+        }
         reloadInstalled()
         let providers = installed.values.filter(\.isOutputProvider).sorted { $0.name < $1.name }
         guard !providers.isEmpty else {

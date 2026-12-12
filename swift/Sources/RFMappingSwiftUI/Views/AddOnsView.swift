@@ -9,6 +9,7 @@ struct AddOnsView: View {
     @State private var sourceError: String?
     @State private var choosingCatalog = false
     @State private var confirming: ViewerAddOn?
+    @State private var removing: ViewerAddOn?
 
     private var items: [ViewerAddOn] {
         if installedOnly { return manager.installed.values.sorted(by: byName) }
@@ -37,6 +38,8 @@ struct AddOnsView: View {
                     if manager.sources.contains(manager.source) {
                         Button("Remove This Source") { Task { await manager.removeSource() } }
                     }
+                    Divider()
+                    Link("Add-on Developer Guide", destination: AddOnRepository.developerGuide)
                 }.disabled(manager.busy != nil)
                 Button("Refresh") {
                     if installedOnly { manager.reloadInstalled() } else { Task { await manager.refresh() } }
@@ -56,7 +59,9 @@ struct AddOnsView: View {
                                     Text(current.origin == item.origin ? "Installed \(current.version)" : "Installed from another source")
                                         .font(.caption)
                                 }
-                                if !item.compatible { Text("Requires a newer viewer").font(.caption) }
+                                if !item.compatible {
+                                    Text(item.requiresUpdate ? "Update this add-on to use it." : "Requires a newer viewer").font(.caption)
+                                }
                             }
                             Spacer()
                             if let current = manager.installed[item.id] {
@@ -69,7 +74,7 @@ struct AddOnsView: View {
                                             manager.setOutputEnabled(current.output_enabled == false, for: current)
                                         }
                                     }
-                                    Button("Remove") { manager.remove(current) }
+                                    Button("Remove…") { removing = current }
                                 }
                             } else {
                                 Button("Install") { requestInstall(item) }.disabled(!item.compatible)
@@ -79,6 +84,7 @@ struct AddOnsView: View {
                     if items.isEmpty, manager.busy == nil { Text("No add-ons.").foregroundStyle(.secondary) }
                 }
             }
+            .disabled(manager.busy != nil)
             if let status = manager.busy { HStack { ProgressView().controlSize(.small); Text(status) } }
             if let message = manager.message { Text(message).foregroundStyle(.secondary).textSelection(.enabled) }
         }
@@ -110,7 +116,13 @@ struct AddOnsView: View {
         ), presenting: confirming) { item in
             Button("Install") { Task { await manager.install(item) } }
             Button("Cancel", role: .cancel) {}
-        } message: { item in Text(item.install_message ?? "") }
+        } message: { item in Text(item.installationWarning ?? "") }
+        .alert("Remove \(removing?.name ?? "add-on")?", isPresented: Binding(
+            get: { removing != nil }, set: { if !$0 { removing = nil } }
+        ), presenting: removing) { item in
+            Button("Cancel", role: .cancel) {}
+            Button("Remove", role: .destructive) { manager.remove(item) }
+        } message: { _ in Text("You can install this add-on again later.") }
         .task { await manager.refresh() }
     }
 
@@ -120,7 +132,7 @@ struct AddOnsView: View {
     }
 
     private func requestInstall(_ item: ViewerAddOn) {
-        if !(item.install_message ?? "").isEmpty { confirming = item }
+        if item.installationWarning != nil { confirming = item }
         else { Task { await manager.install(item) } }
     }
 }

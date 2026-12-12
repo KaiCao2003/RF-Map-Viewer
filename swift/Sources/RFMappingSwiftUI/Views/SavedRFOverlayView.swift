@@ -106,12 +106,12 @@ struct SavedRFOverlayLegend: View {
     let resultOnly: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 3) {
             ForEach(RFResultPolarity.allCases) { polarity in
                 let memberships = Set(cells.lazy.filter { $0.polarity == polarity }.map(\.membership))
                 if !memberships.isEmpty {
-                    Text(polarity.rawValue.capitalized).fontWeight(.semibold)
                     HStack(spacing: 10) {
+                        Text(polarity.rawValue.capitalized).fontWeight(.semibold)
                         if memberships.contains(1) { entry("2D", membership: 1, polarity: polarity) }
                         if memberships.contains(2) { entry("1D", membership: 2, polarity: polarity) }
                         if memberships.contains(3) { entry("Overlap", membership: 3, polarity: polarity) }

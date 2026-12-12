@@ -18,18 +18,24 @@ through versioned file contracts, principally the RF formats described in
 ## Component versions
 
 The Python viewer ships version 1.12.10 for macOS Apple Silicon (build 112010)
-and Windows x64 (build 11210). Swift 1.11.2 runs natively on macOS. Both
-desktop viewers can check GitHub for application updates. Open **Utilities →
-Add-ons…** to install individual tools for cross-correlograms, ROI annotation,
-and generating probe and waveform companions. Use **Sync all windows** to link
-all open RF documents. In the Python viewer, install **Advanced Output** to open
-Figure Studio from **File → Export Figures…**. The Python viewer also offers
+and Windows x64 (build 11210). [Swift 1.12.10](swift/README.md) runs on
+Apple Silicon with macOS 15 or later (build 112010). Both desktop viewers
+can check GitHub for application updates. Under **Utilities**, choose
+**Manage Add-ons…** in Swift or **Add-ons…** in Python to install tools for
+cross-correlograms, ROI annotation and companion generation.
+Use **Sync all windows** to link
+all open RF documents. Install **Advanced Output** to open Figure Studio from
+**File → Export Figures…**. Both desktop viewers also offer
 **Detect RF** to compare three detection methods on the RF map and save a unit's result,
 **Autocorrelogram (ACG)** to inspect spike timing for the selected unit,
 **Fast Switch** to switch between matching ON and OFF RF tabs,
 **Window Sync** to synchronize documents by named tab group, and **File Labels** to
 label RF files and display probe and shank IDs. Web 1.10.4
 offers cross-correlograms, ROI annotation, and companion generation through **Add-ons…**. See [component versioning](release/README.md).
+
+Swift runs eight official add-ons natively. **Detect RF** uses the full Python
+desktop runtime. See [desktop comparison checks](swift/PARITY.md) for runtime
+requirements and tested file formats.
 
 ## Downloads
 
@@ -38,7 +44,7 @@ GitHub Actions builds the stable packages published on the
 
 - [Python 1.12.10 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.10/RF_Map_Viewer-python-1.12.10-full-macos-arm64.zip)
 - [Python 1.12.10 Windows x64 installer](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/python-v1.12.10/RF_Map_Viewer-python-1.12.10-full-windows-x64-build11210-setup.exe)
-- [Swift 1.11.2 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/swift-v1.11.2)
+- [Swift 1.12.10 macOS app](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/swift-v1.12.10/RF_Map_Viewer-1.12.10-swift-macos-arm64.zip) · [SHA-256](https://github.com/KaiCao2003/RF-Map-Viewer/releases/download/swift-v1.12.10/SHA256SUMS-swift-1.12.10.txt)
 - [Web 1.10.4 package](https://github.com/KaiCao2003/RF-Map-Viewer/releases/tag/web-v1.10.4)
 
 The Windows 1.11.1 packages use a packaging follow-up commit identified in the
