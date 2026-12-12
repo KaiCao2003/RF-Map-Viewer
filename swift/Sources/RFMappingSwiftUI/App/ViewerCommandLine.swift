@@ -93,10 +93,9 @@ enum ViewerCommand: Equatable {
     }
 }
 
-@main
-enum ViewerCommandLine {
+package enum ViewerCommandLine {
     @MainActor
-    static func main() async {
+    package static func run() async {
         do {
             switch try ViewerCommand.parse(Array(CommandLine.arguments.dropFirst())) {
             case .help: print(ViewerCommand.usage)
